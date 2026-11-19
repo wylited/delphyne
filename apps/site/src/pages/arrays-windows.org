@@ -1,0 +1,1047 @@
+#+TITLE: Arrays, Prefix Sums, and Sliding Windows
+#+SUBTITLE: turning O(n^2) scans into one pass with an invariant.
+
+Array questions are rarely about arrays. They are about the operation you
+repeat: rescanning a range, re-adding a window, or re-checking a substring.
+The interview move is to name that repetition, then buy it down with one
+precomputed structure or one moving boundary.
+
+This page trains four reusable shapes: prefix sums (including the version
+kept in a hash map), difference arrays, two pointers on sorted data, and
+sliding windows over a stream. Each one is a small invariant you can state
+out loud before writing code.
+
+The security framing is deliberate. Telemetry analysis, log scanning, packet
+counter aggregation, and alert-window detection all reduce to these loops over
+untrusted input sizes. The interviewer is checking whether your solution stays
+linear when the input is hostile, not whether you memorized a trick.
+
+* Prefix sums: pay once, query forever
+
+** The problem and the repeated work
+
+You have a fixed array =a= of n integers and q queries of the form
+=sum(a[lo..hi])=, bounds inclusive. Example: with
+~a = [4, -2, 7, 1, 0, 5]~, the query =(1, 4)= asks for
+~-2 + 7 + 1 + 0 = 6~. With n and q both at 10^5, a per-query rescan is 10^10
+additions.
+
+The obvious version is correct and too slow. Its repeated work is the sum
+itself: consecutive queries overlap, and each one re-adds elements another
+query already added.
+
+#+NAME: prefix-naive
+#+BEGIN_SRC python
+def range_sum(a, lo, hi):
+    total = 0
+    for i in range(lo, hi + 1):
+        total += a[i]
+    return total
+
+a = [4, -2, 7, 1, 0, 5]
+assert range_sum(a, 1, 4) == 6
+assert range_sum(a, 0, 5) == 15
+assert range_sum(a, 3, 3) == 1
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 3 tests passed
+
+Complexity: O(n) per query and O(1) extra space, so O(qn) for q queries. The
+slow operation is not the loop; it is doing the loop q times over overlapping
+data.
+
+** The insight
+
+A prefix array stores the answer to every query that starts at zero. Define
+~P[i] = a[0] + ... + a[i-1]~ with ~P[0] = 0~. Then any range is one
+subtraction: ~sum(a[lo..hi]) = P[hi + 1] - P[lo]~.
+
+Build costs O(n); each query costs O(1). Total O(n + q) time, O(n) space.
+The off-by-one is the whole implementation risk: =P= is one longer than =a=,
+and the right bound is exclusive inside =P=.
+
+#+NAME: prefix-query
+#+BEGIN_SRC python
+def build_prefix(a):
+    p = [0] * (len(a) + 1)
+    for i, x in enumerate(a):
+        p[i + 1] = p[i] + x
+    return p
+
+def range_sum(p, lo, hi):
+    return p[hi + 1] - p[lo]
+
+a = [3, -1, 4, 1, -5, 9, 2]
+p = build_prefix(a)
+assert range_sum(p, 0, 6) == sum(a)
+assert range_sum(p, 2, 4) == 0
+assert range_sum(p, 3, 3) == 1
+assert range_sum(p, 0, 0) == 3
+assert build_prefix([]) == [0]
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 5 tests passed
+
+Edge cases: the empty array has prefix =[0]= and admits no valid query; a
+single element is =P[1] - P[0]=. Negative values change nothing. This is the
+one place where an inclusive-right query is safe, because the prefix array
+already encodes the +1.
+
+** Benchmark it
+
+The point is the growth rate, not the constant. Run this and compare the two
+printed times; on CPython the prefix build plus 1000 queries is typically tens
+of times faster at this size, and the ratio widens as n grows. There is
+deliberately no recorded output: timing lines are machine-dependent.
+
+#+NAME: prefix-bench
+#+BEGIN_SRC python
+from random import Random
+from time import perf_counter
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+rng = Random(0)
+n = 1000
+a = [rng.randint(-100, 100) for _ in range(n)]
+queries = []
+for _ in range(1000):
+    lo = rng.randrange(n)
+    queries.append((lo, rng.randrange(lo, n)))
+
+def naive(a, qs):
+    total = 0
+    for lo, hi in qs:
+        s = 0
+        for i in range(lo, hi + 1):
+            s += a[i]
+        total += s
+    return total
+
+def with_prefix(a, qs):
+    p = [0] * (len(a) + 1)
+    for i, x in enumerate(a):
+        p[i + 1] = p[i] + x
+    return sum(p[hi + 1] - p[lo] for lo, hi in qs)
+
+t_naive = bench(naive, a, queries)
+t_fast = bench(with_prefix, a, queries)
+print(f"naive rescan : {t_naive:.4f} s")
+print(f"prefix sums  : {t_fast:.4f} s")
+print(f"speedup      : {t_naive / t_fast:.1f}x")
+assert naive(a, queries) == with_prefix(a, queries)
+#+END_SRC
+
+Python's =itertools.accumulate= builds the same array in one call, but a
+manual loop is easier to defend at a whiteboard and avoids the temptation to
+treat the first element as =P[0]=.
+
+* Prefix sums in a dict: remove the prefix
+
+** Count subarrays summing to k
+
+Now the array is not fixed for queries; it is one input and you must count
+contiguous subarrays whose sum equals k. Example: =[1, 1, 1]= with k = 2 has
+two subarrays, positions 0-1 and 1-2. Values may be negative, so a sliding
+window is invalid: shrinking does not reliably decrease the sum.
+
+The brute force fixes both endpoints. Complexity O(n^2), O(1) space.
+
+#+NAME: subarray-k-naive
+#+BEGIN_SRC python
+def count_naive(a, k):
+    n = len(a)
+    count = 0
+    for i in range(n):
+        s = 0
+        for j in range(i, n):
+            s += a[j]
+            if s == k:
+                count += 1
+    return count
+
+assert count_naive([1, 1, 1], 2) == 2
+assert count_naive([1, 2, 3], 3) == 2
+assert count_naive([1, -1, 0], 0) == 3
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 3 tests passed
+
+** The insight
+
+A subarray sum is a difference of two prefixes:
+~sum(a[i..j]) = P[j+1] - P[i]~. Setting that equal to k and solving for the
+earlier prefix gives ~P[i] = P[j+1] - k~. Walk the array once, and for each
+right endpoint ask a dictionary: how many earlier prefixes had exactly this
+value?
+
+That is the "remove the prefix" insight. You are not searching subarrays; you
+are counting lookups. The dictionary maps prefix value to how many times it
+has occurred, seeded with ={0: 1}= so subarrays starting at index 0 are
+counted.
+
+#+NAME: subarray-k
+#+BEGIN_SRC python
+def count_naive(a, k):
+    count = 0
+    for i in range(len(a)):
+        s = 0
+        for j in range(i, len(a)):
+            s += a[j]
+            if s == k:
+                count += 1
+    return count
+
+def count_subarrays(a, k):
+    seen = {0: 1}
+    total = prefix = 0
+    for x in a:
+        prefix += x
+        total += seen.get(prefix - k, 0)
+        seen[prefix] = seen.get(prefix, 0) + 1
+    return total
+
+cases = [
+    ([1, 1, 1], 2),
+    ([1, 2, 3], 3),
+    ([1, -1, 0], 0),
+    ([3, 4, 7, 2, -3, 1, 4, 2], 7),
+    ([], 0),
+    ([-5, -5, 5, 5], 0),
+]
+for a, k in cases:
+    assert count_subarrays(a, k) == count_naive(a, k), (a, k)
+print(f"all {len(cases)} tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 6 tests passed
+
+Complexity: O(n) expected time, O(n) space, one pass and one lookup per
+element. The edge case that breaks the naive mental model is k = 0: you must
+look up =prefix - 0= before inserting the current prefix, otherwise the empty
+subarray counts itself.
+
+** Zero-sum variants
+
+Two questions share the same machinery. To count zero-sum subarrays, call the
+counter with k = 0. To find the longest zero-sum subarray, keep the first
+index at which each prefix appeared; when a prefix repeats, the gap between
+occurrences is a zero-sum range. Store the earliest index, never the latest,
+or you will shorten the answer.
+
+#+NAME: zero-sum
+#+BEGIN_SRC python
+def count_zero_sum(a):
+    seen = {0: 1}
+    prefix = total = 0
+    for x in a:
+        prefix += x
+        total += seen.get(prefix, 0)
+        seen[prefix] = seen.get(prefix, 0) + 1
+    return total
+
+def longest_zero_sum(a):
+    first = {0: -1}
+    prefix = best = 0
+    for i, x in enumerate(a):
+        prefix += x
+        if prefix in first:
+            best = max(best, i - first[prefix])
+        else:
+            first[prefix] = i
+    return best
+
+assert count_zero_sum([1, -1, 2, -2, 0]) == 6
+assert longest_zero_sum([15, -2, 2, -8, 1, 7, 10, 23]) == 5
+assert longest_zero_sum([1, 2, 3]) == 0
+assert longest_zero_sum([]) == 0
+assert longest_zero_sum([0, 0, 0]) == 3
+assert longest_zero_sum([1, -1]) == 2
+print("all 6 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 6 tests passed
+
+Both are O(n) expected, O(n) space. An interviewer will press on the hash
+assumption: adversarial keys can force collisions and degrade a dict lookup to
+O(n), making the pass O(n^2). Python randomizes string hashes so remote
+callers cannot build that collision set in advance; the same page's hashing
+lesson covers the mechanism.
+
+* Difference arrays: many updates, one rebuild
+
+You have an array of n counters and q updates of the form "add v to every
+position in =[lo, hi]=. With q = 10^5 and n = 10^5, touching every position
+per update is 10^10 writes. Example: start =[1, 2, 3, 4, 5]=, apply
+=(0, 2, +5)=, =(1, 4, -3)=, =(3, 3, +10)=, then =(0, 4, +1)=.
+
+The naive version applies each update literally; it matches the definition and
+costs O(n) per update.
+
+** The insight
+
+Only the boundaries of a range change the difference between adjacent cells.
+Represent the answer as a difference array =D= and apply each update with two
+writes: ~D[lo] += v~ and ~D[hi + 1] -= v~. After all updates, one prefix sum
+over =D= reconstructs the result. A sentinel slot at index n absorbs the
+subtraction when hi is the last index.
+
+Complexity: O(1) per update, O(n) rebuild, O(n + q) total, versus O(nq).
+
+#+NAME: difference-array
+#+BEGIN_SRC python
+def range_add_naive(a, updates):
+    a = a[:]
+    for lo, hi, delta in updates:
+        for i in range(lo, hi + 1):
+            a[i] += delta
+    return a
+
+def apply_updates(a, updates):
+    diff = [0] * (len(a) + 1)
+    for lo, hi, delta in updates:
+        diff[lo] += delta
+        diff[hi + 1] -= delta
+    out = []
+    running = 0
+    for i, x in enumerate(a):
+        running += diff[i]
+        out.append(x + running)
+    return out
+
+updates = [(0, 2, 5), (1, 4, -3), (3, 3, 10), (0, 4, 1)]
+a = [1, 2, 3, 4, 5]
+assert apply_updates(a, updates) == range_add_naive(a, updates)
+assert apply_updates([], []) == []
+assert apply_updates([7], [(0, 0, -7)]) == [0]
+big = list(range(20))
+ups = [(i, 19, 1) for i in range(0, 20, 3)]
+assert apply_updates(big, ups) == range_add_naive(big, ups)
+print("all 4 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 4 tests passed
+
+Edge cases: ~hi + 1 == n~ writes the sentinel and never needs reading; an empty
+update list leaves the array unchanged. If updates and queries interleave, a
+difference array forces a rebuild each time; the next step is a Fenwick tree,
+which answers prefix sums and point updates in O(log n).
+
+* 2D prefix sums: inclusion-exclusion twice
+
+Given a matrix, answer rectangle-sum queries. The naive query sums every cell
+in the rectangle, O(rows * cols) per query, which is the repeated work the
+prefix array removes. The same "pay once" idea works
+if you store the sum of every submatrix anchored at the top-left corner:
+~P[r+1][c+1] = m[r][c] + P[r][c+1] + P[r+1][c] - P[r][c]~. The subtraction
+corrects for the top-left block counted twice. A rectangle sum from
+=(r1, c1)= to =(r2, c2)= is four corner lookups:
+~P[r2+1][c2+1] - P[r1][c2+1] - P[r2+1][c1] + P[r1][c1]~.
+
+Worked example, the 3x4 matrix below. Its total is 28. The submatrix formed by
+rows 1-2 and columns 1-2 (zero-indexed) is 6 + 3 + 2 + 0 = 11.
+
+#+NAME: prefix-2d
+#+BEGIN_SRC python
+def build_2d(a):
+    if not a or not a[0]:
+        return []
+    rows, cols = len(a), len(a[0])
+    p = [[0] * (cols + 1) for _ in range(rows + 1)]
+    for r in range(rows):
+        for c in range(cols):
+            p[r + 1][c + 1] = (a[r][c] + p[r][c + 1]
+                               + p[r + 1][c] - p[r][c])
+    return p
+
+def rect_sum(p, r1, c1, r2, c2):
+    return (p[r2 + 1][c2 + 1] - p[r1][c2 + 1]
+            - p[r2 + 1][c1] + p[r1][c1])
+
+m = [[3, 0, 1, 4],
+     [5, 6, 3, 2],
+     [1, 2, 0, 1]]
+p = build_2d(m)
+assert rect_sum(p, 0, 0, 2, 3) == sum(map(sum, m))
+assert rect_sum(p, 1, 1, 2, 2) == 6 + 3 + 2 + 0
+assert rect_sum(p, 0, 3, 1, 3) == 4 + 2
+assert rect_sum(p, 2, 0, 2, 0) == 1
+assert build_2d([]) == []
+print("3x4 matrix total:", rect_sum(p, 0, 0, 2, 3))
+print("rows 1-2, cols 1-2:", rect_sum(p, 1, 1, 2, 2))
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: 3x4 matrix total: 28
+: rows 1-2, cols 1-2: 11
+: all 5 tests passed
+
+Complexity: O(rows * cols) build, O(1) per query, O(rows * cols) space. The
+edge cases are an empty matrix (return early; there is no =p[0]= to query) and
+a single-cell rectangle, where all four terms must still be applied.
+
+The inverse trick is a 2D difference array: to add v to a rectangle, touch its
+four corners, then run one 2D prefix pass. The corner signs mirror the query
+formula, which is why the two are commonly confused on a whiteboard.
+
+* Two pointers on sorted arrays
+
+** Two-sum and three-sum
+
+Given a sorted array, find two indices whose values sum to a target. The naive
+pair scan is O(n^2); sortedness is unused.
+
+#+NAME: two-sum-naive
+#+BEGIN_SRC python
+def two_sum_pairs(a, target):
+    for i in range(len(a)):
+        for j in range(i + 1, len(a)):
+            if a[i] + a[j] == target:
+                return i, j
+    return None
+
+assert two_sum_pairs([1, 2, 3, 4, 6], 6) == (1, 3)
+assert two_sum_pairs([1, 2], 7) is None
+assert two_sum_pairs([1, 1], 2) == (0, 1)
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 3 tests passed
+
+The insight: for a fixed left index, the pair sum is monotone in the right
+index. Start at both ends. If the sum is too small, the only useful move is
+~lo += 1~, because every partner of the current =lo= is no larger than the
+current =hi=. If the sum is too large, the only useful move is ~hi -= 1~.
+Each step discards one candidate permanently, so the scan is O(n).
+
+Three-sum reuses this: sort, fix the first index, and two-pointer the rest.
+The outer loop is O(n); the inner scan is O(n); total O(n^2), which is optimal
+enough for the usual n <= 3000 bound. Duplicate skipping is not optional:
+skip equal fixed values, and after a hit advance both pointers past equal
+values.
+
+#+NAME: two-pointers
+#+BEGIN_SRC python
+def two_sum_sorted(a, target):
+    lo, hi = 0, len(a) - 1
+    while lo < hi:
+        s = a[lo] + a[hi]
+        if s == target:
+            return lo, hi
+        if s < target:
+            lo += 1
+        else:
+            hi -= 1
+    return None
+
+def three_sum(nums):
+    a = sorted(nums)
+    out = []
+    for i in range(len(a) - 2):
+        if i > 0 and a[i] == a[i - 1]:
+            continue
+        if a[i] > 0:
+            break
+        lo, hi = i + 1, len(a) - 1
+        while lo < hi:
+            s = a[i] + a[lo] + a[hi]
+            if s < 0:
+                lo += 1
+            elif s > 0:
+                hi -= 1
+            else:
+                out.append((a[i], a[lo], a[hi]))
+                lo += 1
+                hi -= 1
+                while lo < hi and a[lo] == a[lo - 1]:
+                    lo += 1
+                while lo < hi and a[hi] == a[hi + 1]:
+                    hi -= 1
+    return out
+
+assert two_sum_sorted([1, 2, 3, 4, 6], 6) == (1, 3)
+assert two_sum_sorted([-3, -1, 2, 4], 1) == (0, 3)
+assert two_sum_sorted([1, 2], 7) is None
+assert three_sum([-1, 0, 1, 2, -1, -4]) == [(-1, -1, 2), (-1, 0, 1)]
+assert three_sum([0, 0, 0, 0]) == [(0, 0, 0)]
+assert three_sum([1, 2, -2, -1]) == []
+assert three_sum([0, 1]) == []
+print("all 7 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 7 tests passed
+
+Invariant: everything strictly outside =[lo, hi]= has been ruled out for the
+current =i=. The early break on =a[i] > 0= is valid only because the array is
+sorted: three positive numbers cannot sum to zero. Indices returned refer to
+the sorted order, not the original input; if the question asks for original
+indices, sort pairs =[value, index]= and return the stored indices.
+
+** Four more patterns, one idea
+
+Container with most water, remove duplicates from a sorted array in place,
+move zeroes, and sort colors are all the same shape: a read pointer explores,
+a write pointer marks the boundary of what has been kept. Each is O(n) time,
+O(1) space.
+
+#+NAME: two-pointer-patterns
+#+BEGIN_SRC python
+def max_area(h):
+    lo, hi = 0, len(h) - 1
+    best = 0
+    while lo < hi:
+        best = max(best, min(h[lo], h[hi]) * (hi - lo))
+        if h[lo] < h[hi]:
+            lo += 1
+        else:
+            hi -= 1
+    return best
+
+def dedupe_sorted(nums):
+    if not nums:
+        return 0
+    k = 1
+    for i in range(1, len(nums)):
+        if nums[i] != nums[k - 1]:
+            nums[k] = nums[i]
+            k += 1
+    return k
+
+def move_zeroes(nums):
+    k = 0
+    for x in nums:
+        if x != 0:
+            nums[k] = x
+            k += 1
+    for i in range(k, len(nums)):
+        nums[i] = 0
+
+def sort_colors(nums):
+    low, mid, high = 0, 0, len(nums) - 1
+    while mid <= high:
+        if nums[mid] == 0:
+            nums[low], nums[mid] = nums[mid], nums[low]
+            low += 1
+            mid += 1
+        elif nums[mid] == 1:
+            mid += 1
+        else:
+            nums[mid], nums[high] = nums[high], nums[mid]
+            high -= 1
+
+assert max_area([1, 8, 6, 2, 5, 4, 8, 3, 7]) == 49
+assert max_area([1, 1]) == 1
+assert max_area([4]) == 0
+
+nums = [0, 0, 1, 1, 1, 2, 2, 3, 3, 4]
+k = dedupe_sorted(nums)
+assert k == 5 and nums[:k] == [0, 1, 2, 3, 4]
+assert dedupe_sorted([]) == 0
+
+nums = [0, 1, 0, 3, 12]
+move_zeroes(nums)
+assert nums == [1, 3, 12, 0, 0]
+nums = [0]
+move_zeroes(nums)
+assert nums == [0]
+
+nums = [2, 0, 2, 1, 1, 0]
+sort_colors(nums)
+assert nums == [0, 0, 1, 1, 2, 2]
+nums = [2]
+sort_colors(nums)
+assert nums == [2]
+print("all 9 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 9 tests passed
+
+Why moving the shorter wall is safe: the area is bounded by the shorter wall,
+so any pair that keeps it cannot beat the current area. Discarding it loses
+nothing. For dedupe, =k= is the length of the unique prefix already written.
+For move zeroes, =k= is the next free slot for a nonzero. For the Dutch flag,
+the invariants are =[0, low)= all zeros, =[low, mid)= all ones, and
+=(high, n)= all twos; =mid= is the unexamined frontier.
+
+* Fixed windows: subtract what leaves
+
+Maximum sum of k consecutive elements. Example: =[2, 1, 5, 1, 3, 2]=, k = 3
+gives 9 from =[5, 1, 3]=. The naive version recomputes each window, O(nk).
+
+The insight is one recurrence: the next window sum is the current sum plus the
+element entering minus the element leaving. That is O(1) per slide.
+
+#+NAME: fixed-window
+#+BEGIN_SRC python
+def max_sum_k_naive(a, k):
+    return max(sum(a[i:i + k]) for i in range(len(a) - k + 1))
+
+def max_sum_k(a, k):
+    assert 1 <= k <= len(a)
+    window = sum(a[:k])
+    best = window
+    for i in range(k, len(a)):
+        window += a[i] - a[i - k]
+        best = max(best, window)
+    return best
+
+def window_averages(a, k):
+    assert 1 <= k <= len(a)
+    window = sum(a[:k])
+    out = [window / k]
+    for i in range(k, len(a)):
+        window += a[i] - a[i - k]
+        out.append(window / k)
+    return out
+
+assert max_sum_k([2, 1, 5, 1, 3, 2], 3) == 9
+assert max_sum_k([-4, -2, -7, -1], 2) == -6
+assert max_sum_k([5], 1) == 5
+assert max_sum_k_naive([2, 1, 5, 1, 3, 2], 3) == 9
+assert max_sum_k_naive([-4, -2, -7, -1], 2) == -6
+avgs = window_averages([1, 3, 2, 6, -1, 4, 1, 8, 2], 5)
+assert len(avgs) == 5 and abs(avgs[0] - 2.2) < 1e-9
+assert abs(avgs[-1] - 2.8) < 1e-9
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 5 tests passed
+
+Complexity O(n) time and O(1) extra space beyond any output array. Edge
+cases: k = n is one window; k > n is invalid; all-negative input is why
+=best= starts as the first window rather than 0. Sliding averages accumulate
+float error, so compare with a tolerance and never test exact equality.
+
+* Dynamic windows: grow, then shrink until valid again
+
+** Longest substring without repeating characters
+
+Example: ="abcabcbb"= gives 3 for ="abc"=; ="pwwkew"= gives 3 for ="wke"=.
+The naive version tests every substring with a set, O(n^2) or O(n^3) depending
+on how it rebuilds.
+
+Insight: keep a window that is always valid - it contains no duplicate. Extend
+=right= by one and add the character to a set. While the set already contains
+that character, remove =s[left]= and advance =left=; the window is valid again
+when the duplicate is gone. Every index enters once and leaves at most once, so
+the scan is O(n). The dict variant stores each character's last position and
+jumps =left= past it directly: same complexity, fewer iterations, more index
+bookkeeping.
+
+#+NAME: longest-unique
+#+BEGIN_SRC python
+def longest_unique_naive(s):
+    best = 0
+    for i in range(len(s)):
+        seen = set()
+        for j in range(i, len(s)):
+            if s[j] in seen:
+                break
+            seen.add(s[j])
+            best = max(best, j - i + 1)
+    return best
+
+def longest_unique_set(s):
+    seen = set()
+    left = best = 0
+    for right, ch in enumerate(s):
+        while ch in seen:
+            seen.remove(s[left])
+            left += 1
+        seen.add(ch)
+        best = max(best, right - left + 1)
+    return best
+
+def longest_unique(s):
+    last = {}
+    left = best = 0
+    for right, ch in enumerate(s):
+        if ch in last and last[ch] >= left:
+            left = last[ch] + 1
+        last[ch] = right
+        best = max(best, right - left + 1)
+    return best
+
+assert longest_unique("abcabcbb") == 3
+assert longest_unique("bbbbb") == 1
+assert longest_unique("pwwkew") == 3
+assert longest_unique("") == 0
+assert longest_unique(" ") == 1
+assert longest_unique("dvdf") == 3
+assert longest_unique_naive("abcabcbb") == 3
+assert longest_unique_naive("dvdf") == 3
+assert longest_unique_set("abcabcbb") == 3
+assert longest_unique_set("pwwkew") == 3
+assert longest_unique_set("dvdf") == 3
+assert longest_unique_set("") == 0
+print("all 12 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 12 tests passed
+
+The set version is the one to write first: the =while= is the literal
+translation of "shrink until valid". The =last[ch] >= left= guard in the dict
+version matters; without it, a stale occurrence from before the window can
+move =left= backwards, and the "each pointer moves forward" argument
+collapses.
+
+** Minimum window substring and at most k distinct
+
+Minimum window containing every character of a pattern: grow until the window
+is valid (~missing == 0~), then shrink while it stays valid, recording the
+best. =need= is the per-character demand, and =missing= counts how many
+required characters are still short of it; together they are the need/have
+pair. At most k distinct: grow, and while there are more than k distinct
+characters, shrink from the left. Same invariant, different validity test.
+
+#+NAME: variable-window
+#+BEGIN_SRC python
+from collections import Counter
+
+def min_window(s, t):
+    need = Counter(t)
+    missing = len(t)
+    left = 0
+    best = (float("inf"), 0, 0)
+    for right, ch in enumerate(s):
+        if need[ch] > 0:
+            missing -= 1
+        need[ch] -= 1
+        if missing == 0:
+            while need[s[left]] < 0:
+                need[s[left]] += 1
+                left += 1
+            if right - left + 1 < best[0]:
+                best = (right - left + 1, left, right)
+            need[s[left]] += 1
+            missing += 1
+            left += 1
+    if best[0] == float("inf"):
+        return ""
+    return s[best[1]:best[2] + 1]
+
+def longest_at_most_k(s, k):
+    if k == 0:
+        return 0
+    counts = {}
+    left = best = 0
+    for right, ch in enumerate(s):
+        counts[ch] = counts.get(ch, 0) + 1
+        while len(counts) > k:
+            counts[s[left]] -= 1
+            if counts[s[left]] == 0:
+                del counts[s[left]]
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+
+assert min_window("ADOBECODEBANC", "ABC") == "BANC"
+assert min_window("a", "a") == "a"
+assert min_window("a", "aa") == ""
+assert min_window("ab", "b") == "b"
+assert longest_at_most_k("eceba", 2) == 3
+assert longest_at_most_k("aa", 1) == 2
+assert longest_at_most_k("abc", 0) == 0
+assert longest_at_most_k("", 3) == 0
+print("all 8 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 8 tests passed
+
+Why the total stays linear: =left= is monotone non-decreasing, and the inner
+while loop runs at most n times across the entire outer loop. One new element
+can invalidate many positions, which is why the shrink is a =while=, not an
+=if=. Negative =need= counts in =min_window= mean surplus characters; they are
+what the shrink loop consumes.
+
+** Thinking to Python
+
+- A set answers "seen?", a dict from value to last index answers "where, so I
+  can jump =left= there".
+- =Counter= for a required multiset; a negative count is surplus, a zero count
+  with ~missing == 0~ is a satisfied requirement.
+- =len(counts)= is the number of distinct keys; delete a key when its count
+  hits zero rather than leaving a zero entry behind.
+- Shrink with =while=, grow with the outer =for=; never recompute the window
+  sum from scratch.
+
+* Kadane: discard negative prefixes
+
+Maximum subarray sum, at least one element. Example:
+=[-2, 1, -3, 4, -1, 2, 1, -5, 4]= gives 6 from positions 3-6. The naive
+version fixes a start and extends, O(n^2).
+
+Insight: let =cur= be the best sum of a subarray ending at the current index.
+If =cur < 0=, extending it can only hurt: for any tail, =cur + tail < tail=.
+So reset to the current element. Otherwise extend. =best= records the maximum
+seen.
+
+#+NAME: kadane
+#+BEGIN_SRC python
+def max_subarray_naive(a):
+    best = a[0]
+    for i in range(len(a)):
+        s = 0
+        for j in range(i, len(a)):
+            s += a[j]
+            best = max(best, s)
+    return best
+
+def max_subarray(a):
+    assert a, "empty input has no maximum subarray"
+    best_sum = cur_sum = a[0]
+    best_lo = best_hi = cur_lo = 0
+    for i in range(1, len(a)):
+        if cur_sum < 0:
+            cur_sum = a[i]
+            cur_lo = i
+        else:
+            cur_sum += a[i]
+        if cur_sum > best_sum:
+            best_sum, best_lo, best_hi = cur_sum, cur_lo, i
+    return best_sum, best_lo, best_hi
+
+assert max_subarray([-2, 1, -3, 4, -1, 2, 1, -5, 4]) == (6, 3, 6)
+assert max_subarray([-3, -1, -2]) == (-1, 1, 1)
+assert max_subarray([5]) == (5, 0, 0)
+assert max_subarray([1, 2, 3]) == (6, 0, 2)
+assert max_subarray([-1, 0, -2]) == (0, 1, 1)
+assert max_subarray_naive([-2, 1, -3, 4, -1, 2, 1, -5, 4]) == 6
+assert max_subarray_naive([-3, -1, -2]) == -1
+print("all 7 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 7 tests passed
+
+Complexity O(n) time, O(1) space. The proof of the reset is a one-liner:
+if the running prefix is negative, every extension of it is smaller than the
+extension that starts fresh. Edge cases: all-negative input must return the
+least-negative single element, not 0; tracking indices requires a separate
+=cur_lo= that moves only on reset, and =best_lo= that is copied only on a new
+maximum.
+
+* Matrix traversal without a visited set
+
+** Spiral order and rotation
+
+Spiral order keeps four boundaries: =top=, =bottom=, =left=, =right=. Walk the
+top row, right column, bottom row, left column, then shrink. A visited-set
+simulation is correct but costs O(rows * cols) extra space and hides the
+boundary invariants. The two guards
+(=top <= bottom=, =left <= right=) prevent walking a single row or column
+twice on non-square matrices.
+
+Rotation by 90 degrees clockwise is transpose plus reverse each row. Doing it
+in place uses O(1) extra space; the naive =zip(*m[::-1])= allocates a new
+matrix, which is fine unless the question forbids it.
+
+#+NAME: spiral-rotate
+#+BEGIN_SRC python
+def spiral_order(m):
+    out = []
+    if not m:
+        return out
+    top, bottom = 0, len(m) - 1
+    left, right = 0, len(m[0]) - 1
+    while top <= bottom and left <= right:
+        for c in range(left, right + 1):
+            out.append(m[top][c])
+        top += 1
+        for r in range(top, bottom + 1):
+            out.append(m[r][right])
+        right -= 1
+        if top <= bottom:
+            for c in range(right, left - 1, -1):
+                out.append(m[bottom][c])
+            bottom -= 1
+        if left <= right:
+            for r in range(bottom, top - 1, -1):
+                out.append(m[r][left])
+            left += 1
+    return out
+
+def rotate_naive(m):
+    return [list(row) for row in zip(*m[::-1])]
+
+def rotate_90(m):
+    n = len(m)
+    for r in range(n):
+        for c in range(r + 1, n):
+            m[r][c], m[c][r] = m[c][r], m[r][c]
+    for row in m:
+        row.reverse()
+    return m
+
+assert spiral_order([[1, 2, 3], [4, 5, 6], [7, 8, 9]]) == \
+    [1, 2, 3, 6, 9, 8, 7, 4, 5]
+assert spiral_order([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]) == \
+    [1, 2, 3, 4, 8, 12, 11, 10, 9, 5, 6, 7]
+assert spiral_order([[1], [2], [3]]) == [1, 2, 3]
+assert spiral_order([]) == []
+assert rotate_90([[1, 2, 3], [4, 5, 6], [7, 8, 9]]) == [[7, 4, 1], [8, 5, 2], [9, 6, 3]]
+assert rotate_90([[1, 2], [3, 4]]) == [[3, 1], [4, 2]]
+assert rotate_90([[1]]) == [[1]]
+assert rotate_naive([[1, 2, 3], [4, 5, 6], [7, 8, 9]]) == \
+    [[7, 4, 1], [8, 5, 2], [9, 6, 3]]
+print("all 8 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 8 tests passed
+
+Both are O(rows * cols). For an n x n rotation, the transpose loop visits only
+the strict upper triangle, and the reverse is O(n^2); total O(n^2) time, O(1)
+extra space.
+
+** Set matrix zeroes in O(1) space
+
+Scan for zeros, then use the first row and first column as marker arrays:
+~m[r][0] = 0~ means row r must be zeroed, ~m[0][c] = 0~ means column c must
+be. Two booleans record whether the first row or first column originally
+contained a zero, because those cells are now doing double duty as markers.
+
+#+NAME: set-zeroes
+#+BEGIN_SRC python
+def set_zeroes_naive(m):
+    zeros = [(r, c) for r, row in enumerate(m)
+             for c, x in enumerate(row) if x == 0]
+    for r, c in zeros:
+        for cc in range(len(m[0])):
+            m[r][cc] = 0
+        for rr in range(len(m)):
+            m[rr][c] = 0
+    return m
+
+def set_zeroes(m):
+    if not m or not m[0]:
+        return m
+    rows, cols = len(m), len(m[0])
+    first_row_zero = any(m[0][c] == 0 for c in range(cols))
+    first_col_zero = any(m[r][0] == 0 for r in range(rows))
+    for r in range(1, rows):
+        for c in range(1, cols):
+            if m[r][c] == 0:
+                m[r][0] = 0
+                m[0][c] = 0
+    for r in range(1, rows):
+        for c in range(1, cols):
+            if m[r][0] == 0 or m[0][c] == 0:
+                m[r][c] = 0
+    if first_row_zero:
+        for c in range(cols):
+            m[0][c] = 0
+    if first_col_zero:
+        for r in range(rows):
+            m[r][0] = 0
+    return m
+
+assert set_zeroes([[1, 1, 1], [1, 0, 1], [1, 1, 1]]) == \
+    [[1, 0, 1], [0, 0, 0], [1, 0, 1]]
+assert set_zeroes([[0, 1, 2, 0], [3, 4, 5, 2], [1, 3, 1, 5]]) == \
+    [[0, 0, 0, 0], [0, 4, 5, 0], [0, 3, 1, 0]]
+assert set_zeroes([[1, 2], [3, 4]]) == [[1, 2], [3, 4]]
+assert set_zeroes([[0]]) == [[0]]
+assert set_zeroes([[1, 0]]) == [[0, 0]]
+assert set_zeroes_naive([[1, 1, 1], [1, 0, 1], [1, 1, 1]]) == \
+    [[1, 0, 1], [0, 0, 0], [1, 0, 1]]
+print("all 6 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 6 tests passed
+
+Edge cases: a zero already in the first row or column; a single row, where the
+interior loops do nothing and the boolean path does all the work; a 1x1 zero
+matrix. Complexity O(rows * cols) time, O(1) space beyond the output mutation.
+
+* Drill
+
+Do these on a timer, state the invariant before coding, and analyze the
+complexity out loud. No solutions here.
+
+- *Range sum, immutable array.* Build a structure once, then answer 10^5
+  inclusive range-sum queries in O(1) each. Follow-up: what changes if updates
+  are interleaved with queries? Time box: 8 minutes.
+- *Subarray sums divisible by k.* Count subarrays whose sum is divisible by k.
+  Example =[4, 5, 0, -2, -3, 1]=, k = 5 gives 7. Hint: prefix sums modulo k,
+  and Python's =%= on negatives. Time box: 15 minutes.
+- *Longest subarray with at most two distinct values.* Example
+  =[1, 2, 1, 2, 3]= gives 4. State why the left pointer never moves backward.
+  Time box: 12 minutes.
+- *Product of array except self.* Return an array where each position is the
+  product of all other elements, without division and in O(1) extra space
+  beyond the output. Time box: 12 minutes.
+- *Trapping rain water.* Compute trapped water for
+  =[0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1]= (answer 6) with two pointers and
+  O(1) space. Time box: 20 minutes.
+
+* Interview notes
+
+| what they test | what to say |
+|----------------+-------------|
+| Recognizing repeated work | "Each query re-adds a range the prefix already covers." |
+| Invariant discipline | "The window is valid; I grow right, then shrink left until it is valid again." |
+| Off-by-one control | "Prefix has length n + 1; =hi + 1= is the exclusive index." |
+| Complexity honesty | Hash lookups are O(1) expected, O(n) worst case under adversarial collisions. |
+
+The window checklist, in the order you say it:
+
+- Grow: advance =right= by exactly one and add its effect to the window state.
+- Shrink: while the window is invalid (or while a valid smaller window may
+  still exist), advance =left= and undo its effect.
+- Record: for longest, update after the window is valid; for shortest, update
+  while it is valid before shrinking; for counting, add the number of valid
+  left endpoints, not one.
+
+The two most common self-inflicted bugs on this page:
+
+- Forgetting the ={0: 1}= seed in a prefix-hash counter, so every subarray
+  starting at index 0 is missed, or inserting before querying so k = 0 counts
+  empty ranges.
+- Letting =left= move backward in a dynamic window by using a stale last-seen
+  index without the =last[ch] >= left= guard.
+
+Follow-up they will ask: "What if the array changes between queries?" Answer
+with the structure, not a new trick: point updates plus prefix queries need a
+Fenwick tree in O(log n), and range updates plus point queries can stay O(1)
+with a difference array.
+
+* Sources
+
+#+BEGIN_SRC text
+https://cp-algorithms.com/data_structures/fenwick.html
+https://www.geeksforgeeks.org/dsa/two-dimensional-difference-array/
+https://docs.python.org/3/library/itertools.html#itertools.accumulate
+https://docs.python.org/3/library/collections.html#collections.Counter
+#+END_SRC

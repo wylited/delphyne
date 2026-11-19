@@ -1,0 +1,449 @@
+#+TITLE: Python Reflexes: The Interpreter in Your Hands
+#+SUBTITLE: Container and API facts you must not look up under pressure
+
+An interview is a latency test. You get forty-five minutes, a shared editor, and no autocomplete for your memory. Every fact on this page is something you should state and use in under ten seconds, because stopping to reason about ~list.pop(0)~ costs you the follow-up you will not get to answer.
+
+Treat each block as a flashcard: predict the output, run it, notice where you were wrong. The complexity line under each block is the sentence an interviewer wants to hear while you type. Everything here is stdlib and shows up in real screens.
+
+* Integers, floats, and the floor-division rule
+
+Python integers are arbitrary precision: they grow until memory runs out, so there is no overflow and no truncation. Arithmetic on a d-digit integer costs O(d), which matters only when you loop over huge values. Division is the trap. ~/~ always returns a float and loses exactness past 2**53; ~//~ floors toward negative infinity; ~%~ returns a result whose sign follows the divisor. ~divmod~ computes both at once.
+
+~bool~ is a subclass of ~int~: ~True + True~ is 2, so ~sum(x > 0 for x in nums)~ counts.
+
+#+BEGIN_SRC python
+print(7 / 2, 7 // 2, -7 // 2, 7 % 3, -7 % 3)
+print(divmod(-7, 3), divmod(7, -2))
+print(2 ** 100)
+print(0.1 + 0.2 == 0.3, round(0.1 + 0.2, 2) == 0.3, 0.1 + 0.2)
+import math
+print(math.isclose(0.1 + 0.2, 0.3), abs(0.1 + 0.2 - 0.3) < 1e-12)
+print(True + True, isinstance(True, int), bool(0), bool(""))
+big = 10 ** 40
+print(big % 97, big.bit_length())
+assert (-7) // 2 == -4 and (-7) % 3 == 2
+assert divmod(-7, 3) == (-3, 2)
+assert not (0.1 + 0.2 == 0.3) and math.isclose(0.1 + 0.2, 0.3)
+print("7 tests passed")
+#+END_SRC
+#+RESULTS:
+: 3.5 3 -4 1 2
+: (-3, 2) (-4, -1)
+: 1267650600228229401496703205376
+: False True 0.30000000000000004
+: True True
+: 2 True False False
+: 91 133
+: 7 tests passed
+
+Cost: int arithmetic O(digits), float arithmetic O(1). Say it out loud once: "midpoint is ~(lo + hi) // 2~, not ~/~." A float index is a ~TypeError~ at best and a silent miscalculation past 2**53 at worst. ~math.isclose~ defaults to a relative tolerance of 1e-9; pass ~abs_tol~ when summing small values.
+
+* Strings: immutable sequences of code points
+
+A ~str~ is a sequence of Unicode code points, not bytes. It is immutable, so every operation that "changes" it allocates a new object. Indexing and ~len~ are O(1); a slice of length k copies k code points, O(k). Iteration yields code points: one emoji is one character to ~len~ and four bytes to ~encode~.
+
+~in~, ~find~, ~rfind~, ~index~ are substring searches. CPython does not run your naive loop inside ~find~: ~fastsearch~ switches to a two-way algorithm for longer needles, so a search costs about O(n + m), and ~s.count(c)~ for a single character is a tight C scan. That is why a wrong O(n**2) solution built on ~s.count~ still looks fast at n = 2,000 — quote the asymptotics, not the stopwatch.
+
+#+BEGIN_SRC python
+s = "Attack at dawn"
+print(s[0], s[-1], s[3:9], s[::-1])
+print(s.find("at"), s.rfind("at"), s.find("zz"), s.count("t"))
+print(s.split(), s.split("a"), "a,b,,c".split(","), "a,b,c".split(",", 1))
+print("-".join(["a", "b", "c"]), ord("A"), chr(97))
+table = str.maketrans("Aat", "a4T")
+print(s.translate(table))
+raw = "é".encode()
+print(len("é"), len(raw), raw.hex(), raw.decode(), len("😀".encode()))
+ba = bytearray(b"abc")
+ba[0] = 65
+print(bytes(ba), ba.decode(), b"abc"[0], b"abc"[1:])
+print(s.replace("at", "@"), "  pad  ".strip(), s.upper().lower())
+print(s.startswith("Att"), s.endswith("dawn"), "a" in s)
+assert s.index("a") == 3 and s.find("nope") == -1
+assert "".join(reversed(s)) == s[::-1]
+print("9 tests passed")
+#+END_SRC
+#+RESULTS:
+: A n ack at nwad ta kcattA
+: 7 7 -1 3
+: ['Attack', 'at', 'dawn'] ['Att', 'ck ', 't d', 'wn'] ['a', 'b', '', 'c'] ['a', 'b,c']
+: a-b-c 65 a
+: aTT4ck 4T d4wn
+: 1 2 c3a9 é 4
+: b'Abc' Abc 97 b'bc'
+: Attack @ dawn pad attack at dawn
+: True True True
+: 9 tests passed
+
+Cost: indexing O(1), search O(n + m), slice O(k), ~split~ / ~join~ O(total characters), ~translate~ O(n) with an O(alphabet) table.
+
+The ~bytes~ / ~str~ boundary is where security code lives. ~str~ is text, ~bytes~ is octets. Decode at the edge with an explicit codec (~errors="replace"~ when the input is hostile), never implicitly. ~bytearray~ is the mutable buffer: indexing gives an int, assignment writes an int, ~append~ is amortized O(1).
+
+** Why += in a loop is quadratic
+
+Each ~s += chunk~ allocates a new string and copies the old one plus the chunk, so appending n pieces copies 1 + 2 + ... + n characters, n**2 / 2. CPython has an in-place realloc optimisation when the left operand has a refcount of one, but it is an implementation detail that disappears as soon as another reference exists — do not put it in an interview answer. Build a list and ~"".join(parts)~: one allocation, O(total length).
+
+#+BEGIN_SRC python
+n = 1000
+copied = sum(range(1, n + 1))
+print(copied, copied // n, f"{copied / n:.1f}")
+parts = []
+for i in range(n):
+    parts.append(chr(97 + i % 26))
+joined = "".join(parts)
+print(len(joined), joined[:5], joined[-3:])
+assert copied == n * (n + 1) // 2
+print("2 tests passed")
+#+END_SRC
+#+RESULTS:
+: 500500 500 500.5
+: 1000 abcde jkl
+: 2 tests passed
+
+* Lists: the array you actually use
+
+A list is a dynamic array of pointers. ~append~ is amortized O(1) because CPython over-allocates: capacities start 0, 4, 8, 16, 24, 32, 40, 52, 64, 76, roughly 12.5% headroom, so total copying over n appends is linear. ~insert(0, x)~ and ~pop(0)~ are O(n) because every later element shifts. ~in~ is an O(n) scan. A slice of length k copies k pointers. ~sort~ is Timsort: O(n log n) worst case, stable, in place; ~sorted~ returns a new list. The ~key~ function runs once per element, not once per comparison.
+
+Comprehensions avoid a repeated method lookup per iteration; they are usually 20–50% faster than an equivalent ~append~ loop and always shorter.
+
+#+BEGIN_SRC python
+a = [3, 1, 2]
+a.append(4)
+a.insert(0, 0)
+print(a)
+print(a.pop(), a.pop(0), a)
+b = a
+b.append(99)
+print(a, a is b)
+c = a[:]
+c.append(100)
+print(len(a), len(c), a is c)
+grid = [[0] * 3] * 2
+grid[0][0] = 1
+print(grid)
+grid = [[0] * 3 for _ in range(2)]
+grid[0][0] = 1
+print(grid)
+print(sorted([3, 1, 2]), sorted("bca"), [x * x for x in range(5) if x % 2 == 0])
+print(list(enumerate("ab")), list(zip([1, 2], "ab")))
+pairs = [(2, "b"), (1, "c"), (2, "a")]
+print(sorted(pairs, key=lambda p: p[0]), sorted(pairs))
+a.sort(reverse=True)
+print(a, a[1:3], a[:] is a)
+assert a[:] is not a and a == a[:]
+assert [0] * 3 is not [0] * 3
+print("8 tests passed")
+#+END_SRC
+#+RESULTS:
+: [0, 3, 1, 2, 4]
+: 4 0 [3, 1, 2]
+: [3, 1, 2, 99] True
+: 4 5 False
+: [[1, 0, 0], [1, 0, 0]]
+: [[1, 0, 0], [0, 0, 0]]
+: [1, 2, 3] ['a', 'b', 'c'] [0, 4, 16]
+: [(0, 'a'), (1, 'b')] [(1, 'a'), (2, 'b')]
+: [(1, 'c'), (2, 'b'), (2, 'a')] [(1, 'c'), (2, 'a'), (2, 'b')]
+: [99, 3, 2, 1] [3, 2] False
+: 8 tests passed
+
+Cost: append amortized O(1), insert/pop at the front O(n), membership O(n), slice O(k), sort O(n log n), comprehension O(n).
+
+The last trap is planted on purpose. ~[[0] * m] * n~ builds one inner list and n references to it, so writing ~grid[0][0]~ changes every row. Use ~[[0] * m for _ in range(n)]~. ~a[:]~ is a shallow copy of the outer list only; nested lists stay shared, which is what ~copy.deepcopy~ exists for.
+
+* Dicts and sets: hash tables with insertion order
+
+A dict is a hash table: average O(1) lookup, insertion, deletion; O(n) worst case under collisions. Keys must be hashable — immutable and equality-stable — so ~tuple~, ~frozenset~, and ~str~ are fine while ~list~ and ~dict~ are not. Since Python 3.7 insertion order is a language guarantee, so iteration is deterministic; deleting and re-inserting a key moves it to the end. A set is the same table without values, which makes membership O(1) instead of the O(n) of ~x in list~.
+
+Use ~get(k, default)~ when absence is normal, ~setdefault~ when building a list per key, ~defaultdict~ when every key gets the same container, ~Counter~ when you need counts. A dict is also an adjacency list and a memo table.
+
+#+BEGIN_SRC python
+d = {"b": 2, "a": 1}
+d["c"] = 3
+print(list(d), d.get("z"), d.get("z", 0))
+print(d.setdefault("a", 99), d.setdefault("z", 0), list(d))
+del d["b"]
+d["b"] = 20
+print(list(d), d["b"])
+from collections import Counter, defaultdict
+c = Counter("mississippi")
+print(sorted(c.items()), c.most_common(2))
+g = defaultdict(list)
+for u, v in [(1, 2), (1, 3), (2, 3)]:
+    g[u].append(v)
+print(sorted(g.items()))
+print(sorted({1, 2, 3} & {2, 3, 4}), sorted({1, 2} | {3}), sorted({1, 2, 3} - {2}))
+keys = {frozenset({1, 2}): "edge"}
+print(keys[frozenset({2, 1})], len(keys))
+try:
+    hash([1])
+except TypeError:
+    print("list is unhashable")
+assert d["b"] == 20 and keys[frozenset({2, 1})] == "edge"
+print("6 tests passed")
+#+END_SRC
+#+RESULTS:
+: ['b', 'a', 'c'] None 0
+: 1 0 ['b', 'a', 'c', 'z']
+: ['a', 'c', 'z', 'b'] 20
+: [('i', 4), ('m', 1), ('p', 2), ('s', 4)] [('i', 4), ('s', 4)]
+: [(1, [2, 3]), (2, [3])]
+: [2, 3] [1, 2, 3] [1, 3]
+: edge 1
+: list is unhashable
+: 6 tests passed
+
+Cost: average O(1) per lookup/insert/delete; building a table from n items O(n) time and space; intersection O(len of the smaller side), union O(a + b).
+
+Two follow-ups to expect. "Why can't a list be a key?" — mutating it would change its hash and lose the entry. "Why is iteration order guaranteed?" — the compact dict keeps an insertion-ordered entries array; it is a language guarantee, not a CPython accident.
+
+* deque and heapq: the two ends and the priority end
+
+~collections.deque~ is a doubly linked list of blocks: ~append~, ~appendleft~, ~pop~, ~popleft~ are all O(1), which is what a BFS queue or a sliding window needs. Indexing the middle is O(n), so never use it as an array. ~rotate(k)~ is O(k). ~maxlen~ gives a ring buffer that drops the oldest item — the honest implementation of "last N log lines".
+
+~heapq~ is a min-heap stored in a plain list: ~h[0]~ is the minimum, ~heappush~ and ~heappop~ are O(log n), and ~heapify~ builds in O(n) by sifting down from the middle, cheaper than n pushes. There is no max-heap: negate the keys. When priorities tie, Python compares the next tuple element, so push ~(priority, counter, item)~ when items are not orderable.
+
+#+BEGIN_SRC python
+from collections import deque
+import heapq
+dq = deque([1, 2, 3])
+dq.appendleft(0)
+dq.append(4)
+print(list(dq), dq.popleft(), dq.pop(), list(dq))
+dq.rotate(1)
+print(list(dq))
+ring = deque(maxlen=3)
+for x in range(5):
+    ring.append(x)
+print(list(ring))
+h = [5, 1, 3]
+heapq.heapify(h)
+heapq.heappush(h, 0)
+print(h[0])
+print([heapq.heappop(h) for _ in range(3)], h)
+heap = []
+for cost, name in [(3, "b"), (3, "a"), (1, "c")]:
+    heapq.heappush(heap, (cost, name))
+print([heapq.heappop(heap) for _ in range(3)])
+print(heapq.nlargest(2, [4, 1, 7, 3]), heapq.nsmallest(2, [4, 1, 7, 3]))
+maxh = []
+for x in [4, 9, 2]:
+    heapq.heappush(maxh, -x)
+print(-maxh[0], -heapq.heappop(maxh))
+assert list(ring) == [2, 3, 4] and -maxh[0] == 4
+print("7 tests passed")
+#+END_SRC
+#+RESULTS:
+: [0, 1, 2, 3, 4] 0 4 [1, 2, 3]
+: [3, 1, 2]
+: [2, 3, 4]
+: 0
+: [0, 1, 3] [5]
+: [(1, 'c'), (3, 'a'), (3, 'b')]
+: [7, 4] [1, 3]
+: 9 9
+: 7 tests passed
+
+Cost: deque ends O(1), middle index O(n), rotate O(k); heap push/pop O(log n), heapify O(n), ~nlargest(k)~ O(n log k).
+
+* bisect: binary search you do not write by hand
+
+~bisect_left(a, x)~ is the first index where ~a[i] >= x~; ~bisect_right(a, x)~ is the first index where ~a[i] > x~. Their difference is the number of occurrences of x — the whole "count in a sorted array" answer. ~insort~ inserts in O(log n) search plus an O(n) shift. Both need a sorted list and accept ~lo~ / ~hi~ bounds, which is how you search a sub-range without slicing. The same template solves any monotone predicate: binary search the smallest index where it is true.
+
+#+BEGIN_SRC python
+from bisect import bisect_left, bisect_right, insort
+a = [1, 3, 3, 5, 8]
+print(bisect_left(a, 3), bisect_right(a, 3), bisect_left(a, 4), bisect_right(a, 8))
+print(bisect_right(a, 3) - bisect_left(a, 3))
+insort(a, 4)
+print(a)
+lo, hi = 0, 100
+while lo < hi:
+    mid = (lo + hi) // 2
+    if mid * mid >= 50:
+        hi = mid
+    else:
+        lo = mid + 1
+print(lo, lo * lo)
+def first_ge(items, x):
+    i = bisect_left(items, x)
+    return items[i] if i < len(items) else None
+print(first_ge(a, 3), first_ge(a, 9))
+assert bisect_left(a, 3) == 1 and first_ge(a, 9) is None
+print("5 tests passed")
+#+END_SRC
+#+RESULTS:
+: 1 3 3 5
+: 2
+: [1, 3, 3, 4, 5, 8]
+: 8 64
+: 3 None
+: 5 tests passed
+
+Cost: bisect O(log n); insort O(n) because of the memmove, so building by repeated insort is O(n**2) — sort once instead.
+
+* Functions: defaults, closures, recursion
+
+A default argument is evaluated once, when ~def~ executes, so a mutable default is shared across calls. Use ~None~ and create inside. A closure captures the variable, not its value, so lambdas built in a loop all see the final value; freeze it with ~lambda i=i: i~. Recursion is bounded by ~sys.getrecursionlimit()~ (1000 by default); raising it helps only until the C stack objects. For depth in the millions, convert to an explicit stack — a loop cannot overflow.
+
+#+BEGIN_SRC python
+def bad(x, acc=[]):
+    acc.append(x)
+    return acc
+print(bad(1), bad(2))
+
+def good(x, acc=None):
+    acc = [] if acc is None else acc
+    acc.append(x)
+    return acc
+print(good(1), good(2))
+
+fns = [lambda: i for i in range(3)]
+print([f() for f in fns])
+fns = [lambda i=i: i for i in range(3)]
+print([f() for f in fns])
+import sys
+print(sys.getrecursionlimit() >= 1000)
+
+def flatten(node):
+    out = []
+    for x in node:
+        if isinstance(x, list):
+            out.extend(flatten(x))
+        else:
+            out.append(x)
+    return out
+
+def flatten_stack(node):
+    out, stack = [], [iter(node)]
+    while stack:
+        for x in stack[-1]:
+            if isinstance(x, list):
+                stack.append(iter(x))
+                break
+            out.append(x)
+        else:
+            stack.pop()
+    return out
+
+tree = [1, [2, [3, 4]], 5]
+print(flatten(tree), flatten_stack(tree))
+assert flatten(tree) == flatten_stack(tree) == [1, 2, 3, 4, 5]
+print("6 tests passed")
+#+END_SRC
+#+RESULTS:
+: [1, 2] [1, 2]
+: [1] [2]
+: [2, 2, 2]
+: [0, 1, 2]
+: True
+: [1, 2, 3, 4, 5] [1, 2, 3, 4, 5]
+: 6 tests passed
+
+Cost: a call is O(1) plus its body; recursive depth d costs O(d) stack; the explicit stack moves that to heap memory you control, which is the sentence you say when the input is 10**6 nodes deep.
+
+* Fast I/O: bytes, split, join
+
+There is no stdin in this runtime, so the blocks use ~io.BytesIO~; the idiom is identical to a judged environment: ~data = sys.stdin.buffer.read().split()~. One read, one split, then index the token list or walk an iterator. ~bytes.split~ is C-level; ~int(b"42")~ parses bytes without decoding. Build output in a list and ~"".join~ once; ~print~ per line is a write per line.
+
+#+BEGIN_SRC python
+import io
+data = b"3\n10 20 30\n1 2 3\n"
+buf = io.BytesIO(data)
+n = int(buf.readline())
+a = list(map(int, buf.readline().split()))
+print(n, a, sum(a))
+tokens = data.split()
+print(tokens)
+it = iter(tokens)
+n = int(next(it))
+vals = [int(next(it)) for _ in range(2 * n)]
+print(n, vals)
+out = []
+for i, v in enumerate(vals):
+    out.append(f"{i}:{v}")
+print("|".join(out))
+assert len(tokens) == 7 and sum(a) == 60
+print("4 tests passed")
+#+END_SRC
+#+RESULTS:
+: 3 [10, 20, 30] 60
+: [b'3', b'10', b'20', b'30', b'1', b'2', b'3']
+: 3 [10, 20, 30, 1, 2, 3]
+: 0:10|1:20|2:30|3:1|4:2|5:3
+: 4 tests passed
+
+Cost: reading O(input bytes), splitting O(input bytes) plus one allocation per token, parsing O(tokens). ~input()~ per line costs a Python call and a flush per line, 10–30× slower on a million lines.
+
+* Slices, aliasing, and copies
+
+~a~ and ~b = a~ are two names for one list: mutating through either is visible through both. ~a[:]~, ~a.copy()~, and ~list(a)~ are shallow copies — a new outer list whose elements are the same objects. ~copy.copy~ is the same; ~copy.deepcopy~ rebuilds the whole graph. Slice assignment ~nums[:] = other~ mutates the existing list, which matters when the caller holds a reference and expects their array sorted rather than your local name rebound.
+
+#+BEGIN_SRC python
+import copy
+a = [1, 2, 3, 4, 5]
+print(a[:], a[1:4], a[-2:], a[::2], a[::-1])
+print(a[:] == a, a[:] is a)
+inner = [1]
+b = [inner, 2]
+shallow = copy.copy(b)
+deep = copy.deepcopy(b)
+inner.append(99)
+print(shallow, deep)
+nums = [1, 2, 3, 4]
+nums[:] = nums[::-1]
+print(nums)
+nums[1:3] = [9]
+print(nums)
+print(a[:2], "abc"[::-1])
+assert b[0] is inner and deep[0] is not inner
+print("5 tests passed")
+#+END_SRC
+#+RESULTS:
+: [1, 2, 3, 4, 5] [2, 3, 4] [4, 5] [1, 3, 5] [5, 4, 3, 2, 1]
+: True False
+: [[1, 99], 2] [[1], 2]
+: [4, 3, 2, 1]
+: [4, 9, 1]
+: [1, 2] cba
+: 5 tests passed
+
+Cost: slicing O(k) time and space; ~deepcopy~ O(size of the graph); slice assignment O(k) plus the shift.
+
+** Thinking to Python
+
+- "Count everything, then decide" becomes ~collections.Counter~ — one pass, O(distinct) space.
+- "First live candidate on a stream" becomes a ~deque~ of candidates plus a counts ~dict~ capped at 2.
+- "Smallest repeated cost first" becomes a ~heapq~ of ~(cost, tiebreak)~ tuples.
+- "Where would this value sit in sorted order" becomes ~bisect_left~, not a hand-written loop.
+
+* Drill
+
+- Parse a log line. Input: ~b'2026-11-19T22:41:07Z WARN 10.0.0.7:4455 auth retry=3'~. Return (timestamp, level, host, port, message) with the port an int and the message the remainder including internal spaces. Twenty minutes; decide what an empty or truncated line returns before coding.
+- Character census. Given a 2 MB ASCII log, return the five most frequent bytes and their counts, ties broken by byte value ascending. Ten minutes; state the cost of ~Counter~ versus sorting all 256 counts.
+- Top-k under a memory cap. A stream of 10**7 integers, k = 20, memory O(k). Return the k largest ascending. Fifteen minutes; say why ~sorted(stream)[-k:]~ fails the requirement and ~nlargest~ passes it.
+- Rotate an array in place by k, O(1) extra space. Prove the three-reversal method on a small example, handle k larger than n and k = 0. Twelve minutes.
+
+* Interview notes
+
+| Container | Operation | Cost |
+|-----------+-----------+------|
+| list | append / pop() | amortized O(1) |
+| list | insert(0, x) / pop(0) | O(n) |
+| list | x in a | O(n) |
+| dict / set | get / add / in | O(1) average |
+| deque | appendleft / popleft | O(1) |
+| heapq | push / pop | O(log n) |
+| heapq | heapify | O(n) |
+| bisect | bisect_left / right | O(log n) |
+
+The five bugs that cost offers: mutable default arguments; ~[[0] * m] * n~; comparing floats with ~==~; rebinding ~a = a + [x]~ inside a function so the caller never sees the change; and ~/~ where ~//~ was required.
+
+One follow-up to rehearse: "minimum of every sliding window of size k." The answer is a monotonic deque, not a heap — O(n) total, because each index enters and leaves once and the deque holds indices with increasing values.
+
+#+BEGIN_SRC text
+https://docs.python.org/3/library/stdtypes.html
+https://docs.python.org/3/library/collections.html
+https://github.com/python/cpython/blob/main/Objects/listobject.c
+https://docs.python.org/3/library/heapq.html
+#+END_SRC

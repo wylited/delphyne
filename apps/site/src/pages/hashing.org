@@ -1,0 +1,723 @@
+#+TITLE: Hash Maps: Frequency, Prefixes, and Cache Design
+#+SUBTITLE: the default tool for O(n), and the places it silently betrays you.
+
+If an interview problem asks "have I seen this before?", the answer is a
+dictionary. Counting, deduplicating, grouping, caching, and matching prefixes
+all collapse to one expected-O(1) lookup. Interviewers use that familiarity to
+see whether you also know the assumptions underneath it.
+
+This page covers the hash map as a workhorse: frequency tables and top-k,
+anagram grouping, complement lookups, prefix counting, and two designs that
+interviewers ask you to build - an LRU cache and a hash map itself. It ends
+with set algebra, which is the same structure with values removed.
+
+The security relevance is direct. IOC matching, per-source-IP rate counters,
+session caches, and log deduplication are hash maps over attacker-controlled
+keys. The last section explains why Python randomizes string hashes and what
+happens when a hash function is predictable.
+
+* Mental model: hash, bucket, load factor
+
+A hash map stores entries in an array of buckets. A key is hashed to an
+integer, reduced modulo the bucket count, and stored in that bucket. Two keys
+that land in the same bucket collide; the map resolves the collision by
+chaining (a list per bucket) or open addressing (probe the next slot). Lookup
+is O(1) on average because the bucket index is computed, not searched.
+
+The load factor is entries divided by buckets. As it rises, collisions rise.
+CPython's dict resizes when it is about two-thirds full and rehashes every key,
+which is O(n) for that operation and amortized O(1) per insert. A hash map's
+worst case is O(n) per operation: every key in one bucket turns each lookup
+into a linear scan.
+
+A key must be hashable: it needs a stable =__hash__= and an =__eq__= consistent
+with it. Equal keys must hash equally. Lists, dicts, and sets are unhashable
+because they are mutable; tuples and frozensets are hashable if their contents
+are. Defining =__eq__= without =__hash__= makes a class unhashable in Python 3.
+
+Mutating a key after insertion is the quiet failure. The entry stays in the
+bucket chosen by the old hash, but the lookup recomputes the new hash and
+probes a different bucket. The value is still in the dict and no longer
+reachable by that key.
+
+#+NAME: hashable-keys
+#+BEGIN_SRC python
+point = (1, 2)
+grid = {point: "start"}
+assert grid[(1, 2)] == "start"
+
+try:
+    {[1, 2]: "list"}
+except TypeError as err:
+    print("list key:", err)
+
+class Key:
+    def __init__(self, x):
+        self.x = x
+    def __hash__(self):
+        return hash(self.x)
+    def __eq__(self, other):
+        return isinstance(other, Key) and self.x == other.x
+
+k = Key(1)
+d = {k: "value"}
+k.x = 2
+print("lookup after mutating key:", d.get(k, "missing"))
+print("dict still holds", len(d), "entry")
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: list key: unhashable type: 'list'
+: lookup after mutating key: missing
+: dict still holds 1 entry
+: all 3 tests passed
+
+The practical rule: keys should be immutable values - strings, numbers,
+tuples, enums - or objects whose hash fields never change after insertion.
+When you need to "update a key", delete and reinsert it.
+
+* Frequency and top-k
+
+Given a stream of log lines, report the k source IPs with the most events.
+Example frequencies: =10.0.0.5= appears 4 times, and =10.0.0.7= and =10.0.0.9=
+appear twice each. With k = 2 the answer is the .5 address and, for a
+deterministic tie-break, the lexicographically smaller .7 address.
+
+The naive version counts everything, then sorts all distinct keys by count:
+O(n + m log m) time for m distinct keys, O(m) space. The sort does more work
+than the question needs.
+
+The insight: you need k entries, not a total order. A min-heap of size k keeps
+the best k in O(n log k), and if counts are bounded by n a bucket array indexed
+by frequency gives O(n + m). The bucket version trades ordering for speed;
+sort the ties if the output must be stable. =Counter.most_common(k)= is the
+heap version internally, and with no argument it sorts everything.
+
+#+NAME: top-k
+#+BEGIN_SRC python
+from collections import Counter
+import heapq
+
+logs = ["10.0.0.5", "10.0.0.7", "10.0.0.5", "10.0.0.9",
+        "10.0.0.7", "10.0.0.5", "10.0.0.9", "10.0.0.5"]
+counts = Counter(logs)
+
+def top_k_naive(items, k):
+    counts = Counter(items)
+    return sorted(counts.items(), key=lambda kv: -kv[1])[:k]
+
+def top_k_heap(items, k):
+    return heapq.nsmallest(k, items.items(), key=lambda kv: (-kv[1], kv[0]))
+
+def top_k_buckets(items, k):
+    counts = Counter(items)
+    buckets = [[] for _ in range(len(items) + 1)]
+    for value, c in counts.items():
+        buckets[c].append(value)
+    out = []
+    for c in range(len(buckets) - 1, 0, -1):
+        for value in sorted(buckets[c]):
+            out.append((value, c))
+            if len(out) == k:
+                return out
+    return out
+
+expected = [("10.0.0.5", 4), ("10.0.0.7", 2)]
+assert top_k_naive(logs, 2) == expected
+assert top_k_heap(counts, 2) == expected
+assert top_k_buckets(logs, 2) == expected
+assert counts.most_common(1) == [("10.0.0.5", 4)]
+assert top_k_buckets(["a"], 5) == [("a", 1)]
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 5 tests passed
+
+Complexities: sort O(n + m log m) time; heap O(n log k) time and O(m + k)
+space; bucket sort O(n + m) time and O(n) space (the bucket array is sized by
+the maximum possible count). Edge case: k greater than the number of distinct
+keys returns everything, as the last assert shows. Do not rely on
+=most_common='s tie order; impose one with a tuple key.
+
+* Group anagrams
+
+Two words are anagrams if one is a permutation of the other. Given a list,
+group the anagrams. Example: =["eat", "tea", "tan", "ate", "nat", "bat"]=
+produces =[["ate", "eat", "tea"], ["bat"], ["nat", "tan"]]= after sorting
+groups and members.
+
+The naive key is the sorted word: anagrams sort to the same string. For n
+words of maximum length k, that is O(n * k log k) time and O(n * k) space for
+the keys. The repeated work is the comparison sort, which throws away
+position information you never needed.
+
+The insight: two words are anagrams exactly when their character-count vectors
+are equal. Building a count vector costs O(k) per word, so O(n * k) total. A
+tuple of 26 counts is directly hashable.
+
+#+NAME: anagrams
+#+BEGIN_SRC python
+from collections import defaultdict
+
+def group_by_sorted(words):
+    groups = defaultdict(list)
+    for w in words:
+        groups["".join(sorted(w))].append(w)
+    return sorted(sorted(g) for g in groups.values())
+
+def group_by_counts(words):
+    groups = defaultdict(list)
+    for w in words:
+        counts = [0] * 26
+        for ch in w:
+            counts[ord(ch) - 97] += 1
+        groups[tuple(counts)].append(w)
+    return sorted(sorted(g) for g in groups.values())
+
+PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41,
+          43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101]
+
+def group_by_prime_product(words):
+    groups = defaultdict(list)
+    for w in words:
+        key = 1
+        for ch in w:
+            key *= PRIMES[ord(ch) - 97]
+        groups[key].append(w)
+    return sorted(sorted(g) for g in groups.values())
+
+words = ["eat", "tea", "tan", "ate", "nat", "bat"]
+expected = [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]]
+assert group_by_sorted(words) == expected
+assert group_by_counts(words) == expected
+assert group_by_prime_product(words) == expected
+assert group_by_sorted([""]) == [[""]]
+assert group_by_counts(["a", "a"]) == [["a", "a"]]
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 5 tests passed
+
+The prime-product key assigns each letter a distinct prime and multiplies.
+Unique factorization guarantees no collisions for lowercase words, but the
+key is a big integer. For a word of length k its bit length grows like
+O(k log p), so multiplication and hashing are no longer O(1) word operations;
+for a 100,000-character word this is quadratic bit work and a memory attack
+surface. Use it in conversation, not in production.
+
+The count tuple is the practical optimum. Its alphabet assumption is explicit:
+26 works for =a-z=, breaks for Unicode. Use a dict from character to count and
+key on a sorted tuple of pairs when the alphabet is open. Always sort each
+group before comparing output, because dict insertion order depends on input
+order.
+
+* Two-sum and four-sum: complement versus sorting
+
+Given an array and a target, return two indices whose values sum to the
+target. Example: =[2, 7, 11, 15]=, target 9 returns =(0, 1)=. The naive pair
+scan is O(n^2) and ignores the structure: for each value you need one
+complement, not every other value.
+
+The insight: while scanning, store each value's index and ask whether
+=target - x= has already been seen. One pass, O(n) expected time, O(n) space.
+The order of the two checks matters: check the complement before inserting the
+current value, or a value can pair with itself.
+
+#+NAME: two-and-four-sum
+#+BEGIN_SRC python
+def two_sum_naive(nums, target):
+    for i in range(len(nums)):
+        for j in range(i + 1, len(nums)):
+            if nums[i] + nums[j] == target:
+                return i, j
+    return None
+
+def two_sum_indices(nums, target):
+    seen = {}
+    for i, x in enumerate(nums):
+        if target - x in seen:
+            return seen[target - x], i
+        seen[x] = i
+    return None
+
+def two_sum_pairs(a, target):
+    a = sorted(a)
+    lo, hi = 0, len(a) - 1
+    out = []
+    while lo < hi:
+        s = a[lo] + a[hi]
+        if s < target:
+            lo += 1
+        elif s > target:
+            hi -= 1
+        else:
+            out.append((a[lo], a[hi]))
+            lo += 1
+            hi -= 1
+            while lo < hi and a[lo] == a[lo - 1]:
+                lo += 1
+            while lo < hi and a[hi] == a[hi + 1]:
+                hi -= 1
+    return out
+
+def four_sum(nums, target):
+    a = sorted(nums)
+    n = len(a)
+    out = []
+    for i in range(n - 3):
+        if i > 0 and a[i] == a[i - 1]:
+            continue
+        for j in range(i + 1, n - 2):
+            if j > i + 1 and a[j] == a[j - 1]:
+                continue
+            lo, hi = j + 1, n - 1
+            while lo < hi:
+                s = a[i] + a[j] + a[lo] + a[hi]
+                if s < target:
+                    lo += 1
+                elif s > target:
+                    hi -= 1
+                else:
+                    out.append((a[i], a[j], a[lo], a[hi]))
+                    lo += 1
+                    hi -= 1
+                    while lo < hi and a[lo] == a[lo - 1]:
+                        lo += 1
+                    while lo < hi and a[hi] == a[hi + 1]:
+                        hi -= 1
+    return out
+
+assert two_sum_naive([2, 7, 11, 15], 9) == (0, 1)
+assert two_sum_naive([1, 2], 9) is None
+assert two_sum_indices([2, 7, 11, 15], 9) == (0, 1)
+assert two_sum_indices([3, 3], 6) == (0, 1)
+assert two_sum_indices([1, 1, 1], 2) == (0, 1)
+assert two_sum_indices([1, 2], 9) is None
+assert two_sum_pairs([1, 1, 2, 3, 3, 4, 5], 5) == [(1, 4), (2, 3)]
+assert two_sum_pairs([1, 1, 1], 2) == [(1, 1)]
+assert four_sum([1, 0, -1, 0, -2, 2], 0) == \
+    [(-2, -1, 1, 2), (-2, 0, 0, 2), (-1, 0, 0, 1)]
+assert four_sum([2, 2, 2, 2, 2], 8) == [(2, 2, 2, 2)]
+assert four_sum([1, 2, 3], 10) == []
+print("all 11 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 11 tests passed
+
+The hash version answers "one pair, exact indices". It does not answer "all
+pairs of indices": with =[1, 1, 1]=, there are three such pairs but the
+one-pass scan stops at the first. Enumerating all index pairs is O(number of
+pairs), which is O(n^2) in the all-equal case; no hash trick changes the output
+size. The sorted two-pointer version answers "all distinct value pairs" in
+O(n log n) and dedupes with the skip loops.
+
+Four-sum: sort, fix two values with nested loops, two-pointer the remaining
+pair. That is O(n^3) time and O(1) extra space, with duplicate skipping at
+every level. A hash map of pair sums gives O(n^2) expected time but O(n^2)
+space and more duplicate bookkeeping; say which trade-off you are taking.
+
+Semantics matter: an index answer must refer to original positions, so sorting
+loses information unless you carry =[value, original_index]= pairs. A value
+answer is order-free, which is why two pointers can dedupe cleanly.
+
+* Prefix sums with a hash, at interview depth
+
+The invariant is one equation, for a prefix array =P= with ~P[0] = 0~:
+~sum(a[i..j]) = P[j + 1] - P[i]~.
+
+Every problem in this family is a rearrangement of that line. Counting
+subarrays with sum k becomes ~P[i] = P[j + 1] - k~: keep a frequency map of
+earlier prefix values and look up one key per right endpoint. Longest subarray
+becomes: keep the first index at which each prefix value occurred; a repeat
+gives a candidate length. Equal numbers of 0s and 1s becomes: map 0 to -1 and
+find the longest zero-sum subarray. The "contiguous array" problem is the same
+question with a different story.
+
+#+NAME: prefix-hash
+#+BEGIN_SRC python
+def longest_equal(a):
+    first = {0: -1}
+    balance = best = 0
+    for i, x in enumerate(a):
+        balance += 1 if x == 1 else -1
+        if balance in first:
+            best = max(best, i - first[balance])
+        else:
+            first[balance] = i
+    return best
+
+def count_sum_k_naive(a, k):
+    count = 0
+    for i in range(len(a)):
+        s = 0
+        for j in range(i, len(a)):
+            s += a[j]
+            if s == k:
+                count += 1
+    return count
+
+def count_sum_k(a, k):
+    seen = {0: 1}
+    prefix = total = 0
+    for x in a:
+        prefix += x
+        total += seen.get(prefix - k, 0)
+        seen[prefix] = seen.get(prefix, 0) + 1
+    return total
+
+assert longest_equal([0, 1]) == 2
+assert longest_equal([0, 1, 0]) == 2
+assert longest_equal([0, 0, 1, 1, 0]) == 4
+assert longest_equal([1, 1, 1]) == 0
+assert longest_equal([]) == 0
+assert count_sum_k_naive([1, 1, 1], 2) == 2
+assert count_sum_k_naive([1, -1, 1, -1], 0) == 4
+assert count_sum_k([1, 1, 1], 2) == 2
+assert count_sum_k([1, -1, 1, -1], 0) == 4
+assert count_sum_k([5], 5) == 1
+print("all 9 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 9 tests passed
+
+Why the seeds differ: =count_sum_k= needs the count of the empty prefix to be
+1, so it stores ={0: 1}=. =longest_equal= needs the earliest index of the empty
+prefix, which is -1, so it stores ={0: -1}= and updates only on first sight.
+Mixing the two up produces answers that are off by one for subarrays starting
+at index 0.
+
+The worst-case caveat is the hash itself. A pass is O(n) expected, but if an
+adversary can choose keys that collide, each lookup is O(n) and the "linear"
+algorithm is O(n^2). With str keys in Python 3, the attacker cannot precompute
+the collisions; with a custom =__hash__=, they can.
+
+* LRU cache: dict plus a doubly linked list
+
+Design a fixed-capacity cache with =get(key)= and =put(key, value)=, both
+O(1), evicting the least recently used entry when full. A =get= counts as a
+use. Capacity 2: put(1, 1), put(2, 2), get(1), put(3, 3) evicts key 2.
+
+The naive design is a dict for values plus a list for recency. Lookup is O(1),
+but touching an entry requires =list.remove= or a scan, both O(n), and eviction
+from the front shifts the list.
+
+The insight: the cache needs two indexes over the same entries - one by key,
+one by recency - and both must support O(1) unlink and O(1) insert. A doubly
+linked list with sentinel head and tail provides that. The dict maps key to
+node, so a hit unlinks the node and pushes it to the front; a full cache
+unlinks =tail.prev= and deletes its key from the dict.
+
+=OrderedDict= packages this: =move_to_end(key)= and
+~popitem(last=False)~ make LRU a few lines. Mention it, then implement the
+pointers, because that is what the interviewer is testing.
+
+#+NAME: lru
+#+BEGIN_SRC python
+class Node:
+    __slots__ = ("key", "val", "prev", "next")
+    def __init__(self, key=None, val=None):
+        self.key, self.val = key, val
+        self.prev = self.next = None
+
+class LRUCache:
+    def __init__(self, capacity):
+        assert capacity > 0
+        self.cap = capacity
+        self.map = {}
+        self.head, self.tail = Node(), Node()
+        self.head.next = self.tail
+        self.tail.prev = self.head
+
+    def _unlink(self, node):
+        node.prev.next = node.next
+        node.next.prev = node.prev
+
+    def _push_front(self, node):
+        node.next = self.head.next
+        node.prev = self.head
+        self.head.next.prev = node
+        self.head.next = node
+
+    def get(self, key):
+        node = self.map.get(key)
+        if node is None:
+            return -1
+        self._unlink(node)
+        self._push_front(node)
+        return node.val
+
+    def put(self, key, value):
+        node = self.map.get(key)
+        if node is not None:
+            node.val = value
+            self._unlink(node)
+            self._push_front(node)
+            return
+        if len(self.map) == self.cap:
+            lru = self.tail.prev
+            self._unlink(lru)
+            del self.map[lru.key]
+        node = Node(key, value)
+        self.map[key] = node
+        self._push_front(node)
+
+c = LRUCache(2)
+c.put(1, 1)
+c.put(2, 2)
+assert c.get(1) == 1
+c.put(3, 3)
+assert c.get(2) == -1
+assert c.get(3) == 3
+c.put(1, 10)
+assert c.get(1) == 10
+assert len(c.map) == 2
+assert c.get(99) == -1
+
+d = LRUCache(1)
+d.put(1, 1)
+d.put(2, 2)
+assert d.get(1) == -1 and d.get(2) == 2
+d.put(2, 20)
+assert d.get(2) == 20 and len(d.map) == 1
+print("all 10 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 10 tests passed
+
+| operation | dict + doubly linked list | OrderedDict |
+|-----------+---------------------------+-------------|
+| get hit | O(1) expected | O(1) |
+| get miss | O(1) expected | O(1) |
+| put existing | O(1) expected | O(1) |
+| put new, evict | O(1) expected | O(1) |
+| extra space | one node per entry | one entry per key |
+
+Edge cases to say out loud: capacity 1, where inserting a new key evicts the
+only entry; updating an existing key must not evict; a miss must not refresh
+anything; capacity 0 is invalid, hence the assert. The bug that kills this
+implementation is forgetting to unlink a node before reinserting it, which
+corrupts the list silently and only shows up on the next eviction.
+
+* Design a hash map from scratch
+
+The interview version: implement =put=, =get=, and =remove= without using a
+dict. A list of pairs is the obvious design, and every operation scans it in
+O(n). Separate chaining is the shortest correct improvement: an array of
+buckets, each a list of =[key, value]= pairs. =put= scans its bucket, updates or
+appends; =get= scans the same bucket; =remove= scans and pops. With a uniform
+hash and load factor bounded by a constant, each bucket is O(1) expected.
+
+#+NAME: hashmap
+#+BEGIN_SRC python
+class HashMap:
+    def __init__(self, n_buckets=8, hash_fn=None):
+        self.buckets = [[] for _ in range(n_buckets)]
+        self.hash_fn = hash if hash_fn is None else hash_fn
+        self.size = 0
+
+    def _bucket(self, key):
+        return self.buckets[self.hash_fn(key) % len(self.buckets)]
+
+    def _resize(self):
+        old = self.buckets
+        self.buckets = [[] for _ in range(len(old) * 2)]
+        for bucket in old:
+            for key, value in bucket:
+                self._bucket(key).append([key, value])
+
+    def put(self, key, value):
+        for pair in self._bucket(key):
+            if pair[0] == key:
+                pair[1] = value
+                return
+        self._bucket(key).append([key, value])
+        self.size += 1
+        if self.size > len(self.buckets):
+            self._resize()
+
+    def get(self, key, default=None):
+        for k, v in self._bucket(key):
+            if k == key:
+                return v
+        return default
+
+    def remove(self, key):
+        bucket = self._bucket(key)
+        for i, (k, _) in enumerate(bucket):
+            if k == key:
+                bucket.pop(i)
+                self.size -= 1
+                return True
+        return False
+
+bad = HashMap(n_buckets=4, hash_fn=lambda key: 0)
+reference = {}
+for i in range(100):
+    bad.put(f"key-{i}", i)
+    reference[f"key-{i}"] = i
+assert bad.size == 100
+assert all(bad.get(k) == v for k, v in reference.items())
+assert bad.get("absent", -1) == -1
+assert bad.remove("key-7") is True
+assert bad.remove("key-7") is False
+assert bad.get("key-7") is None and bad.size == 99
+assert max(len(b) for b in bad.buckets) == 99
+assert len(bad.buckets) == 128
+assert bad.remove("key-0") is True
+
+sane = HashMap(n_buckets=4)
+for i in range(100):
+    sane.put(i, i * i)
+assert all(sane.get(i) == i * i for i in range(100))
+print("all 8 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: all 8 tests passed
+
+The forced-collision map is the lesson: with ~hash_fn=lambda key: 0~, every key
+lands in bucket 0, so each operation scans up to 100 entries. Resizing cannot
+help a constant hash; it moves the same list. That is O(n) worst case,
+and it is exactly the shape of a hash-flooding attack.
+
+Why Python randomizes string hashes: before 3.3, an attacker could precompute
+strings that all hash to the same bucket and send them as form fields, JSON
+keys, or headers. Parsing then degrades from O(n) to O(n^2); this class is
+CVE-2012-1150, disclosed after the 2011 CCC hash-collision talk. Hash
+randomization became the default in Python 3.3, and PEP 456 moved =str= and
+=bytes= to SipHash-2-4 in 3.4: a keyed pseudo-random function whose per-process
+secret makes collision sets unpredictable. =PYTHONHASHSEED= can pin or disable
+the randomization for reproduction, and integer hashes are not randomized.
+
+Practical consequences: do not build your own string hash for untrusted input;
+do not let an attacker control a custom object's =__hash__=; and bound the
+number of distinct keys you will accept from one request.
+
+* Sets: dedupe and algebra
+
+A set is a hash map with no values. =dict.fromkeys(items)= deduplicates while
+preserving first-seen order; =set(items)= is faster but loses order. Both are
+O(n) expected. A loop with =if x not in out= is O(n^2) and is the version to
+name and discard.
+
+Set algebra is the point: intersection for IOC matching, difference for
+"blocked but not seen", symmetric difference for configuration drift, union for
+combining feeds.
+
+#+NAME: sets
+#+BEGIN_SRC python
+def dedupe_naive(items):
+    out = []
+    for x in items:
+        if x not in out:
+            out.append(x)
+    return out
+
+def dedupe(items):
+    return list(dict.fromkeys(items))
+
+assert dedupe(["a", "b", "a", "c", "b"]) == ["a", "b", "c"]
+assert dedupe([]) == []
+assert dedupe_naive(["a", "b", "a", "c", "b"]) == dedupe(["a", "b", "a", "c", "b"])
+
+iocs = {"1.2.3.4", "5.6.7.8", "9.9.9.9"}
+blocklist = {"5.6.7.8", "9.9.9.9", "10.0.0.1"}
+assert iocs & blocklist == {"5.6.7.8", "9.9.9.9"}
+assert iocs - blocklist == {"1.2.3.4"}
+assert blocklist - iocs == {"10.0.0.1"}
+assert iocs ^ blocklist == {"1.2.3.4", "10.0.0.1"}
+assert iocs | blocklist == {"1.2.3.4", "5.6.7.8", "9.9.9.9", "10.0.0.1"}
+
+cache = {frozenset({"GET", "POST"}): "read-write"}
+assert cache[frozenset({"POST", "GET"})] == "read-write"
+try:
+    {set(): "mutable"}
+except TypeError as err:
+    print("set key:", err)
+print("matches:", sorted(iocs & blocklist))
+print("all 9 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: set key: unhashable type: 'set'
+: matches: ['5.6.7.8', '9.9.9.9']
+: all 9 tests passed
+
+A =frozenset= is hashable and can key a dict, which is how you get a
+"set-valued dimension" in a cache. Its hash costs O(size), so hashing it on
+every lookup costs the same; cache the frozenset itself, not a fresh one per
+call, when the lookup is hot.
+
+Ordering is not part of a set. Whenever output is compared, sort it or compare
+as sets. For IOC matching, normalize before the algebra - lowercase domains,
+strip trailing dots, parse IPs - because ={"EVIL.com"}= and ={"evil.com"}=
+intersect to nothing.
+
+* Thinking to Python
+
+- A =dict= for key to value; a =set= when the value is irrelevant. Reaching
+  for a list scan first is the O(n^2) tell.
+- =Counter= for frequencies; =heapq.nsmallest= with key ~(-count, value)~ when
+  ties must be deterministic; a list of buckets when counts are bounded by n.
+- =OrderedDict.move_to_end(key)= plus ~popitem(last=False)~ for recency when
+  the interviewer does not demand pointer surgery.
+- A =frozenset= or a sorted tuple of counts as an immutable composite key;
+  never a list or a set.
+
+* Drill
+
+Timer on, invariant first, complexity out loud. No solutions here.
+
+- *Longest consecutive sequence.* Given unsorted integers, return the length
+  of the longest run of consecutive values. Example =[100, 4, 200, 1, 3, 2]=
+  gives 4. Target O(n): only start counting at a value whose predecessor is
+  absent. Time box: 15 minutes.
+- *Isomorphic strings.* Decide whether characters of =s= can be replaced to
+  get =t=, with a one-to-one mapping. ="egg", "add"= is true; ="foo", "bar"=
+  is false. Two maps, both directions. Time box: 10 minutes.
+- *Word pattern.* Check that a pattern such as ="abba"= matches
+  ="dog cat cat dog"=. Same bijection check, at word granularity. Time box:
+  10 minutes.
+- *Subarray sums divisible by k.* Count subarrays whose sum is a multiple of
+  k. Example =[4, 5, 0, -2, -3, 1]=, k = 5 gives 7. Time box: 15 minutes.
+- *LFU sketch.* Design a cache that evicts the least frequently used key,
+  breaking ties by least recently used, with O(1) get and put. Describe the
+  data structures; you do not have to code it. Time box: 20 minutes.
+
+* Interview notes
+
+| what they test | what to say |
+|----------------+-------------|
+| Expected versus worst case | "O(1) expected assumes uniform hashing; an adversarial key set makes it O(n)." |
+| Which key, which value | Index answers need original positions; value answers can sort and dedupe. |
+| Ordering guarantees | dict preserves insertion order since 3.7; sets have no order at all. |
+| Two structures, one entry | LRU needs a key index and a recency index over the same nodes. |
+
+The two most common self-inflicted bugs:
+
+- Mutating a key (or a field used in =__hash__=) after insertion, which makes
+  the entry unreachable while the dict still reports the old size.
+- Returning set or dict iteration order as the answer, then failing the
+  hidden test that compares lists. Sort before returning unless the problem
+  says order does not matter.
+
+Follow-up they will ask: "What if the keys come from the network?" Answer with
+the threat model: hash flooding is a CPU denial of service, Python's str hash
+is keyed per process to defeat precomputed collisions, custom =__hash__=
+reintroduces the risk, and one request should not be allowed to insert an
+unbounded number of distinct keys.
+
+* Sources
+
+#+BEGIN_SRC text
+https://peps.python.org/pep-0456/
+https://python-security.readthedocs.io/vuln/hash-dos.html
+https://docs.python.org/3/library/collections.html#collections.OrderedDict
+https://docs.python.org/3/library/stdtypes.html#dict
+#+END_SRC

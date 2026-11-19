@@ -1,0 +1,56 @@
+# AGENTS.md — working in this repo
+
+A standalone literate-Python course for interview preparation. Forked from
+`../literate-website` (didact) with only the Pyodide Python kernel retained.
+pnpm monorepo; packages ship source TS; only `apps/site` builds.
+
+## Repo map
+
+- `packages/core` — org parser, block runtime, panel host, textbook theme.
+- `packages/kernel-python` — Pyodide-backed `Kernel`/`Session` implementation.
+- `apps/site` — the site: `src/pages/*.org` plus the kernel registry in
+  `src/main.ts`.
+- `scripts/sync-vendors.mjs` — copies the five Pyodide files from
+  `node_modules` into `apps/site/public/vendor-python/` on dev/build. The
+  payload is git-ignored; `pnpm-lock.yaml` pins the engine.
+- `scripts/verify_lessons.py` — executes every lesson block and diffs stdout
+  against its `#+RESULTS:` block.
+
+## Page contract
+
+Read `CONTENT.md` before editing or adding a lesson. It defines the supported
+org subset, the Python-block rules, and the pedagogy ladder. Summary:
+
+- One page = one `.org` in `apps/site/src/pages/`; the stem must be in
+  `PAGE_ORDER` in `apps/site/src/main.ts`.
+- Blocks are independent programs: fresh namespace, stdlib only, Python
+  3.9-compatible source, deterministic output, under ~2 s in Pyodide.
+- Every correctness block has a `#+RESULTS:` block that matches stdout
+  exactly. Timing blocks omit it.
+- Every algorithmic section: problem → constraints → naive + complexity →
+  insight → optimal + invariant → asserts → interview notes.
+- End pages with `* Drill` and `* Interview notes`.
+
+## Gates
+
+```
+pnpm verify                         # lint + all lesson blocks
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm lint
+```
+
+If pnpm blocks a postinstall (e.g. esbuild), run
+`pnpm approve-builds --all -y`.
+
+## Facts that bite
+
+- Pyodide has no `input()`, no network, no numpy. Use literals and stdlib.
+- Browser timings are noisy and 5–20× slower than CPython; only ratios are
+  meaningful, and benchmark blocks must not claim exact numbers.
+- `packages/kernel-python/src/types.ts` must stay byte-identical to
+  `packages/core/src/kernel.ts` (enforced by `packages/core/test/mirror.test.ts`).
+- The org renderer supports only the subset in `CONTENT.md`; anything else
+  (links, nested lists, LaTeX, comments) silently renders wrongly.
+- No CDN: the engine is fetched same-origin from `vendor-python/`.

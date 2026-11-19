@@ -1,0 +1,5 @@
+node_modules/
+dist/
+apps/site/public/vendor-python/
+.DS_Store
+*.log

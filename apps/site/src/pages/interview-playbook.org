@@ -1,0 +1,270 @@
+#+TITLE: The Interview Playbook
+#+SUBTITLE: What a Jane Street-style loop rewards, and the exact script to deliver it
+
+Jane Street publishes what it selects for: clear thinking, collaboration, and
+code you can defend — not trivia recall. Their engineering blog says the coding
+interviews themselves have not changed with the LLM era: you sit with an
+engineer, reason about a problem, and write code without assistance. The firm
+works in OCaml, but the interview is about your reasoning; Python is fine, and
+this page assumes it.
+
+For a cybersecurity role, the same bar applies with a different flavour. The
+work is parsing untrusted input, writing tools that survive hostile sizes and
+encodings, and explaining failure modes before they happen. Your interview
+answers should sound like an operator: bounded, explicit about assumptions,
+and honest about what breaks.
+
+* What they are actually scoring
+
+| signal | what earns it | what loses it |
+|--------|----------------|----------------|
+| Clarifying | Asking the two questions that change the algorithm | Starting to type after ten seconds |
+| Reasoning | Naming the bottleneck and the data structure before code | Trying approaches at random |
+| Correctness | Empty, single, duplicate, and boundary cases checked | "It works on the example" |
+| Communication | Narrating invariants and tradeoffs while typing | Silence, then a finished wall of code |
+| Collaboration | Taking a hint and building on it | Defending a broken approach |
+| Testing | A deliberate test pass, not a vibe check | Changing code until the sample passes |
+
+The interviewer is deciding whether they want to debug production with you at
+3 a.m. Act like that person: calm, explicit, and willing to say "I am not sure
+yet; here is how I would find out."
+
+* The 45-minute script
+
+| minutes | phase | what you do |
+|---------|-------|-------------|
+| 0–3 | Restate | Repeat the problem in your own words; state input, output, and one example |
+| 3–6 | Interrogate | Sizes, alphabet, duplicates, sortedness, memory limit, streaming vs batch, adversarial input |
+| 6–10 | Brute force | State the obvious solution and its complexity; do not code it yet |
+| 10–18 | Optimize | Name the repeated work, choose the structure, state the new complexity |
+| 18–33 | Code | Signature first, edge cases at the top, invariant as a comment, then the loop |
+| 33–40 | Test | Walk the sample, then empty, one element, duplicates, extreme values |
+| 40–45 | Discuss | Complexity, failure modes, what you would change at 1000× scale |
+
+Do not skip the brute force aloud even when you see the optimal answer. It
+gives the interviewer a baseline and proves you can estimate cost. Then say the
+sentence they are listening for: "The inner scan is doing work the hash map has
+already done, so I can trade O(n) space for a factor of n."
+
+* The questions that change the algorithm
+
+Ask these before choosing an approach. Each one moves the answer:
+
+- How large is n, and how large can it get in production? This decides whether
+  O(n log n) is fine, whether O(n) memory is allowed, and whether you need a
+  streaming answer.
+- What is the alphabet? ASCII, bytes, Unicode, or arbitrary integers? A
+  256-entry array beats a dict only when the alphabet is truly bounded.
+- Are duplicates possible, and do they need to be counted or removed?
+- Is the input sorted, or can I sort it? Sorting costs O(n log n) but unlocks
+  two pointers and binary search.
+- Is the data adversarial? Then average-case hashing and regex backtracking
+  are liabilities, not conveniences.
+- Do I need one answer, all answers, or the answer streamed as data arrives?
+- What is the memory budget? An adjacency matrix is O(n^2); a dict of edges is
+  usually better.
+- What should happen on malformed input: raise, return a sentinel, or skip?
+
+Write the answers on the board as constraints. They become your complexity
+budget and your test cases.
+
+* From thought to Python
+
+The gap between understanding an algorithm and writing it under pressure is
+mostly mechanical. Use the same four moves every time:
+
+- Choose the container first. Frequency → =dict= or =Counter=. FIFO → =deque=.
+  Ordered extremes → =heapq=. Monotone predicate → =bisect=. Index arithmetic →
+  a plain list. Naming the container out loud prevents most rewrites.
+- Write the signature and the contract. Function name, arguments, return type,
+  and a one-line docstring. Then handle empty and single-element inputs before
+  the main loop.
+- Write the invariant as a comment. "Window = s[left:right], contains no
+  duplicate" or "prefix[i] = sum of nums[:i]". If you cannot state it, you do
+  not have the algorithm yet.
+- Code the loop, not the example. Every index must have a reason. Prefer
+  =while left < right= with an explicit update over clever slicing.
+
+Python details that buy or cost you a level:
+
+- =''.join(parts)= for accumulation, never =s += chunk= in a loop.
+- =a, b = b, a= swaps without a temporary.
+- =-1= as a sentinel only when the value domain cannot contain it; otherwise
+  use =None=.
+- =float('inf')= for minimization, but prefer a real first element when the
+  list can be empty.
+- Mutating a list while iterating it is a bug; iterate over a copy or build a
+  new list.
+- =list.pop(0)= is O(n); =deque.popleft()= is O(1).
+
+* A test harness you can write in two minutes
+
+Interviews reward a deliberate test pass. The strongest move is a differential
+test: implement the brute force you already described, generate small random
+inputs with a fixed seed, and assert both implementations agree. This catches
+the index bugs that hand-picked examples miss, and it demonstrates exactly the
+engineering instinct the role wants.
+
+#+NAME: differential
+#+BEGIN_SRC python
+import random
+
+def brute_longest_unique(s):
+    best = 0
+    for i in range(len(s)):
+        seen = set()
+        for j in range(i, len(s)):
+            if s[j] in seen:
+                break
+            seen.add(s[j])
+            best = max(best, j - i + 1)
+    return best
+
+def fast_longest_unique(s):
+    last = {}
+    left = best = 0
+    for right, ch in enumerate(s):
+        if ch in last and last[ch] >= left:
+            left = last[ch] + 1
+        last[ch] = right
+        best = max(best, right - left + 1)
+    return best
+
+rng = random.Random(0)
+alphabet = "abcde"
+for n in range(0, 12):
+    for _ in range(200):
+        s = "".join(rng.choice(alphabet) for _ in range(n))
+        assert fast_longest_unique(s) == brute_longest_unique(s), s
+
+cases = ["", "a", "aaaa", "abba", "abcabcbb", "pwwkew", "dvdf"]
+expected = [0, 1, 1, 2, 3, 3, 3]
+assert [fast_longest_unique(s) for s in cases] == expected
+print("differential + 7 edge cases passed")
+#+END_SRC
+
+#+RESULTS:
+: differential + 7 edge cases passed
+
+Say what the harness proves: agreement on 2,400 small inputs plus the named
+edge cases. Then state the complexity of both versions. That is a complete
+answer, not a code dump.
+
+* Testing order that finds real bugs
+
+- The provided example, traced by hand with the variables printed.
+- Empty input and a single element. Most index bugs die here.
+- All-equal input. Kills "unique" assumptions and infinite window loops.
+- Sorted and reverse-sorted input. Kills binary-search boundary errors.
+- Duplicates at the boundary. Kills dedupe logic that only checks neighbors.
+- Maximum size, at least mentally. Kills accidental O(n^2).
+- Adversarial shape: deeply nested, very long token, malformed encoding.
+
+If the interviewer gives a hint, write it down as a test, not just a patch.
+"The window can shrink past a valid answer" becomes a case, and the fix becomes
+provable.
+
+* Debugging under pressure
+
+- Reproduce smaller. Cut the input in half until the failure disappears; the
+  boundary is the bug.
+- Print the state, not the conclusion. Print indices and the container at the
+  top of the loop for two iterations.
+- Assert the invariant. If the window is supposed to contain unique characters,
+  assert it; the first violation tells you which update is wrong.
+- Bisect the code. Comment out the second half of the function and test the
+  first half's postcondition.
+- Say the bug out loud. "left is not advancing when the duplicate is before the
+  window" is a fix; "it is not working" is not.
+
+Never silently rewrite. Tell the interviewer what you believe is wrong, what
+you are changing, and what would confirm it.
+
+* Security-round moves
+
+Cybersecurity interviews reuse the same algorithms but change the threat model.
+Bring these reflexes:
+
+- Bytes at the boundary, text in the core. Decode once, explicitly, with a
+  stated error policy; never let a length check operate on a decoded string
+  when the protocol limits bytes.
+- Never trust a declared length. Validate against the actual buffer, cap it,
+  and fail closed.
+- Bound every loop over untrusted input. A regex, parser, or recursive descent
+  needs a maximum depth, length, or time budget.
+- Prefer scanning to regex for grammars. =shlex=, =csv=, and a hand-written
+  state machine beat a clever pattern on hostile input.
+- Compare secrets with =hmac.compare_digest=, not the == operator. Explain the timing leak
+  in one sentence; do not attempt to measure it live.
+- Unicode is an attack surface. Normalize (=unicodedata.normalize('NFKC', s)=),
+  casefold for case-insensitive comparison, and remember that =len= counts code
+  points, not user-perceived characters.
+- Hashing untrusted keys is a DoS vector in general; Python randomizes string
+  hashes per process, which is why the attack is harder here. Say that you know
+  why, rather than claiming Python is immune.
+- Never =eval=, =exec=, or =pickle.loads= untrusted data. If asked to build a
+  small parser, build the parser.
+
+A useful sentence for the interviewer: "I would rather return an error for a
+malformed record than guess, because a parser that guesses is an exploit
+primitive."
+
+* When you are stuck
+
+- Restate the problem and the constraints. Half of all blocks are a
+  misread constraint.
+- Solve n = 1, then n = 2, then n = 3 by hand. The pattern usually appears at
+  n = 3.
+- Ask what the brute force repeats. The repeated work names the structure.
+- Try the complement: instead of finding the answer, find what disqualifies a
+  candidate.
+- Consider the dual problem: if the input were sorted, or reversed, or a graph,
+  what would you do? Then pay the cost to get there.
+- If still stuck, implement the brute force cleanly. A correct O(n^2) with
+  tests beats a broken O(n) and shows how you work.
+
+Say "I want to think for thirty seconds" and then actually think. Silence with
+a purpose is fine; flailing is not.
+
+* Communication anti-patterns
+
+- Announcing an approach before checking the constraints.
+- Naming a library instead of the idea ("I would use a Counter" without saying
+  what is counted and why).
+- Coding for ten minutes without a word.
+- Defending a wrong answer after a hint.
+- Saying "obviously" or "just" about a step you have not verified.
+- Claiming a complexity you have not derived. If unsure, say the bound you can
+  prove and the one you suspect.
+
+* Questions to ask them
+
+- What does the security team own end to end: detection, tooling, incident
+  response, or platform hardening?
+- What does a hard day look like — a parser bug at market open, or a
+  long-horizon design problem?
+- How do engineers here use LLMs, and where are they not allowed?
+- What separates a good first six months from a great one on this team?
+- Which parts of the stack are OCaml, and how much Python tooling is there?
+
+* The last 48 hours
+
+| when | do | do not |
+|------|----|--------|
+| T-2 days | Two timed sets from the drills page; re-derive KMP and binary search on paper | Start a new topic |
+| T-1 day | Review your own bug list; one easy problem to stay sharp; sleep | Grind hard problems until 2 a.m. |
+| Morning | One warm-up problem, 15 minutes, out loud | Cram trivia |
+| Before the call | Water, paper, pen, quiet room, tested audio | Rely on a new tool |
+
+On the day, the first three minutes decide the tone. Restate the problem,
+ask the two questions that matter, and state your plan. The rest is just
+careful Python.
+
+* Sources
+
+#+BEGIN_SRC text
+https://www.janestreet.com/preparing-for-a-software-engineering-interview/
+https://blog.janestreet.com/software-engineering-interviews-are-changing-a-little/
+https://blog.janestreet.com/jane-street-interview-process-2020/
+https://docs.python.org/3/library/hmac.html
+#+END_SRC

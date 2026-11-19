@@ -1,0 +1,826 @@
+#+TITLE: Trees and Heaps
+#+SUBTITLE: recursion you can defend, plus the priority queue that keeps interviews honest.
+
+A binary tree is the smallest structure where pointer discipline, recursion, and an ordering invariant meet. Interviewers use it to see whether you can state an invariant out loud, then keep it while the code branches. A heap is the same skill without pointers: an array whose indices encode a tree, maintained by two local operations.
+
+This page trains four reflexes. First, every recursive function should have a contract you can state before writing it: what it returns, what it assumes, and what it leaves unchanged. Second, recursion depth is an input-dependent resource, so any parser of untrusted data needs an explicit stack. Third, a binary search tree is only fast if its shape is balanced; the invariant does not buy you a bound. Fourth, =heapq= is a min-heap of tuples, and the tuple is where most interview bugs hide.
+
+The security angle is not decorative. Serialized trees, JSON-like nested logs, and protocol messages are attacker-shaped. A recursive deserializer that trusts depth is a denial-of-service waiting for a long chain. The same reasoning applies to the recursion limit: raising it is not a fix.
+
+* Nodes, insertion, and the BST invariant
+
+The problem: keep a set of integer keys with insert, membership, and sorted iteration. A sorted Python list inserts in =O(n)= because every later element shifts. A =set= gives =O(1)= membership but no order. A binary search tree stores the order in its shape.
+
+The invariant: for every node, every key in its left subtree is smaller, every key in its right subtree is larger, and both subtrees satisfy the same rule. A duplicate is rejected so the structure is a set, not a multiset; decide that before coding.
+
+The naive search is a full traversal, =O(n)=. The optimal search uses the invariant: compare once and discard one subtree, so the cost is the height =h=, not the size. Insertion walks the same path and attaches a leaf. The catch is that =h= is =O(log n)= only for a balanced shape; keys inserted in sorted order build a chain and every operation becomes =O(n)=.
+
+#+BEGIN_SRC python
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+def insert(node, k):
+    if node is None:
+        return Node(k)
+    if k < node.k:
+        node.l = insert(node.l, k)
+    elif k > node.k:
+        node.r = insert(node.r, k)
+    return node
+
+
+def build(keys):
+    root = None
+    for k in keys:
+        root = insert(root, k)
+    return root
+
+
+def contains(node, k):
+    while node is not None:
+        if k == node.k:
+            return True
+        node = node.l if k < node.k else node.r
+    return False
+
+
+def inorder(node):
+    out, stack = [], []
+    while stack or node is not None:
+        while node is not None:
+            stack.append(node)
+            node = node.l
+        node = stack.pop()
+        out.append(node.k)
+        node = node.r
+    return out
+
+
+def valid(node, lo, hi):
+    if node is None:
+        return True
+    if not lo < node.k < hi:
+        return False
+    return valid(node.l, lo, node.k) and valid(node.r, node.k, hi)
+
+
+tree = build([50, 30, 70, 20, 40, 60, 80, 35])
+assert inorder(tree) == [20, 30, 35, 40, 50, 60, 70, 80]
+assert valid(tree, float('-inf'), float('inf'))
+assert contains(tree, 35) and not contains(tree, 65)
+assert tree.l.r.l.k == 35 and tree.l.l.k == 20
+
+print('root:', tree.k)
+print('inorder:', inorder(tree))
+print('search 35 / 65:', contains(tree, 35), '/', contains(tree, 65))
+print('all 4 checks passed')
+#+END_SRC
+#+RESULTS:
+: root: 50
+: inorder: [20, 30, 35, 40, 50, 60, 70, 80]
+: search 35 / 65: True / False
+: all 4 checks passed
+
+The assertions check the shape, not only the keys: ~tree.l.r.l.k == 35~ pins 35 as the left child of 40. An inorder walk that matches the sorted keys plus a bounds check is strong evidence that insertion preserved the invariant.
+
+Deletion is the operation interviewers save for the follow-up. A leaf is easy; a node with one child is replaced by that child; a node with two children is replaced by its inorder successor, the leftmost node of its right subtree. Write the successor search first, then the three cases.
+
+* Five traversals of one tree
+
+The problem: emit the same tree in preorder, inorder, postorder, and level order. Preorder roots the subtree before its children, inorder puts the root between the subtrees, postorder puts it last, and level order visits by depth.
+
+The naive version is the recursive one, and for preorder and postorder it is also the optimal shape. Inorder is the one that gets asked iteratively: the recursion is a stack, so replace it with a list, push every left spine, pop one node, then move to its right child. Level order needs FIFO, which is =collections.deque=; =list.pop(0)= shifts the whole list and turns an =O(n)= traversal into =O(n^2)=.
+
+The insight to say out loud: "The call stack is data. I can make it explicit, and that is what an iterative inorder traversal is." The invariant of the iterative version is that the stack holds exactly the nodes on the path from the root to the current node whose left subtree has not been finished.
+
+#+BEGIN_SRC python
+from collections import deque
+
+
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+root = Node(1, Node(2, Node(4), Node(5)), Node(3, None, Node(6)))
+
+
+def preorder(n):
+    return [] if n is None else [n.k] + preorder(n.l) + preorder(n.r)
+
+
+def inorder(n):
+    return [] if n is None else inorder(n.l) + [n.k] + inorder(n.r)
+
+
+def postorder(n):
+    return [] if n is None else postorder(n.l) + postorder(n.r) + [n.k]
+
+
+def inorder_iter(root):
+    out, stack, cur = [], [], root
+    while stack or cur is not None:
+        while cur is not None:
+            stack.append(cur)
+            cur = cur.l
+        cur = stack.pop()
+        out.append(cur.k)
+        cur = cur.r
+    return out
+
+
+def level(root):
+    out, q = [], deque([root] if root else [])
+    while q:
+        n = q.popleft()
+        out.append(n.k)
+        if n.l:
+            q.append(n.l)
+        if n.r:
+            q.append(n.r)
+    return out
+
+
+assert preorder(root) == [1, 2, 4, 5, 3, 6]
+assert inorder(root) == [4, 2, 5, 1, 3, 6]
+assert postorder(root) == [4, 5, 2, 6, 3, 1]
+assert inorder_iter(root) == inorder(root)
+assert level(root) == [1, 2, 3, 4, 5, 6]
+assert inorder(Node(9)) == [9] and level(None) == []
+
+print('preorder  (recursive):', preorder(root))
+print('inorder   (recursive):', inorder(root))
+print('postorder (recursive):', postorder(root))
+print('inorder   (iterative):', inorder_iter(root))
+print('level     (deque)    :', level(root))
+print('all 6 checks passed')
+#+END_SRC
+#+RESULTS:
+: preorder  (recursive): [1, 2, 4, 5, 3, 6]
+: inorder   (recursive): [4, 2, 5, 1, 3, 6]
+: postorder (recursive): [4, 5, 2, 6, 3, 1]
+: inorder   (iterative): [4, 2, 5, 1, 3, 6]
+: level     (deque)    : [1, 2, 3, 4, 5, 6]
+: all 6 checks passed
+
+*Thinking -> Python* for this page:
+
+- A recursion contract becomes a helper with explicit arguments; when the helper needs to return two facts, use a tuple or a =nonlocal= best value.
+- A stack is a Python list with =append= and =pop=; a queue is =deque= with =append= and =popleft=, never a list with =pop(0)=.
+- A level boundary is =for _ in range(len(q))=, because =len(q)= is evaluated once and freezes the number of nodes at this depth.
+- A visited set is =set()= for node identities and an in-place marker only when mutating the input is allowed.
+
+* Validating a BST
+
+The problem: decide whether a binary tree satisfies the BST invariant. The wrong solution checks each node against its immediate children. It passes a tree whose root is 10 with left child 5 and right child 15, where 15 has left child 6: each edge is ordered, but 6 sits in the right subtree of 10. The inorder walk gives 5, 10, 6, 15, 20, which is not sorted.
+
+The insight: the constraint at a node is not "greater than my parent" but "inside the open interval set by every ancestor". Carry =(lo, hi)= down the recursion. The alternative is equally good: an inorder traversal must be strictly increasing, so keep the previous key and compare.
+
+Both are =O(n)= time and =O(h)= stack. The bounds version short-circuits at the first violation; the inorder version needs the previous value and no extra list. State the duplicate policy: with strict inequalities, a duplicate is invalid; if duplicates are allowed, one side must use ~<=~ and the choice must be consistent.
+
+#+BEGIN_SRC python
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+def valid_local(n):
+    if n is None:
+        return True
+    if n.l and n.l.k >= n.k:
+        return False
+    if n.r and n.r.k <= n.k:
+        return False
+    return valid_local(n.l) and valid_local(n.r)
+
+
+def valid_bounds(n, lo=float('-inf'), hi=float('inf')):
+    if n is None:
+        return True
+    if not lo < n.k < hi:
+        return False
+    return valid_bounds(n.l, lo, n.k) and valid_bounds(n.r, n.k, hi)
+
+
+def valid_inorder(root):
+    stack, cur, prev = [], root, None
+    while stack or cur is not None:
+        while cur is not None:
+            stack.append(cur)
+            cur = cur.l
+        cur = stack.pop()
+        if prev is not None and cur.k <= prev:
+            return False
+        prev = cur.k
+        cur = cur.r
+    return True
+
+
+# every parent/child edge is ordered, but 6 is in the right subtree of 10
+bad = Node(10, Node(5), Node(15, Node(6), Node(20)))
+good = Node(10, Node(5, Node(2), Node(7)), Node(15, Node(12), Node(20)))
+dup = Node(10, Node(10))
+assert valid_local(bad) is True
+assert not valid_bounds(bad) and not valid_inorder(bad)
+assert valid_bounds(good) and valid_inorder(good)
+assert not valid_bounds(dup) and not valid_inorder(dup)
+assert valid_bounds(None) and valid_inorder(None)
+assert valid_bounds(Node(5)) and valid_inorder(Node(5))
+
+print('local child check on bad tree:', valid_local(bad), ' <- wrong')
+print('bad tree is 5 <- 10 -> 15, with 6 under 15')
+print('bounds / inorder on bad tree:', valid_bounds(bad), '/', valid_inorder(bad))
+print('duplicate rejected:', not valid_bounds(dup), '| empty accepted:', valid_bounds(None))
+print('all 6 checks passed')
+#+END_SRC
+#+RESULTS:
+: local child check on bad tree: True  <- wrong
+: bad tree is 5 <- 10 -> 15, with 6 under 15
+: bounds / inorder on bad tree: False / False
+: duplicate rejected: True | empty accepted: True
+: all 6 checks passed
+
+The plausible bug is testing =node.left.val < node.val < node.right.val= and declaring victory. The second bug is using ~>=~ on one side by accident while claiming duplicates are rejected. Write the interval as open on both ends and say why: a key equal to an ancestor's bound belongs to the other subtree or is a duplicate, never here.
+
+* kth smallest and lowest common ancestor
+
+For kth smallest, the naive solution materializes the whole inorder list and indexes it: =O(n)= time and =O(n)= space. The insight is that inorder is a stream, so you can stop after =k= pops. The stack still costs =O(h)=, and the total is =O(h + k)=. For =k= near =n= it is still linear, but you never allocate the list.
+
+For LCA in a BST, use the ordering: starting at the root, if both keys are smaller, go left; if both are larger, go right; otherwise the current node is the split point, which is the LCA. That is =O(h)= with no parent pointers and no recursion.
+
+For a general binary tree the ordering is gone. The post-order contract is: return the node if this subtree contains =a= or =b=, otherwise =None=. If both children return a node, the current node is the LCA. If only one side returns, that side contains both keys or the single hit. The cost is =O(n)= time and =O(h)= stack, and the code handles the case where one key is an ancestor of the other without a special case.
+
+#+BEGIN_SRC python
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+def insert(n, k):
+    if n is None:
+        return Node(k)
+    if k < n.k:
+        n.l = insert(n.l, k)
+    elif k > n.k:
+        n.r = insert(n.r, k)
+    return n
+
+
+def build(keys):
+    root = None
+    for k in keys:
+        root = insert(root, k)
+    return root
+
+
+def kth_smallest(root, k):
+    if k <= 0:
+        raise ValueError('k must be positive')
+    stack, cur = [], root
+    while stack or cur is not None:
+        while cur is not None:
+            stack.append(cur)
+            cur = cur.l
+        cur = stack.pop()
+        k -= 1
+        if k == 0:
+            return cur.k
+        cur = cur.r
+    raise ValueError('k exceeds tree size')
+
+
+def lca_bst(root, a, b):
+    cur = root
+    while cur is not None:
+        if a < cur.k and b < cur.k:
+            cur = cur.l
+        elif a > cur.k and b > cur.k:
+            cur = cur.r
+        else:
+            return cur.k
+    raise ValueError('key not in tree')
+
+
+def lca_bt(root, a, b):
+    if root is None or root.k in (a, b):
+        return root
+    left = lca_bt(root.l, a, b)
+    right = lca_bt(root.r, a, b)
+    if left is not None and right is not None:
+        return root
+    return left if left is not None else right
+
+
+tree = build([50, 30, 70, 20, 40, 60, 80, 35])
+assert [kth_smallest(tree, k) for k in (1, 4, 8)] == [20, 40, 80]
+assert lca_bst(tree, 20, 40) == 30 and lca_bst(tree, 35, 80) == 50
+assert lca_bt(tree, 35, 40).k == 40 and lca_bt(tree, 20, 80).k == 50
+try:
+    kth_smallest(tree, 9)
+except ValueError as exc:
+    assert str(exc) == 'k exceeds tree size'
+
+print('k = 1, 4, 8 ->', [kth_smallest(tree, k) for k in (1, 4, 8)])
+print('LCA in BST  (20,40) / (35,80):', lca_bst(tree, 20, 40), '/', lca_bst(tree, 35, 80))
+print('LCA in tree (35,40) / (20,80):', lca_bt(tree, 35, 40).k, '/', lca_bt(tree, 20, 80).k)
+print('all 4 checks passed')
+#+END_SRC
+#+RESULTS:
+: k = 1, 4, 8 -> [20, 40, 80]
+: LCA in BST  (20,40) / (35,80): 30 / 50
+: LCA in tree (35,40) / (20,80): 40 / 50
+: all 4 checks passed
+
+The edge cases to say out loud: ~k <= 0~, =k= larger than the tree, one LCA key equal to the root, and one key an ancestor of the other. Both LCA functions assume both keys exist; validate membership first if the contract does not guarantee it, because =lca_bt= happily returns the single hit when one key is missing. The iterative inorder also gives you a free BST iterator: keep the stack between calls and advance one pop at a time.
+
+* Depth, diameter, and balance
+
+Maximum depth is a one-line post-order: the depth of a subtree is one plus the larger child depth. =O(n)= time, =O(h)= stack.
+
+Diameter is where the naive solution hurts. Calling =depth= at every node is =O(n^2)= on a chain, and chains are exactly what sorted insert produces. The insight is to compute the height once, bottom-up, and update a =best= value at every node with =left_height + right_height=; the path through a node uses one edge into each side. That is =O(n)= and needs one =nonlocal= variable.
+
+Balance has the same shape. The naive version recomputes heights and is =O(n^2)=. Return the height from the helper, and return the sentinel =-1= as soon as any subtree is unbalanced; every ancestor then propagates =-1= without further work. One number encodes both "height" and "failure", which is the trick to explain before writing it.
+
+#+BEGIN_SRC python
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+def insert(n, k):
+    if n is None:
+        return Node(k)
+    if k < n.k:
+        n.l = insert(n.l, k)
+    elif k > n.k:
+        n.r = insert(n.r, k)
+    return n
+
+
+def build(keys):
+    root = None
+    for k in keys:
+        root = insert(root, k)
+    return root
+
+
+def depth(root):
+    if root is None:
+        return 0
+    return 1 + max(depth(root.l), depth(root.r))
+
+
+def diameter(root):
+    best = 0
+
+    def height(n):
+        nonlocal best
+        if n is None:
+            return 0
+        left, right = height(n.l), height(n.r)
+        best = max(best, left + right)
+        return 1 + max(left, right)
+
+    height(root)
+    return best
+
+
+def balanced(root):
+    def check(n):
+        if n is None:
+            return 0
+        left = check(n.l)
+        if left == -1:
+            return -1
+        right = check(n.r)
+        if right == -1:
+            return -1
+        if abs(left - right) > 1:
+            return -1
+        return 1 + max(left, right)
+
+    return check(root) != -1
+
+
+tree = build([50, 30, 70, 20, 40, 60, 80, 35])
+assert depth(tree) == 4
+assert diameter(tree) == 5                  # 35-40-30-50-70-80
+assert balanced(tree)
+assert depth(None) == 0 and diameter(Node(1)) == 0 and balanced(None)
+
+chain = None
+for k in range(1, 300):
+    chain = Node(k, chain)
+assert depth(chain) == 299 and diameter(chain) == 298 and not balanced(chain)
+
+print('depth / diameter (edges):', depth(tree), '/', diameter(tree))
+print('balanced full tree:', balanced(tree))
+print('299-node chain: depth', depth(chain), '| balanced', balanced(chain))
+print('all 5 checks passed')
+#+END_SRC
+#+RESULTS:
+: depth / diameter (edges): 4 / 5
+: balanced full tree: True
+: 299-node chain: depth 299 | balanced False
+: all 5 checks passed
+
+Diameter counts edges here. If the interviewer wants nodes, return =best + 1= for a non-empty tree and handle the empty tree separately; state which convention you chose before coding. The 299-node chain is deliberately below CPython's default recursion limit, which is the next section's problem.
+
+* Serialize and deserialize
+
+The problem: turn a tree into a string and back, preserving shape. A preorder list of keys is not enough: root 1 with left child 2 and root 1 with right child 2 both give =1, 2=. Emit a marker for every empty child, giving =1,2,#,#,#= for the first tree and =1,#,2,#,#= for the second.
+
+The recursive deserializer consumes tokens in the same preorder. It is short and correct for trusted input. It is also a denial-of-service surface: a chain of =n= nodes makes the parser recurse =n= deep, and an attacker controls =n= before you have validated anything.
+
+The insight for untrusted input is to replace the call stack with a list and enforce budgets before allocating: reject more than =2 * max_nodes + 1= tokens, count nodes as you create them, reject trailing tokens after the root is complete, and reject a stream that ends while nodes still need children. Parse integers at the boundary and let a bad token raise =ValueError=.
+
+#+BEGIN_SRC python
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+def insert(n, k):
+    if n is None:
+        return Node(k)
+    if k < n.k:
+        n.l = insert(n.l, k)
+    elif k > n.k:
+        n.r = insert(n.r, k)
+    return n
+
+
+def build(keys):
+    root = None
+    for k in keys:
+        root = insert(root, k)
+    return root
+
+
+def serialize(root):
+    out = []
+
+    def walk(n):
+        if n is None:
+            out.append('#')
+            return
+        out.append(str(n.k))
+        walk(n.l)
+        walk(n.r)
+
+    walk(root)
+    return ','.join(out)
+
+
+def load_recursive(data):
+    tokens = iter(data.split(','))
+
+    def build_node():
+        token = next(tokens)
+        if token == '#':
+            return None
+        node = Node(int(token))
+        node.l = build_node()
+        node.r = build_node()
+        return node
+
+    return build_node()
+
+
+def load_untrusted(data, max_nodes=1000):
+    tokens = data.split(',')
+    if len(tokens) > 2 * max_nodes + 1:
+        raise ValueError('token budget exceeded')
+    stream = iter(tokens)
+    first = next(stream)
+    if first == '#':
+        if next(stream, None) is not None:
+            raise ValueError('trailing tokens')
+        return None
+    root = Node(int(first))
+    count, stack = 1, [(root, 0)]       # phase 0 left pending, 1 right pending
+    for token in stream:
+        if not stack:
+            raise ValueError('trailing tokens')
+        parent, phase = stack[-1]
+        child = None if token == '#' else Node(int(token))
+        if child is not None:
+            count += 1
+            if count > max_nodes:
+                raise ValueError('node budget exceeded')
+        if phase == 0:
+            parent.l = child
+            stack[-1] = (parent, 1)
+        else:
+            parent.r = child
+            stack.pop()
+        if child is not None:
+            stack.append((child, 0))
+    if stack:
+        raise ValueError('truncated input')
+    return root
+
+
+def same(a, b):
+    if a is None or b is None:
+        return a is b
+    return a.k == b.k and same(a.l, b.l) and same(a.r, b.r)
+
+
+tree = build([50, 30, 70, 20, 40, 60, 80, 35])
+wire = serialize(tree)
+assert wire == '50,30,20,#,#,40,35,#,#,#,70,60,#,#,80,#,#'
+assert same(tree, load_recursive(wire)) and same(tree, load_untrusted(wire))
+assert serialize(None) == '#' and load_untrusted('#') is None
+
+for bad, budget, expected in [
+    ('1,2,#', 3, 'truncated input'),
+    ('1,#,#,9', 3, 'trailing tokens'),
+    ('1,2,3,#,#', 2, 'node budget exceeded'),
+]:
+    try:
+        load_untrusted(bad, max_nodes=budget)
+        raise AssertionError('accepted ' + bad)
+    except ValueError as exc:
+        assert str(exc) == expected
+
+print('wire:', wire)
+print('round-trip (recursive / explicit stack):',
+      same(tree, load_recursive(wire)), same(tree, load_untrusted(wire)))
+print('untrusted rejected: truncated / trailing / oversized')
+print('all 8 checks passed')
+#+END_SRC
+#+RESULTS:
+: wire: 50,30,20,#,#,40,35,#,#,#,70,60,#,#,80,#,#
+: round-trip (recursive / explicit stack): True True
+: untrusted rejected: truncated / trailing / oversized
+: all 8 checks passed
+
+The Python documentation for =sys.setrecursionlimit= is blunt: a too-high limit can crash the interpreter because it lets Python exhaust the C stack. Raising the limit for untrusted input converts a clean =RecursionError= into a process-level fault. Cap the structure, use an explicit stack, and keep the recursion limit where it is.
+
+The same pattern shows up in log parsers and protocol decoders: the depth field is attacker-controlled, so validate depth before recursing into a nested object. If your format must be recursive, impose a maximum depth and a maximum node count and fail closed.
+
+* Level-order variants
+
+Once you can freeze a level with =len(q)=, the variants are one line each. The naive alternative is a separate DFS for every depth, which is =O(n h)=; the level loop is =O(n)=. The right side view is the last node of every level. Zigzag reverses the keys on alternate levels but never reverses the queue, because the queue must keep children in left-to-right order for the next level. Level averages sum the level and divide by its length.
+
+All three are =O(n)= time and =O(w)= space, where =w= is the maximum width. The empty tree is the edge case that breaks list comprehensions: =levels= returns immediately, so the variants return empty lists rather than raising.
+
+#+BEGIN_SRC python
+from collections import deque
+
+
+class Node:
+    def __init__(self, k, l=None, r=None):
+        self.k, self.l, self.r = k, l, r
+
+
+root = Node(1, Node(2, Node(4), Node(5)), Node(3, None, Node(6)))
+
+
+def levels(root):
+    if root is None:
+        return
+    q = deque([root])
+    while q:
+        level = []
+        for _ in range(len(q)):            # freeze the level boundary
+            node = q.popleft()
+            level.append(node)
+            if node.l:
+                q.append(node.l)
+            if node.r:
+                q.append(node.r)
+        yield level
+
+
+def right_view(root):
+    return [level[-1].k for level in levels(root)]
+
+
+def zigzag(root):
+    out, left_to_right = [], True
+    for level in levels(root):
+        keys = [n.k for n in level]
+        out.extend(keys if left_to_right else reversed(keys))
+        left_to_right = not left_to_right
+    return out
+
+
+def averages(root):
+    return [round(sum(n.k for n in level) / len(level), 1)
+            for level in levels(root)]
+
+
+assert right_view(root) == [1, 3, 6]
+assert zigzag(root) == [1, 3, 2, 4, 5, 6]
+assert averages(root) == [1.0, 2.5, 5.0]
+assert right_view(None) == [] and zigzag(Node(7)) == [7]
+
+print('right side view:', right_view(root))
+print('zigzag        :', zigzag(root))
+print('level averages:', averages(root))
+print('all 4 checks passed')
+#+END_SRC
+#+RESULTS:
+: right side view: [1, 3, 6]
+: zigzag        : [1, 3, 2, 4, 5, 6]
+: level averages: [1.0, 2.5, 5.0]
+: all 4 checks passed
+
+Do not implement zigzag by pushing children right-to-left on alternate levels and then reversing the output; it works for one level and breaks the next. Reverse the output of the level, not the traversal order.
+
+* The heap: heapq without surprises
+
+=heapq= is not a class. It is a set of functions that maintain the heap invariant on a plain list, and the invariant is only that =heap[0]= is the minimum. The rest of the list is not sorted, so never print it and expect a stable story. Use =heap[0]= to peek, =heappush= and =heappop= for =O(log n)= updates, and =heapify= to build in =O(n)=.
+
+The Python documentation states that =heapify= is linear time, and the implementation gets that by sifting down from the last parent to the root instead of pushing =n= times. Pushing =n= items costs =O(n log n)=; =heapify= costs =O(n)=. If you already have the list, use =heapify=.
+
+There is no max-heap. Negate the values, or store =(-priority, payload)=. There are also =heappushpop= and =heapreplace=, which are cheaper than a push followed by a pop because they touch one root-to-leaf path.
+
+The subtle part is tie-breaking. Tuples compare element by element, so two jobs with the same priority compare their payloads. If payloads are dicts or custom objects without ordering, Python raises =TypeError=. The documented recipe is a monotonically increasing counter before the payload: =(priority, next(counter), job)=. The counter makes the order stable and the payload never gets compared.
+
+#+BEGIN_SRC python
+import heapq
+from itertools import count
+
+
+data = [31, 5, 17, 2, 89, 5, 42]
+heapq.heapify(data)                       # in place, linear time
+minimum = data[0]
+assert minimum == 2
+first_three = [heapq.heappop(data) for _ in range(3)]
+assert first_three == [2, 5, 5]
+assert heapq.nlargest(2, [31, 5, 17, 2, 89, 5, 42]) == [89, 42]
+
+# Equal priorities, unorderable payloads: increasing counter breaks ties.
+order = count()
+pq = []
+for priority, job in [(5, 'parse'), (5, 'scan'), (1, 'hash')]:
+    heapq.heappush(pq, (priority, next(order), job))
+assert [heapq.heappop(pq)[2] for _ in range(3)] == ['hash', 'parse', 'scan']
+
+try:
+    clash = [(5, {'job': 'a'})]
+    heapq.heappush(clash, (5, {'job': 'b'}))
+except TypeError:
+    failed = True
+else:
+    failed = False
+assert failed
+
+print('heapify min:', minimum)
+print('first three pops:', first_three)
+print('nlargest(2):', [89, 42])
+print('stable equal-priority order: hash, parse, scan')
+print('plain tuple with dict payload raises TypeError:', failed)
+print('all 5 checks passed')
+#+END_SRC
+#+RESULTS:
+: heapify min: 2
+: first three pops: [2, 5, 5]
+: nlargest(2): [89, 42]
+: stable equal-priority order: hash, parse, scan
+: plain tuple with dict payload raises TypeError: True
+: all 5 checks passed
+
+Interview narration: "I keep a min-heap of size k, so the root is the smallest survivor; every larger value evicts it." That sentence explains both kth largest and top-k frequent without reciting code.
+
+* Selecting, merging, and streaming medians
+
+For kth largest, sorting is =O(n log n)=. The insight is that you never need more than the =k= largest values, so keep a min-heap of size =k=: push until full, then replace the root only when the new value is larger. The root is the kth largest. Time is =O(n log k)=, space =O(k)=, and the same code handles duplicates and negative numbers.
+
+For top-k frequent, count with =Counter=, then select by =(-count, word)=. The negation turns the min-heap into a max-heap on count, and the word breaks ties deterministically. Without the tie-breaker, equal counts come out in hash order, which differs between runs and between CPython and Pyodide.
+
+For merging =k= sorted lists, the heap holds one entry per list: =(value, list_index, offset)=. Pop the smallest, append it, and push the next element from the same list. =O(N log k)= time for =N= total elements and =O(k)= heap space. The naive alternative merges the lists one at a time, which costs =O(N k)= because the accumulator is rescanned for every list. The list index is also the tie-breaker, so equal values from different lists never compare anything unorderable.
+
+The running median keeps two heaps: =low= is a max-heap of the smaller half, =high= is a min-heap of the larger half. Keep their sizes within one, and the median is the top of =low= or the average of both tops. Each add is =O(log n)=; the read is =O(1)=. If the stream also deletes values, do not rebuild; mark deletions lazily and clean the tops when they surface, comparing stable IDs rather than values.
+
+#+BEGIN_SRC python
+import heapq
+from collections import Counter
+
+
+def kth_largest(nums, k):
+    if not 1 <= k <= len(nums):
+        raise ValueError('k out of range')
+    heap = []
+    for x in nums:
+        if len(heap) < k:
+            heapq.heappush(heap, x)
+        elif x > heap[0]:
+            heapq.heapreplace(heap, x)
+    return heap[0]
+
+
+def top_k(words, k):
+    freq = Counter(words)
+    return heapq.nsmallest(k, freq.items(), key=lambda p: (-p[1], p[0]))
+
+
+def merge_k(lists):
+    heap = []
+    for i, values in enumerate(lists):
+        if values:
+            heapq.heappush(heap, (values[0], i, 0))
+    out = []
+    while heap:
+        value, i, j = heapq.heappop(heap)
+        out.append(value)
+        if j + 1 < len(lists[i]):
+            heapq.heappush(heap, (lists[i][j + 1], i, j + 1))
+    return out
+
+
+class RunningMedian:
+    def __init__(self):
+        self.low, self.high = [], []       # low is a max-heap via negation
+
+    def add(self, x):
+        heapq.heappush(self.low, -x)
+        heapq.heappush(self.high, -heapq.heappop(self.low))
+        if len(self.high) > len(self.low):
+            heapq.heappush(self.low, -heapq.heappop(self.high))
+
+    def median(self):
+        if len(self.low) > len(self.high):
+            return -self.low[0]
+        return (-self.low[0] + self.high[0]) / 2
+
+
+assert kth_largest([3, 2, 1, 5, 6, 4], 2) == 5
+assert kth_largest([3, 3, 3], 1) == 3
+assert kth_largest([-1, -2, -3], 2) == -2
+words = ['waf', 'ids', 'ids', 'tls', 'waf', 'dns', 'tls', 'waf']
+assert top_k(words, 2) == [('waf', 3), ('ids', 2)]
+assert top_k(['b', 'a'], 2) == [('a', 1), ('b', 1)]
+assert merge_k([[1, 4, 7], [2, 5, 8], [3, 6, 9], [], [0, 10]]) == list(range(11))
+assert merge_k([[]]) == [] and merge_k([[1, 1], [1, 1]]) == [1, 1, 1, 1]
+
+medians, rm = [], RunningMedian()
+for x in [5, 15, 1, 3, 8, 7, 9, 10]:
+    rm.add(x)
+    medians.append(rm.median())
+assert medians == [5, 10.0, 5, 4.0, 5, 6.0, 7, 7.5]
+
+print('kth largest k=2:', kth_largest([3, 2, 1, 5, 6, 4], 2))
+print('top 2 words:', top_k(words, 2))
+print('merged 5 lists:', merge_k([[1, 4, 7], [2, 5, 8], [3, 6, 9], [], [0, 10]]))
+print('running medians:', medians)
+print('all 8 checks passed')
+#+END_SRC
+#+RESULTS:
+: kth largest k=2: 5
+: top 2 words: [('waf', 3), ('ids', 2)]
+: merged 5 lists: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+: running medians: [5, 10.0, 5, 4.0, 5, 6.0, 7, 7.5]
+: all 8 checks passed
+
+* Complexity table
+
+| Operation | Time | Space | Note |
+|-----------+------+-------+------|
+| BST search | O(h) | O(1) | iterative walk |
+| BST insert | O(h) | O(h) | recursive; an iterative insert uses O(1) |
+| BST build from n keys | O(n h) | O(n) | random order gives expected O(n log n) |
+| Any traversal | O(n) | O(h) | iterative inorder uses an explicit stack |
+| Validate BST | O(n) | O(h) | bounds or inorder |
+| kth smallest | O(h + k) | O(h) | stop after k pops |
+| LCA in BST | O(h) | O(1) | walk from the root |
+| LCA in binary tree | O(n) | O(h) | post-order |
+| Diameter, balance | O(n) | O(h) | one post-order pass |
+| Serialize | O(n) | O(n) | output is 2n + 1 tokens |
+| Heapify | O(n) | O(1) | sift down from the last parent |
+| Heap push, pop | O(log n) | O(1) | one root-to-leaf path |
+| Heap peek | O(1) | O(1) | heap[0] is the minimum |
+| kth largest | O(n log k) | O(k) | min-heap of size k |
+| Merge k lists | O(N log k) | O(k) | one entry per list |
+| Running median add | O(log n) | O(n) | two heaps |
+
+Recursion depth is a resource. CPython's default limit is about 1000 frames, and each Python frame also consumes C stack. A degenerate BST built from sorted keys, or a serialized chain from an untrusted peer, will raise =RecursionError= before your algorithm finishes. =sys.setrecursionlimit= raises the Python cap, but the documentation warns that setting it too high can crash the interpreter; it does not create stack space. Prefer an iterative traversal, a randomized or balanced build, or an explicit depth limit.
+
+* Drill
+
+- *Invert binary tree*: given a root, swap every left and right child. Return the root. Example: =[4,2,7,1,3,6,9]= becomes =[4,7,2,9,6,3,1]=. Time box 8 minutes.
+- *Path sum II*: return every root-to-leaf path whose node values sum to a target. Example: target 22 on =[5,4,8,11,null,13,4,7,2,null,null,5,1]= returns =[[5,4,11,2],[5,8,4,5]]=. Time box 12 minutes.
+- *Construct tree from preorder and inorder*: both lists contain unique values. Return the tree. Example: preorder =[3,9,20,15,7]=, inorder =[9,3,15,20,7]=. Time box 15 minutes.
+- *BST iterator*: implement =next()= and =hasNext()= in average =O(1)= time and =O(h)= memory. Example: a tree with keys 7, 3, 15 yields 3, 7, 15. Time box 12 minutes.
+- *Kth largest in a stream*: design a class with =add(value)= and =kth_largest()=. Example: ~k = 3~, adds 4, 5, 8, 2; =kth_largest()= is 4. Time box 12 minutes.
+
+* Interview notes
+
+The interviewer is testing whether you can name an invariant and keep it under branching, not whether you memorized a traversal. Expect one recursion-to-iteration conversion and one complexity question about a degenerate tree.
+
+The two most common self-inflicted bugs on this page: comparing only immediate children when validating a BST, and forgetting the ~#~ markers when serializing, which silently loses the shape. A third, close behind them, is printing =heap= and assuming it is sorted.
+
+Follow-up you should expect after kth smallest: "Now support insert and kth smallest online." The honest answer is an order-statistic tree with subtree sizes, or a balanced tree plus a Fenwick tree over compressed keys; a plain BST gives no bound and a heap gives no order.
+
+* Sources
+
+#+BEGIN_SRC text
+https://docs.python.org/3/library/heapq.html
+https://docs.python.org/3/library/sys.html#sys.setrecursionlimit
+https://github.com/python/cpython/blob/main/Lib/heapq.py
+#+END_SRC

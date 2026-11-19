@@ -1,0 +1,564 @@
+#+TITLE: Cost Models: Count Before You Code
+#+SUBTITLE: the arithmetic that stops you from writing the wrong solution.
+
+An interviewer gives you n = 200,000 and a two-second budget. Before you type,
+you need to know whether your idea costs 2e5 operations or 4e10. A stopwatch
+cannot answer that: it measures this machine, this interpreter, this cache
+state. Counting can.
+
+This page trains one habit: replace "is this fast enough?" with "how many
+primitive operations does this perform as a function of n?". You will count
+comparisons, character visits, and copied bytes; measure only to confirm the
+model; and learn where CPython's implementation quietly changes the constant.
+
+The running example is security-flavoured: checking tokens against an
+allowlist, building log lines, and storing a graph of hosts. Every section
+names the repeated operation that dominates, because that is the sentence an
+interviewer remembers.
+
+* Primitive-operation counting
+
+The task: given 2,000 tokens and a 21-entry allowlist, decide for each token
+whether it is allowed. Three implementations differ only in the inner test.
+
+- Linear scan. For each token, compare against allowlist entries until a match
+  or exhaustion. Worst case is 21 comparisons per token; misses always pay 21.
+- Sort plus binary search. Sort the allowlist once, then use about
+  log2(21) ≈ 4.4 comparisons per token.
+- Hash set. Build a set once, then one expected-constant probe per token.
+
+The block instruments the first two, counting one probe per element examined
+or comparison made. The set path counts one probe per lookup, which understates
+the hashing work but captures the shape: no scan over the allowlist.
+
+#+NAME: probe-counts
+#+BEGIN_SRC python
+def linear_probes(tokens, allow):
+    probes = 0
+    for t in tokens:
+        for a in allow:
+            probes += 1
+            if a == t:
+                break
+    return probes
+
+def binary_probes(tokens, allow_sorted):
+    probes = 0
+    for t in tokens:
+        lo, hi = 0, len(allow_sorted) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            probes += 1
+            if allow_sorted[mid] == t:
+                break
+            if allow_sorted[mid] < t:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+    return probes
+
+tokens = [(i * 2654435761) % 100000 for i in range(2000)]
+allow = sorted(set(tokens[::97]))
+linear = linear_probes(tokens, allow)
+binary = binary_probes(tokens, allow)
+hashed = len(tokens)
+print("tokens:", len(tokens), " allowlist:", len(allow))
+print("linear probes:", linear)
+print("binary probes:", binary)
+print("set probes:   ", hashed)
+print("ratio linear/set: {:.1f}x".format(linear / hashed))
+print(f"{'n':>9} {'n log2 n':>14} {'n^2':>16} {'n^2/2':>16}")
+for n in (10, 100, 1000, 10_000, 100_000, 1_000_000):
+    lg = n * (n.bit_length() - 1)
+    print(f"{n:>9,} {lg:>14,} {n * n:>16,} {n * n // 2:>16,}")
+assert linear > binary > hashed
+#+END_SRC
+#+RESULTS:
+: tokens: 2000  allowlist: 21
+: linear probes: 41790
+: binary probes: 8992
+: set probes:    2000
+: ratio linear/set: 20.9x
+:         n       n log2 n              n^2            n^2/2
+:        10             30              100               50
+:       100            600           10,000            5,000
+:     1,000          9,000        1,000,000          500,000
+:    10,000        130,000      100,000,000       50,000,000
+:   100,000      1,600,000   10,000,000,000    5,000,000,000
+: 1,000,000     19,000,000 1,000,000,000,000  500,000,000,000
+
+The counts match the model before you run anything: 2,000 tokens times about
+21 comparisons is 42,000, and 2,000 times 4.5 is 9,000. The binary column is
+n * floor(log2 n), a lower bound; the true count uses whichever midpoints the
+data visits. The table's last column is the number of unordered pairs: that is
+what a nested loop over all pairs actually costs.
+
+Counts beat a stopwatch for reasoning because they are *machine-independent*
+and *composable*. If a loop body costs 3 probes and runs n times inside another
+loop of n iterations, the count is 3n². You can compare 3n² with 10n before
+writing either. Interviewers use this to check whether you will notice that
+n = 10^5 rules out the quadratic pair loop by arithmetic alone.
+
+A count is a model, not the truth: comparing two short strings and two 4 KB
+strings both count as one probe, and cache misses are invisible. That is fine
+because big-O is about growth — constants move the threshold, not the shape.
+Measure only after the shape is right.
+
+* Measuring without lying to yourself
+
+When you do measure, use =time.perf_counter=, run the operation several times,
+and keep the minimum. The minimum is the run least polluted by the scheduler,
+garbage collection, and other tabs; the mean is a report on your laptop's mood.
+Warm up once so imports and lazy allocations are not charged to the first
+timed call. In Pyodide, absolute milliseconds mean little — the same loop is
+5–20x slower than CPython in this page's authoring environment. Compare two
+implementations *inside the same run* and trust the ratio; that ratio survives
+the interpreter change far better than any absolute number.
+
+#+NAME: membership-bench
+#+BEGIN_SRC python
+from time import perf_counter
+import random
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+rng = random.Random(0)
+words = [f"tok{rng.randrange(10**6):06d}" for _ in range(50_000)]
+probes = words[::8000][:6] + [f"miss{i}" for i in range(6)]
+big_list = list(words)
+big_set = set(words)
+big_str = "\n".join(words)
+
+def probe_list():
+    return sum(1 for p in probes if p in big_list)
+
+def probe_set():
+    return sum(1 for p in probes if p in big_set)
+
+def probe_str():
+    return sum(1 for p in probes if p in big_str)
+
+for name, fn in (("list", probe_list), ("set", probe_set), ("str", probe_str)):
+    t = bench(fn, repeat=3)
+    print(f"{name:>5}: {t * 1e6 / len(probes):8.1f} us/lookup")
+
+tl = bench(probe_list, repeat=3)
+ts = bench(probe_set, repeat=3)
+tg = bench(probe_str, repeat=3)
+print(f"list/set {tl/ts:7.0f}x   list/str {tl/tg:6.1f}x")
+print("build ms: list {:.2f}  set {:.2f}  str {:.2f}".format(
+    bench(lambda: list(words)) * 1000,
+    bench(lambda: set(words)) * 1000,
+    bench(lambda: "\n".join(words)) * 1000))
+#+END_SRC
+
+On the authoring machine the set is roughly four orders of magnitude faster
+per lookup, and the string is not: ~p in big_str~ is a *substring search* over
+hundreds of kilobytes, not a token lookup. It can also match across line
+boundaries, so ~"tok001" in big_str~ may be true because of a longer token that
+contains it. This is the kind of semantic bug the benchmark exposes after the
+interview has already gone wrong.
+
+The build cost is the other half of the model. A set pays O(n) hashing up front
+and then O(1) expected per lookup. If you perform only one lookup, the list
+wins; if you perform n lookups, the set's O(n) build is repaid. State both
+sides out loud: "build once, query many" is a different problem from "query
+once".
+
+* Amortized cost: the doublings are why append is cheap
+
+~list.append~ is O(1) amortized. The list keeps a capacity larger than its
+length; when it fills, CPython allocates a larger buffer and copies the
+pointers. Growth is geometric: dict tables roughly double, while CPython lists
+add about 1/8 extra per resize. Either way the total copied over n appends is a
+geometric series and therefore O(n) — under exact doubling it is < 2n — so
+expensive appends are rare enough that the average is constant.
+
+The block times n appends for four sizes. Linear growth keeps ns/append flat;
+a quadratic append would make it grow with n. The same geometric argument
+explains dict insertion and set.add: CPython resizes the table at roughly 6,
+11, 22, 43, 86, ... keys, rehashing every live entry each time. The exact byte
+counts differ by build; the doubling shape does not.
+
+#+NAME: amortized-bench
+#+BEGIN_SRC python
+from time import perf_counter
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+def build_list(n):
+    out = []
+    add = out.append
+    for i in range(n):
+        add(i)
+    return out
+
+print("n appends   best ms   ns/append")
+for n in (25_000, 50_000, 100_000, 200_000):
+    t = bench(build_list, n)
+    print(f"{n:>9,}   {t*1000:7.2f}   {t/n*1e9:9.1f}")
+#+END_SRC
+
+An interviewer is testing whether you know *why* the average is constant, not
+whether you memorized a growth factor.
+
+* The quadratic string builders
+
+Strings are immutable: ~s += piece~ creates a new string and copies the old
+characters. Copying a string of length k costs k character visits, so doing it
+n times costs 1 + 2 + ... + n = n(n+1)/2 — quadratic. At n = 40,000 that is
+800 million character copies if every append reallocates.
+
+CPython has an optimization that hides this in the common local case. When the
+left operand has reference count 1 and the result is stored straight back into
+the same local, ~unicode_concatenate~ can resize the existing buffer in place
+instead of allocating and copying. The block demonstrates both facts: the
+plain loop is close to ~join~ at n = 40,000, but one extra reference to the
+string defeats the optimization and the same code becomes roughly 50x slower on
+a tenth of the input.
+
+#+NAME: builders-bench
+#+BEGIN_SRC python
+from time import perf_counter
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+N = 40_000
+piece = "log-line-0042: user=alice\n"
+raw = piece.encode()
+
+def via_plus(n):
+    s = ""
+    for _ in range(n):
+        s += piece
+    return s
+
+def via_join(n):
+    parts = []
+    for _ in range(n):
+        parts.append(piece)
+    return "".join(parts)
+
+def via_bytearray(n):
+    buf = bytearray()
+    for _ in range(n):
+        buf.extend(raw)
+    return buf.decode("ascii")
+
+for name, fn in (("+=", via_plus), ("join", via_join), ("bytearray", via_bytearray)):
+    t = bench(fn, N, repeat=3)
+    print(f"{name:>10}: {t*1000:7.2f} ms  ({(t/N)*1e9:5.0f} ns/append)")
+
+def plus_aliased(n):
+    s = ""
+    for _ in range(n):
+        keep = s
+        s = s + piece
+    return s
+
+M = 4000
+t1 = bench(via_plus, M, repeat=3)
+t2 = bench(plus_aliased, M, repeat=3)
+print(f"n={M}: refcount-1 += {t1*1000:.2f} ms, shared-reference += {t2*1000:.2f} ms, {t2/t1:.0f}x")
+assert via_plus(5) == via_join(5) == via_bytearray(5)
+#+END_SRC
+
+The optimization is a CPython implementation detail, documented in the
+interpreter's ~unicode_concatenate~ path and dissected on StackOverflow. It is
+fragile: a debugger, a closure, an exception traceback, or another interpreter
+can hold the second reference. The language semantics remain O(n²). An
+interviewer wants ~parts = []; append; "".join(parts)~ because the complexity
+is guaranteed and the intent is obvious, or ~bytearray~ when you are assembling
+bytes before decoding. Use ~+=~ only for a handful of pieces.
+
+* Slicing and hidden copies
+
+A slice is a copy. ~s[k:]~ allocates a new string of length n-k, so one slice
+costs O(n-k) time and space. ~s[::-1]~ copies all n characters. A loop that
+takes a slice on every iteration therefore costs n + (n-1) + ... + 1 =
+O(n²), even though each line looks like a cheap operation.
+
+#+NAME: slice-copies
+#+BEGIN_SRC python
+def copied_by_slicing(n):
+    s = "a" * n
+    total = 0
+    for i in range(n):
+        total += len(s[i:])
+    return total
+
+def visited_by_indexing(n):
+    s = "a" * n
+    total = 0
+    for i in range(n):
+        total += 1 if s[i] == "a" else 0
+    return total
+
+for n in (10, 100, 1000, 4000):
+    print(f"n={n:>5}: slicing copies {copied_by_slicing(n):>12,} chars, indexing visits {visited_by_indexing(n):>8,}")
+assert copied_by_slicing(10) == 55
+assert copied_by_slicing(4000) == 4000 * 4001 // 2
+assert visited_by_indexing(4000) == 4000
+print("single slice s[1:]:", len("abcdef"[1:]), "chars copied")
+print("reverse s[::-1]:", len("abcdef"[::-1]), "chars copied")
+print("all 3 tests passed")
+#+END_SRC
+#+RESULTS:
+: n=   10: slicing copies           55 chars, indexing visits       10
+: n=  100: slicing copies        5,050 chars, indexing visits      100
+: n= 1000: slicing copies      500,500 chars, indexing visits    1,000
+: n= 4000: slicing copies    8,002,000 chars, indexing visits    4,000
+: single slice s[1:]: 5 chars copied
+: reverse s[::-1]: 6 chars copied
+: all 3 tests passed
+
+The fix is not "never slice"; it is "slice once". Reverse with one slice, then
+walk indices. Rotate a list with ~a[k:] + a[:k]~ once, not inside a loop. If a
+loop needs a shrinking view of the same data, pass indices ~(lo, hi)~ instead
+of materializing a new sequence. The same rule applies to list slices: a list
+slice copies n pointers, and a per-iteration slice copies them repeatedly.
+
+* Space complexity: the structure decides the bytes
+
+Time is only half the budget. At n = 100,000 vertices and m = 300,000 edges,
+the representation changes the answer from gigabytes to megabytes. The block
+uses a simple model: 8 bytes per pointer, 4 bytes per C integer in a packed
+array, 56 bytes per empty Python list or tuple header, and 28 bytes per Python
+int object when the values are not shared.
+
+#+NAME: space-model
+#+BEGIN_SRC python
+n = 100_000
+m = 300_000
+
+matrix = n * n * 8
+adj_list = n * 56 + 2 * m * 8
+adj_ints = adj_list + 2 * m * 28
+csr = (n + 1) * 4 + m * 4
+edge_arrays = 2 * m * 4
+edge_tuples = m * 56 + 2 * m * 8 + 2 * m * 28
+frames = 10_000 * 1_000
+
+def human(b):
+    if b >= 1 << 30:
+        return f"{b / (1 << 30):,.1f} GB"
+    return f"{b / (1 << 20):,.1f} MB"
+
+print(f"n={n:,} m={m:,}")
+for name, b in (("adjacency matrix", matrix), ("adjacency list", adj_ints),
+                ("CSR arrays", csr), ("edge list, two arrays", edge_arrays),
+                ("edge list, tuples", edge_tuples), ("10k frames, 1 KB each", frames)):
+    print(f"{name:>24}: {human(b)}")
+print(f"matrix / CSR = {matrix / csr:,.0f}x")
+assert matrix > 1000 * csr
+assert adj_ints > csr
+#+END_SRC
+#+RESULTS:
+: n=100,000 m=300,000
+:         adjacency matrix: 74.5 GB
+:           adjacency list: 25.9 MB
+:               CSR arrays: 1.5 MB
+:    edge list, two arrays: 2.3 MB
+:        edge list, tuples: 36.6 MB
+:    10k frames, 1 KB each: 9.5 MB
+: matrix / CSR = 50,000x
+
+| structure | bytes | at n = 10^5, m = 3 * 10^5 |
+| adjacency matrix | 8 n^2 | 74.5 GB, and allocation fails |
+| adjacency list of ints | 56 + 8d + 28d per vertex | 25.9 MB |
+| CSR (offsets + targets) | 4(n+1) + 4m | 1.5 MB |
+| edge list as two arrays | 8m | 2.3 MB |
+| edge list as tuples | 56m + 56m | 36.6 MB |
+
+Recursion is a space cost too. Each Python frame holds locals and bookkeeping
+on the order of a kilobyte; 10,000 frames is already about 10 MB, and CPython's
+default recursion limit (1,000) stops you long before memory does. When an
+interviewer says "n = 10^5, recursive DFS", the stack is the reason to convert
+to an explicit list.
+
+Output copies are the sneaky term. Returning ~s[::-1]~ or ~sorted(a)~ is an
+O(n) allocation that may be unavoidable; building one slice per loop is the
+same allocation repeated n times. Count allocations, not just loop iterations.
+
+* Cache behaviour: the constant factor you can see
+
+A Python list stores pointers, not values. A flat ~list[int]~ is an array of
+pointers to int objects; a list of two-element lists adds a container object
+and one more pointer dereference per record. The result is a measurable
+constant-factor penalty even though both are O(n).
+
+#+NAME: locality-bench
+#+BEGIN_SRC python
+from time import perf_counter
+import random
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+rng = random.Random(0)
+N = 60_000
+flat = [rng.randrange(1000) for _ in range(N)]
+rows = [[x, x + 1] for x in flat]
+ys = [x + 1 for x in flat]
+
+def sum_flat(a):
+    total = 0
+    for x in a:
+        total += x
+    return total
+
+def sum_rows(rs):
+    total = 0
+    for a, b in rs:
+        total += a + b
+    return total
+
+def sum_zip(a, b):
+    total = 0
+    for x, y in zip(a, b):
+        total += x + y
+    return total
+
+base = bench(sum_flat, flat)
+print(f"{'flat list':>14}: {base*1000:6.2f} ms  ({base/N*1e9:5.0f} ns/element)  1.0x")
+for name, fn, args in (("list of lists", sum_rows, (rows,)),
+                       ("two lists, zip", sum_zip, (flat, ys))):
+    t = bench(fn, *args)
+    print(f"{name:>14}: {t*1000:6.2f} ms  ({t/N*1e9:5.0f} ns/element)  {t/base:.1f}x")
+#+END_SRC
+
+The Codeforces-style packing trick — store (a, b) as ~a * BASE + b~ or
+~a << 20 | b~ and unpack with division or shifts — is a C++ memory
+optimization: it turns two 4-byte ints into one 8-byte word and improves
+locality. In Python every packed value is still a PyLong and unpacking adds
+bytecode, so it usually loses on speed. Reach for it only when a memory limit
+binds, and say why you would not use it by default.
+
+* Constraint budgeting
+
+The arithmetic you do before coding: estimate the operation count, compare it
+with the budget, and choose the complexity class. On CPython, 10^8 simple
+loop iterations is several seconds; in Pyodide, expect 5–20x that. A safe
+browser budget is around 10^7 Python-level iterations, fewer when each
+iteration slices or allocates.
+
+| n | complexity you can afford | typical pattern |
+| 20 | O(2^n), O(n!) | subset enumeration, permutations |
+| 500 | O(n^3) | Floyd–Warshall, triple loops |
+| 5,000 | O(n^2) | pair comparison, simple DP table |
+| 200,000 | O(n log n) | sort, heap, divide and conquer |
+| 2,000,000 | O(n) | one pass, hash map |
+| 10^8 | O(1) per element, tight loop | avoid in the browser |
+
+Say it in the interview like this: "n is 2 * 10^5, so n^2 is 4 * 10^10 and will
+not finish; I need O(n log n) or better. I will build a dict for O(1) expected
+lookups, then make one pass." Then code. If the interviewer raises n to 10^7,
+the same arithmetic says the dict still fits but the input construction and the
+output copy now matter.
+
+** Thinking to Python
+
+- Cost model → an integer counter incremented inside the loop, printed as a
+  table; never infer complexity from a single timing.
+- Membership → ~set~ or ~dict~ for expected O(1); ~bisect~ on a sorted list when
+  you need order or a predecessor.
+- Bulk construction → ~list.append~ then ~"".join(parts)~, or ~bytearray~ when
+  the bytes are not text yet.
+- Copies → one slice or one sort, then indices; pass ~(lo, hi)~ rather than
+  materializing a shrinking view.
+
+* Drill
+
+- *Token allowlist.* Given 5 * 10^5 log tokens and 200 allowed values, print
+  the count of allowed tokens. State the complexity of a list scan versus a
+  set, then implement the set version. Time box: 8 minutes.
+- *First repeated packet id.* A stream of 10^6 ids; return the first id that
+  appears twice. Use a set, then argue the memory bound if ids are 16-byte
+  strings. Time box: 10 minutes.
+- *Interval overlap count.* Given n = 2 * 10^5 intervals, count pairs that
+  overlap. Start with the O(n^2) check, then derive the sort-and-sweep
+  O(n log n) version. Time box: 15 minutes.
+- *Ring buffer.* Keep the last k events from a stream in O(1) amortized per
+  event and O(k) memory. Explain why a list pop(0) is the wrong tool. Time
+  box: 10 minutes.
+- *Log assembly.* Build 5 * 10^5 lines with a timestamp and message. Compare
+  ~+=~, ~join~, and ~bytearray~; explain the refcount-1 caveat. Time box:
+  6 minutes.
+
+* Interview notes
+
+| what is tested | your move |
+| cost before code | estimate n and the dominant operation out loud |
+| amortization | say "geometric growth, so total copies are < 2n" |
+| hidden copies | audit slices, sorts, and concatenation inside loops |
+| space | name the representation and its bytes at the stated n |
+
+Two self-inflicted bugs: measuring one run and treating it as truth, and
+assuming ~+=~ is linear because it looked linear on this interpreter. One
+follow-up you should expect: "What changes if n grows by 10x?" Answer with the
+model — linear parts grow 10x, quadratic parts 100x, and the representation
+that fit at 10^5 may not fit at 10^6.
+
+* Sources
+
+#+BEGIN_SRC text
+https://stackoverflow.com/questions/75774350/special-case-when-for-string-concatenation-is-more-efficient-than
+https://bugs.python.org/issue980695
+https://codeforces.com/blog/entry/97237
+https://docs.python.org/3/library/time.html#time.perf_counter
+#+END_SRC

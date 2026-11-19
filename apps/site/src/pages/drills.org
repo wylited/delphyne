@@ -1,0 +1,550 @@
+#+TITLE: Timed Drills: 24 Interview Problems
+#+SUBTITLE: no prose crutch - statement, constraints, then a tested solution you only read after trying
+Twenty-four problems, six themes, four each. Every problem has a statement, one worked example, the constraints that decide the approach, and a time box. The solution sits below a stop line: set a timer, write the function and its tests, then compare.
+
+The tests are the point. Passing the example while missing the stated edge case is not done: empty input, duplicates, negatives, Unicode, and boundary values are all fair game.
+- Windows: a ~dict~ from character to last index; shrink when that index is still inside the window.
+- Order: ~dict.fromkeys~ dedupes while preserving first sight; plain insertion-ordered ~dict~ backs the LRU.
+- Nesting: a stack of indices or saved prefixes, not recursion, for brackets and decoding.
+- Traversal: ~deque~ for BFS, a list as a stack, and an indegree array for topological order.
+
+* Group 1: Strings
+** 1. Valid anagram - 10 min
+Return whether two strings are anagrams, ignoring case with full Unicode folding. Example: ~"Listen"~ and ~"Silent"~ give ~True~. Constraints: O(n), empty strings are anagrams, ~ß~ and ~ss~ compare equal.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import Counter
+def is_anagram(a, b):
+    a, b = a.casefold(), b.casefold()
+    return len(a) == len(b) and Counter(a) == Counter(b)
+assert all(is_anagram(a, b) for a, b in [("Listen", "Silent"), ("", ""), ("Straße", "STRASSE")])
+assert not any(is_anagram(a, b) for a, b in [("a", "aa"), ("ab", "ac"), ("ab", "ba ")])
+print("all 6 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 6 tests passed
+** 2. Longest substring without repeats - 15 min
+Return the longest substring length with no repeated character. Example: ~"abcabcbb"~ gives 3. Constraints: O(n), empty gives 0, count code points.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def longest_unique(s):
+    last, best, start = {}, 0, 0
+    for i, ch in enumerate(s):
+        if ch in last and last[ch] >= start:
+            start = last[ch] + 1
+        last[ch] = i; best = max(best, i - start + 1)
+    return best
+assert [longest_unique(s) for s in ["abcabcbb", "", "bbbbb", "pwwkew", "éé"]] == [3, 0, 1, 3, 1]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 3. Minimum window substring - 25 min
+Return the shortest substring of ~s~ containing every character of ~t~ with multiplicity, or ~""~. Example: ~"ADOBECODEBANC"~, ~"ABC"~ gives ~"BANC"~. Constraints: O(len(s) + len(t)), either may be empty.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import Counter
+def min_window(s, t):
+    if not t or len(t) > len(s): return ""
+    need, missing, left, best = Counter(t), len(t), 0, None
+    for right, ch in enumerate(s):
+        missing -= need[ch] > 0
+        need[ch] -= 1
+        while missing == 0:
+            if best is None or right - left + 1 < best[0]:
+                best = (right - left + 1, left)
+            need[s[left]] += 1
+            missing += need[s[left]] > 0
+            left += 1
+    return "" if best is None else s[best[1]:best[1] + best[0]]
+assert [min_window(s, t) for s, t in [("ADOBECODEBANC", "ABC"), ("a", "a"), ("a", "aa"), ("aa", "aa"), ("ab", "")]] == ["BANC", "a", "", "aa", ""]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 4. Group anagrams - 15 min
+Group case-insensitive anagrams, sorting inside groups and across groups. Example: ~["eat","Tea","tan","ate","nat","bat"]~ gives ~[["ate","eat","Tea"],["bat"],["nat","tan"]]~. Constraints: O(total characters), empty word legal.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import defaultdict
+def group(words):
+    groups = defaultdict(list)
+    for w in words:
+        groups[tuple(sorted(w.casefold()))].append(w)
+    out = [sorted(g, key=str.casefold) for g in groups.values()]
+    return sorted(out, key=lambda g: g[0].casefold())
+assert group(["eat", "Tea", "tan", "ate", "nat", "bat"]) == [["ate", "eat", "Tea"], ["bat"], ["nat", "tan"]]
+assert group([]) == [] and group([""]) == [[""]] and group(["ab", "ba", "abc"]) == [["ab", "ba"], ["abc"]]
+print("all 4 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 4 tests passed
+* Group 2: Arrays and windows
+** 5. Top-k frequent words - 15 min
+Return the ~k~ most frequent words, ties lexicographic. Example: ~["i","love","leetcode","i","love","coding"]~, ~k=2~ gives ~["i","love"]~. Constraints: O(n log n) fine, ~k~ may exceed uniques.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import Counter
+def top_k(words, k):
+    order = sorted(Counter(words).items(), key=lambda kv: (-kv[1], kv[0]))
+    return [w for w, _ in order[:k]]
+assert top_k(["i", "love", "leetcode", "i", "love", "coding"], 2) == ["i", "love"]
+assert top_k(["b", "a", "b", "a", "c"], 2) == ["a", "b"]
+assert top_k([], 3) == [] and top_k(["a"], 0) == [] and top_k(["x", "y", "z"], 5) == ["x", "y", "z"]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 6. Merge intervals - 15 min
+Merge closed intervals that overlap or touch. Example: ~[[1,3],[2,6],[8,10],[15,18]]~ gives ~[[1,6],[8,10],[15,18]]~. Constraints: O(n log n), empty gives ~[]~, nested intervals collapse.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def merge(intervals):
+    out = []
+    for start, end in sorted(intervals):
+        if out and start <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return out
+assert merge([[1, 3], [2, 6], [8, 10], [15, 18]]) == [[1, 6], [8, 10], [15, 18]]
+assert merge([]) == [] and merge([[1, 4], [4, 5]]) == [[1, 5]] and merge([[1, 10], [2, 3]]) == [[1, 10]]
+assert merge([[5, 6], [1, 2]]) == [[1, 2], [5, 6]]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 7. Daily temperatures - 15 min
+Return days until a warmer temperature, or 0. Example: ~[73,74,75,71,69,72,76,73]~ gives ~[1,1,4,2,1,1,0,0]~. Constraints: O(n), equal temperatures do not count.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def daily(temps):
+    ans, waiting = [0] * len(temps), []
+    for i, t in enumerate(temps):
+        while waiting and temps[waiting[-1]] < t:
+            j = waiting.pop()
+            ans[j] = i - j
+        waiting.append(i)
+    return ans
+assert daily([73, 74, 75, 71, 69, 72, 76, 73]) == [1, 1, 4, 2, 1, 1, 0, 0]
+assert daily([]) == [] and daily([50, 50]) == [0, 0] and daily([30, 40, 50]) == [1, 1, 0]
+print("all 4 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 4 tests passed
+** 8. Longest consecutive sequence - 20 min
+Return the longest run of consecutive integers in an unsorted list. Example: ~[100,4,200,1,3,2]~ gives 4. Constraints: O(n), duplicates and negatives allowed.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def longest_run(nums):
+    present, best = set(nums), 0
+    for x in present:
+        if x - 1 not in present:
+            y = x
+            while y + 1 in present:
+                y += 1
+            best = max(best, y - x + 1)
+    return best
+assert longest_run([100, 4, 200, 1, 3, 2]) == 4 and longest_run([]) == 0 and longest_run([1, 2, 0, 1]) == 3
+assert longest_run([-2, -1, 0, 1]) == 4 and longest_run([5]) == 1
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+* Group 3: Hashing and stacks
+** 9. Valid parentheses with positions - 12 min
+Return ~-1~ if balanced, else the index of the first invalid character; leftover openers return the earliest unmatched opener. Example: ~"([)]"~ gives 2, ~"((("~ gives 0. Constraints: O(n), non-brackets invalid.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+PAIRS = {")": "(", "]": "[", "}": "{"}
+def first_error(s):
+    stack = []
+    for i, ch in enumerate(s):
+        if ch in "([{":
+            stack.append(i)
+        elif ch in PAIRS:
+            if not stack or s[stack[-1]] != PAIRS[ch]:
+                return i
+            stack.pop()
+        else:
+            return i
+    return stack[0] if stack else -1
+assert [first_error(s) for s in ["()[]{}", "(]", "([)]", "(((", "())"]] == [-1, 1, 2, 0, 2]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 10. LRU cache - 25 min
+Implement ~get~ and ~put~ in average O(1), evicting the least recently used key. Python's plain ~dict~ preserves insertion order as a language guarantee, so ~next(iter(d))~ is the oldest key and an LRU needs no linked list. Example: capacity 2, put 1 and 2, get 1, put 3 evicts 2. Constraints: capacity may be 0, updating refreshes recency.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+class LRU:
+    def __init__(self, cap):
+        self.cap, self.data = cap, {}
+    def get(self, key):
+        if key not in self.data: return -1
+        self.data[key] = self.data.pop(key)
+        return self.data[key]
+    def put(self, key, value):
+        self.data.pop(key, None)
+        self.data[key] = value
+        if len(self.data) > self.cap: self.data.pop(next(iter(self.data)))
+cache = LRU(2); cache.put(1, 1); cache.put(2, 2); assert cache.get(1) == 1
+cache.put(3, 3); assert cache.get(2) == -1 and cache.get(3) == 3
+cache.put(3, 30); assert cache.get(3) == 30 and cache.get(1) == 1
+empty = LRU(0); empty.put(1, 1); assert empty.get(1) == -1
+print("all 6 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 6 tests passed
+** 11. Evaluate reverse Polish notation - 15 min
+Evaluate integers and ~+ - * /~; division truncates toward zero. Example: ~["2","1","+","3","*"]~ gives 9. Constraints: O(n), ~-7 2 /~ gives ~-3~, empty gives 0.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+import operator
+def eval_rpn(tokens):
+    stack, ops = [], {"+": operator.add, "-": operator.sub, "*": operator.mul}
+    for tok in tokens:
+        if tok in ops:
+            b, a = stack.pop(), stack.pop()
+            stack.append(ops[tok](a, b))
+        elif tok == "/":
+            b, a = stack.pop(), stack.pop()
+            q = abs(a) // abs(b)
+            stack.append(q if (a < 0) == (b < 0) else -q)
+        else:
+            stack.append(int(tok))
+    return stack[0] if stack else 0
+assert [eval_rpn(t) for t in [["2", "1", "+", "3", "*"], ["4", "13", "5", "/", "+"], ["-7", "2", "/"]]] == [9, 6, -3]
+assert eval_rpn(["10", "6", "9", "3", "+", "-11", "*", "/", "*", "17", "+", "5", "+"]) == 22 and eval_rpn([]) == 0
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 12. Decode nested strings - 20 min
+Decode ~k[encoded]~ with nesting and multi-digit counts. Example: ~"3[a2[c]]"~ gives ~"accaccacc"~. Constraints: O(output length), input well formed, plain text passes through.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def decode(s):
+    stack, cur, repeat = [], [], 0
+    for ch in s:
+        if ch.isdigit():
+            repeat = repeat * 10 + int(ch)
+        elif ch == "[":
+            stack.append(("".join(cur), repeat)); cur, repeat = [], 0
+        elif ch == "]":
+            prefix, k = stack.pop(); cur = [prefix + "".join(cur) * k]
+        else:
+            cur.append(ch)
+    return "".join(cur)
+assert [decode(s) for s in ["3[a]2[bc]", "3[a2[c]]", "2[abc]3[cd]ef", "", "abc"]] == ["aaabcbc", "accaccacc", "abcabccdcdcdef", "", "abc"]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+* Group 4: Linked lists and trees
+** 13. Reverse nodes in k-group - 25 min
+Reverse every full group of ~k~; leave a shorter remainder. Example: ~1->2->3->4->5~, ~k=2~ gives ~2->1->4->3->5~. Constraints: O(n), O(1) extra space.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+class N:
+    def __init__(self, v, nxt=None): self.v, self.nxt = v, nxt
+def build(xs, head=None):
+    for x in reversed(xs): head = N(x, head)
+    return head
+def vals(h):
+    out = []
+    while h: out.append(h.v); h = h.nxt
+    return out
+def reverse_k(head, k):
+    dummy = N(0, head)
+    prev = dummy
+    while True:
+        kth = prev
+        for _ in range(k):
+            kth = kth.nxt
+            if kth is None:
+                return dummy.nxt
+        nxt, first, a, b = kth.nxt, prev.nxt, kth.nxt, prev.nxt
+        while b is not nxt:
+            c = b.nxt
+            b.nxt, a, b = a, b, c
+        prev.nxt, prev = kth, first
+cases = [([1, 2, 3, 4, 5], 2, [2, 1, 4, 3, 5]), ([1, 2, 3, 4, 5], 3, [3, 2, 1, 4, 5]), ([1, 2], 3, [1, 2]), ([], 2, []), ([1], 1, [1])]
+assert all(vals(reverse_k(build(xs), k)) == want for xs, k, want in cases)
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 14. Linked list cycle entry - 15 min
+Return the node where a cycle begins, or ~None~. Example: ~1->2->3->4->5~ with the tail linked to 3 returns the node holding 3. Constraints: O(n), O(1) space, a self-loop is a cycle at the head.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+class N:
+    def __init__(self, v, nxt=None): self.v, self.nxt = v, nxt
+def build(xs, head=None):
+    for x in reversed(xs): head = N(x, head)
+    return head
+def cycle_entry(head):
+    slow = fast = head
+    while fast and fast.nxt:
+        slow, fast = slow.nxt, fast.nxt.nxt
+        if slow is fast:
+            slow = head
+            while slow is not fast:
+                slow, fast = slow.nxt, fast.nxt
+            return slow
+    return None
+a = build([1, 2, 3, 4, 5]); a.nxt.nxt.nxt.nxt.nxt = a.nxt.nxt
+single = N(1); single.nxt = single
+assert cycle_entry(a).v == 3 and cycle_entry(build([1, 2])) is None and cycle_entry(single).v == 1
+print("all 3 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 3 tests passed
+** 15. Validate a binary search tree - 15 min
+Check strict bounds inherited from all ancestors. Example: root 5 with right child 6 whose left child is 4 is invalid. Constraints: O(n), duplicates invalid, empty valid.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+class T:
+    def __init__(self, v, left=None, right=None): self.v, self.left, self.right = v, left, right
+def valid_bst(node, low=None, high=None):
+    if node is None: return True
+    if not ((low is None or node.v > low) and (high is None or node.v < high)): return False
+    return valid_bst(node.left, low, node.v) and valid_bst(node.right, node.v, high)
+assert valid_bst(T(2, T(1), T(3))) and valid_bst(None)
+assert not valid_bst(T(5, T(1), T(6, T(4), T(7)))) and not valid_bst(T(1, T(1)))
+assert valid_bst(T(0, T(-2 ** 31), T(2 ** 31 - 1)))
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 16. Zigzag level order - 15 min
+Return level-order values alternating direction. Example: ~[3,9,20,null,null,15,7]~ gives ~[[3],[20,9],[15,7]]~. Constraints: O(n), empty gives ~[]~.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import deque
+class T:
+    def __init__(self, v, left=None, right=None): self.v, self.left, self.right = v, left, right
+def zigzag(root):
+    out, q = [], deque([root] if root else [])
+    while q:
+        level = []
+        for _ in range(len(q)):
+            node = q.popleft(); level.append(node.v)
+            if node.left: q.append(node.left)
+            if node.right: q.append(node.right)
+        out.append(level if len(out) % 2 == 0 else level[::-1])
+    return out
+root = T(3, T(9), T(20, T(15), T(7)))
+assert zigzag(root) == [[3], [20, 9], [15, 7]] and zigzag(None) == [] and zigzag(T(1)) == [[1]]
+print("all 3 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 3 tests passed
+* Group 5: Graphs and dynamic programming
+** 17. Number of islands - 15 min
+Count 4-connected components of ~"1"~ without mutating the caller's grid. Example: an L of three cells plus one diagonal cell gives 2. Constraints: O(rows * cols), empty gives 0, diagonals do not connect.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def islands(grid):
+    if not grid: return 0
+    g = [row[:] for row in grid]
+    rows, cols, count = len(g), len(g[0]), 0
+    for r in range(rows):
+        for c in range(cols):
+            if g[r][c] != "1": continue
+            count += 1; stack = [(r, c)]; g[r][c] = "0"
+            while stack:
+                x, y = stack.pop()
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx, ny = x + dx, y + dy
+                    if 0 <= nx < rows and 0 <= ny < cols and g[nx][ny] == "1":
+                        g[nx][ny] = "0"; stack.append((nx, ny))
+    return count
+grid = [["1", "1", "0", "0"], ["1", "0", "0", "1"], ["0", "0", "1", "1"]]
+assert islands(grid) == 2 and islands([]) == 0 and islands([["0", "0"], ["0", "0"]]) == 0
+assert islands([["1", "0"], ["0", "1"]]) == 2
+print("all 4 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 4 tests passed
+** 18. Course schedule - 20 min
+Given ~n~ courses and ~[course, need]~ pairs, return whether all can finish. Example: ~2, [[1,0]]~ gives ~True~; adding ~[0,1]~ gives ~False~. Constraints: O(n + edges), self-prerequisite is a cycle.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import deque
+def can_finish(n, prereqs):
+    graph, indegree = [[] for _ in range(n)], [0] * n
+    for course, need in prereqs:
+        graph[need].append(course); indegree[course] += 1
+    q, seen = deque(i for i in range(n) if indegree[i] == 0), 0
+    while q:
+        node = q.popleft(); seen += 1
+        for nxt in graph[node]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0: q.append(nxt)
+    return seen == n
+assert can_finish(2, [[1, 0]]) and can_finish(3, [[1, 0], [2, 1]]) and can_finish(0, [])
+assert not can_finish(2, [[1, 0], [0, 1]]) and not can_finish(1, [[0, 0]])
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 19. Coin change - 15 min
+Return the fewest coins summing to ~amount~, or ~-1~. Example: ~[1,2,5]~, 11 gives 3. Constraints: O(amount * len(coins)), amount 0 gives 0, coins reusable.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def coin_change(coins, amount):
+    dp = [0] + [amount + 1] * amount
+    for value in range(1, amount + 1):
+        for coin in coins:
+            if coin <= value and dp[value - coin] + 1 < dp[value]:
+                dp[value] = dp[value - coin] + 1
+    return -1 if dp[amount] > amount else dp[amount]
+assert coin_change([1, 2, 5], 11) == 3 and coin_change([2], 3) == -1
+assert coin_change([1], 0) == 0 and coin_change([], 0) == 0 and coin_change([186, 419, 83, 408], 6249) == 20
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+** 20. Edit distance - 20 min
+Return the minimum insertions, deletions, and substitutions from ~a~ to ~b~. Example: ~"intention"~ to ~"execution"~ gives 5. Constraints: O(len(a) * len(b)) time, O(min) space.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def edit_distance(a, b):
+    if len(a) < len(b): a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+assert [edit_distance(a, b) for a, b in [("horse", "ros"), ("", ""), ("abc", ""), ("intention", "execution"), ("a", "a")]] == [3, 0, 3, 5, 0]
+print("all 5 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 5 tests passed
+* Group 6: Bits and security
+** 21. Single number II - 15 min
+Every element appears three times except one; return it. Example: ~[2,2,3,2]~ gives 3. Constraints: O(n), O(1) space, negatives allowed.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def single(nums):
+    ones = twos = 0
+    for x in nums:
+        ones = (ones ^ x) & ~twos
+        twos = (twos ^ x) & ~ones
+    return ones
+assert single([2, 2, 3, 2]) == 3 and single([0, 1, 0, 1, 0, 1, 99]) == 99
+assert single([-2, -2, -2, 5]) == 5 and single([7]) == 7
+print("all 4 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 4 tests passed
+** 22. Counting bits - 10 min
+Return set-bit counts for all integers 0 through ~n~. Example: ~n=5~ gives ~[0,1,1,2,1,2]~. Constraints: O(n), no per-number bit loop.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def count_bits(n):
+    dp = [0] * (n + 1)
+    for i in range(1, n + 1):
+        dp[i] = dp[i >> 1] + (i & 1)
+    return dp
+assert count_bits(0) == [0] and count_bits(5) == [0, 1, 1, 2, 1, 2] and count_bits(8) == [0, 1, 1, 2, 1, 2, 2, 3, 1]
+assert sum(count_bits(1000)) == sum(bin(x).count("1") for x in range(1001))
+print("all 4 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 4 tests passed
+** 23. IPv4 validation - 15 min
+Accept four ASCII decimal octets in 0..255 with no leading zeros or whitespace. Example: ~"192.168.0.1"~ valid; ~"256.1.1.1"~ and ~"01.2.3.4"~ invalid. Constraints: O(length), reject Unicode digits such as ~٤~.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+def valid_ipv4(s):
+    parts = s.split(".")
+    if len(parts) != 4: return False
+    for part in parts:
+        if not (part.isascii() and part.isdigit()) or len(part) > 3: return False
+        if (len(part) > 1 and part[0] == "0") or int(part) > 255: return False
+    return True
+assert valid_ipv4("192.168.0.1") and valid_ipv4("0.0.0.0") and valid_ipv4("255.255.255.255")
+for bad in ["256.1.1.1", "1.2.3", "1.2.3.4.5", "01.2.3.4", "1..2.3", " 1.2.3.4", "1.2.3.٤", "1.2.3.-1"]:
+    assert not valid_ipv4(bad), bad
+print("all 11 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 11 tests passed
+** 24. Brute-force detection - 25 min
+Return IPs with at least three failures inside some 60-second window, sorted by count then address. Example: failures at 10:00:00, 10:00:30, 10:01:00 give one offender. Constraints: one sweep per IP after sorting, inclusive boundary.
+
+Stop. Set a timer. Write the function and its tests before reading on.
+#+BEGIN_SRC python
+from collections import defaultdict, deque
+from datetime import datetime
+LOG = ("10:00:00 10.0.0.1 fail;10:00:10 10.0.0.1 fail;10:00:20 10.0.0.1 fail;10:00:30 10.0.0.1 ok;"
+       "10:00:40 10.0.0.2 fail;10:01:50 10.0.0.2 fail;10:01:55 10.0.0.2 fail;10:02:00 10.0.0.3 fail;"
+       "10:03:00 10.0.0.4 fail;10:03:30 10.0.0.4 fail;10:04:01 10.0.0.4 fail;"
+       "10:08:00 10.0.0.6 fail;10:08:30 10.0.0.6 fail;10:09:00 10.0.0.6 fail").split(";")
+def offenders(lines, threshold=3, window=60):
+    times = defaultdict(list)
+    for line in lines:
+        ts, ip, status = line.split()
+        if status == "fail": times[ip].append(datetime.strptime(ts, "%H:%M:%S"))
+    out = []
+    for ip, stamps in times.items():
+        q, best = deque(), 0
+        for t in sorted(stamps):
+            q.append(t)
+            while (t - q[0]).total_seconds() > window: q.popleft()
+            best = max(best, len(q))
+        if best >= threshold: out.append((ip, best))
+    return sorted(out, key=lambda row: (-row[1], row[0]))
+assert offenders(LOG) == [("10.0.0.1", 3), ("10.0.0.6", 3)]
+assert offenders(LOG, threshold=4) == [] and offenders([]) == []
+print("all 3 tests passed")
+#+END_SRC
+#+RESULTS:
+: all 3 tests passed
+* Timed sets
+- 25-minute warm-up: 1, 2, 9, 21. Clean code, all edge cases, no debugging.
+- 45-minute standard: 4, 5, 6, 11, 17, 19. State complexity, then test empty and duplicates.
+- 60-minute hard: 3, 10, 12, 13, 18, 20, 24. One optimal solution plus one correct fallback.
+* Self-grading rubric
+| Criterion | 0 | 1 | 2 |
+|-----------|---|---|---|
+| Correctness | fails an example | passes examples, misses an edge | passes all stated edges |
+| Complexity | not stated | stated after coding | predicted, then justified |
+| Tests | none | happy path only | empty, single, duplicates, boundary |
+| Explanation | reads the code | names the invariant | states trade-off and failure mode |
+Score 6 or above before moving on. A 4 means the solution is memorized, not owned: rewrite it from the statement the next day.
+* Sources
+#+BEGIN_SRC text
+https://docs.python.org/3/library/collections.html
+https://docs.python.org/3/library/stdtypes.html#typesmapping
+https://docs.python.org/3/library/heapq.html
+#+END_SRC

@@ -1,0 +1,630 @@
+#+TITLE: Dynamic Programming: From Recursion to Tables
+#+SUBTITLE: write the recurrence once, then choose memo, table, or rolling array.
+
+Dynamic programming is recursion with the repeated work removed. The interview asks you to name a state in one sentence, write its transition, and prove the evaluation order.
+
+Most failures here are state failures: a missing dimension, a base row that is off by one, or a loop that lets the same item be used twice. Work the ladder for every problem: naive recursion, memoized recursion, table, then space optimization. The recurrence does not change; only the storage does.
+
+Blocks are standalone. The call-count block proves exponential blowup deterministically instead of asking you to trust a timer.
+
+* Ask five questions
+
+Say these out loud before typing:
+
+- State: =dp[i]= is ...
+- Transition: ~dp[i] = f(dp[i - 1], ..., a[i])~.
+- Base: the smallest states, usually an empty prefix or zero capacity.
+- Order: every dependency is computed before its consumer.
+- Answer: which cell, or which aggregate over cells.
+
+DP applies when the problem has overlapping subproblems (the same state is reached by many paths) and optimal substructure (an optimal solution is built from optimal solutions of its subproblems). Greedy is enough when a local choice is provably safe without revisiting; if a choice can turn out wrong later, you need the table.
+
+Thinking to Python:
+
+- Top-down: recursion plus =functools.cache= or an explicit =dict=; the key is the state tuple.
+- Bottom-up: nested lists indexed by the state; initialize the base row and column before the loops.
+- Rolling: when a transition reads only the previous layer, keep one list and overwrite it in the safe direction.
+- Monotone compression: =bisect= over a sorted array of best tails turns an O(n) transition into O(log n), as in LIS.
+
+* Fibonacci: watch the call tree
+
+*Problem.* Compute F(n) with F(0) = 0, F(1) = 1, F(n) = F(n-1) + F(n-2). The canonical overlapping-subproblems demo.
+
+*Naive.* Two calls per node, depth n, so the call tree has about phi^n nodes: 242785 calls for n = 25. Count the calls instead of timing them; the blowup is structural.
+
+*Insight.* =F(k)= is recomputed for every path that reaches it, so store each result once. Memoization keeps the recursion and adds a dictionary; bottom-up evaluation fills in increasing order; because each state reads only the previous two, two variables suffice.
+
+*Complexity.* Naive O(phi^n) time and O(n) stack. Memo O(n) time and space, 2n - 1 calls including cache hits. Table O(n) time, O(n) or O(1) space. Python's default recursion limit makes depth near 900 a real constraint; convert to a table or raise the limit deliberately.
+
+#+NAME: fib
+#+BEGIN_SRC python
+def fib_naive(n, calls):
+    calls[0] += 1
+    if n < 2:
+        return n
+    return fib_naive(n - 1, calls) + fib_naive(n - 2, calls)
+
+
+def fib_memo(n, memo, calls):
+    calls[0] += 1
+    if n in memo:
+        return memo[n]
+    val = n if n < 2 else fib_memo(n - 1, memo, calls) + fib_memo(n - 2, memo, calls)
+    memo[n] = val
+    return val
+
+
+def fib_table(n):
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+
+
+c1 = [0]
+assert fib_naive(25, c1) == 75025
+print("naive fib(25) calls:", c1[0])
+c2 = [0]
+assert fib_memo(25, {}, c2) == fib_table(25) == 75025
+print("memo calls:", c2[0], "table fib(25):", fib_table(25))
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: naive fib(25) calls: 242785
+: memo calls: 49 table fib(25): 75025
+: all 3 tests passed
+
+* House robber
+
+*Problem.* Choose a subset of non-negative values in a line with no two adjacent, maximizing the sum. Example: =[2, 7, 9, 3, 1]= gives 12 as 2 + 9 + 1.
+
+*Naive.* Take-or-skip recursion over every index: 2^n subsets, O(n) stack.
+
+*Insight.* At index i you need two numbers from the prefix: the best total if you took i-1 (=take=) and the best if you did not (=skip=). Taking i adds =nums[i]= to the previous skip; skipping carries the better previous state. Two rolling variables are the table with the array removed.
+
+*Complexity.* O(n) time, O(1) space. Edge cases: empty (0), one house, all equal (take every other). The circular variant runs the same recurrence twice, excluding one end each time.
+
+#+NAME: house-robber
+#+BEGIN_SRC python
+def rob(nums):
+    take, skip = 0, 0
+    for x in nums:
+        take, skip = skip + x, max(skip, take)
+    return max(take, skip)
+
+
+def rob_table(nums):
+    dp = [0] * (len(nums) + 2)
+    for i in range(len(nums) - 1, -1, -1):
+        dp[i] = max(dp[i + 1], nums[i] + dp[i + 2])
+    return dp[0]
+
+
+assert rob([]) == 0
+assert rob([5]) == 5
+assert rob([2, 7, 9, 3, 1]) == 12
+assert rob([2, 1, 1, 2]) == 4
+assert rob([5, 5, 5]) == 10
+for case in ([], [5], [2, 7, 9, 3, 1], [5, 5, 5], [1, 3, 1, 3, 100]):
+    assert rob(case) == rob_table(case)
+print("rob [2, 7, 9, 3, 1]:", rob([2, 7, 9, 3, 1]))
+print("all 10 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: rob [2, 7, 9, 3, 1]: 12
+: all 10 tests passed
+
+* Coin change: loop order is the answer
+
+*Problem.* Given coin denominations and an amount, minimize the number of coins or count the ways to make the amount. Coins are unlimited.
+
+*Naive.* Enumerate combinations recursively; exponential in amount divided by the smallest coin.
+
+*Insight.* =dp[x]= is the answer for amount x, built from =dp[x - c]= for each coin c. For the minimum, loop order is irrelevant: addition commutes and you take a minimum. For counting it is everything. Coins outside, amounts inside considers each coin once in a fixed order, so ={1, 2, 2}= and ={2, 1, 2}= are the same multiset: combinations. Amounts outside, coins inside appends a coin to any sequence for the remainder: permutations.
+
+*Complexity.* O(amount * len(coins)) time, O(amount) space. Edge cases: amount 0 (one way, zero coins), an unreachable amount (-1 for the minimum, 0 ways).
+
+#+NAME: coin-change
+#+BEGIN_SRC python
+def min_coins(coins, amount):
+    dp = [0] + [10 ** 9] * amount
+    for x in range(1, amount + 1):
+        for c in coins:
+            if c <= x and dp[x - c] + 1 < dp[x]:
+                dp[x] = dp[x - c] + 1
+    return -1 if dp[amount] >= 10 ** 9 else dp[amount]
+
+
+def ways_combinations(coins, amount):
+    dp = [1] + [0] * amount
+    for c in coins:
+        for x in range(c, amount + 1):
+            dp[x] += dp[x - c]
+    return dp[amount]
+
+
+def ways_permutations(coins, amount):
+    dp = [1] + [0] * amount
+    for x in range(1, amount + 1):
+        for c in coins:
+            if c <= x:
+                dp[x] += dp[x - c]
+    return dp[amount]
+
+
+assert min_coins([1, 2, 5], 11) == 3
+assert min_coins([2], 3) == -1 and min_coins([1], 7) == 7
+assert ways_combinations([1, 2, 5], 5) == 4
+assert ways_permutations([1, 2, 5], 5) == 9
+assert ways_combinations([2], 3) == 0
+print("min coins:", min_coins([1, 2, 5], 11))
+print("combinations:", ways_combinations([1, 2, 5], 5), "permutations:", ways_permutations([1, 2, 5], 5))
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: min coins: 3
+: combinations: 4 permutations: 9
+: all 5 tests passed
+
+* 0/1 knapsack
+
+*Problem.* Items with weight and value, capacity C, each item at most once; maximize value. Subset sum is the boolean version, and partition asks whether the array splits into two equal halves.
+
+*Naive.* Enumerate 2^n subsets.
+
+*Insight.* =dp[i][c]= is the best value using the first i items within capacity c: either skip item i or take it, ~dp[i][c] = max(dp[i-1][c], dp[i-1][c-w] + v)~. Drop the first dimension only if the capacity loop runs downward: =dp[c-w]= then still belongs to the previous item. Running upward lets the same item be taken repeatedly, which is the unbounded variant, not this one.
+
+*Complexity.* O(nC) time; O(nC) space in 2D, O(C) rolled. Edge cases: an item heavier than C, zero capacity, empty list.
+
+#+NAME: knapsack
+#+BEGIN_SRC python
+def knapsack(wt, val, cap):
+    dp = [[0] * (cap + 1) for _ in range(len(wt) + 1)]
+    for i in range(1, len(wt) + 1):
+        for c in range(cap + 1):
+            dp[i][c] = dp[i - 1][c]
+            if wt[i - 1] <= c:
+                dp[i][c] = max(dp[i][c], dp[i - 1][c - wt[i - 1]] + val[i - 1])
+    return dp[len(wt)][cap]
+
+
+def knapsack_1d(wt, val, cap):
+    dp = [0] * (cap + 1)
+    for i in range(len(wt)):
+        for c in range(cap, wt[i] - 1, -1):
+            dp[c] = max(dp[c], dp[c - wt[i]] + val[i])
+    return dp[cap]
+
+
+def can_partition(nums):
+    total = sum(nums)
+    if total % 2:
+        return False
+    half = total // 2
+    dp = [True] + [False] * half
+    for x in nums:
+        for c in range(half, x - 1, -1):
+            dp[c] = dp[c] or dp[c - x]
+    return dp[half]
+
+
+wt, val = [1, 3, 4, 5], [1, 4, 5, 7]
+assert knapsack(wt, val, 7) == 9
+assert knapsack_1d(wt, val, 7) == 9
+assert knapsack([], [], 10) == 0 and knapsack([6], [10], 5) == 0
+assert can_partition([1, 5, 11, 5]) and not can_partition([1, 2, 3, 5])
+assert can_partition([]) and can_partition([2, 2])
+print("knapsack 2d/1d:", knapsack(wt, val, 7), knapsack_1d(wt, val, 7))
+print("partition [1, 5, 11, 5]:", can_partition([1, 5, 11, 5]))
+print("all 6 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: knapsack 2d/1d: 9 9
+: partition [1, 5, 11, 5]: True
+: all 6 tests passed
+
+* LCS and edit distance
+
+*Problem.* LCS: the longest sequence appearing in both strings in order. Edit distance: the fewest insert, delete, or substitute operations turning one string into the other. Both are two-sequence DP.
+
+*Naive.* Enumerate all subsequences or all edit scripts; exponential.
+
+*Insight.* =dp[i][j]= is the answer for prefixes =a[:i]= and =b[:j]=. If the last characters match, they pair and the answer is the diagonal plus one (LCS) or the diagonal unchanged (edit distance). Otherwise take the best of dropping a character from either side; edit distance also allows substitution from the diagonal plus one.
+
+*Reconstruction.* Walk back from =(n, m)=: a match moves diagonally, otherwise move toward the neighbour or operation that satisfies the recurrence. The table gives the length; the walk gives the alignment. Diff tools compute an LCS or edit script over lines; fuzzy log matching normalizes messages (lowercase, strip IDs and timestamps) and clusters by edit distance, using the script length to separate "same event, new ID" from "different event".
+
+*Complexity.* O(nm) time and space. Two rows suffice for the length; reconstruction needs the table, or Hirschberg's divide-and-conquer for O(min(n, m)) space.
+
+#+NAME: lcs-edit
+#+BEGIN_SRC python
+def lcs(a, b):
+    n, m = len(a), len(b)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    i, j, out = n, m, []
+    while i and j:
+        if a[i - 1] == b[j - 1]:
+            out.append(a[i - 1])
+            i -= 1
+            j -= 1
+        elif dp[i - 1][j] >= dp[i][j - 1]:
+            i -= 1
+        else:
+            j -= 1
+    return dp[n][m], "".join(reversed(out))
+
+
+def edit_distance(a, b):
+    n, m = len(a), len(b)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        dp[i][0] = i
+    for j in range(m + 1):
+        dp[0][j] = j
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1]
+            else:
+                dp[i][j] = 1 + min(dp[i - 1][j - 1], dp[i - 1][j], dp[i][j - 1])
+    ops, i, j = [], n, m
+    while i or j:
+        if i and j and a[i - 1] == b[j - 1]:
+            i -= 1
+            j -= 1
+        elif i and j and dp[i][j] == dp[i - 1][j - 1] + 1:
+            ops.append(("sub", a[i - 1], b[j - 1]))
+            i -= 1
+            j -= 1
+        elif i and dp[i][j] == dp[i - 1][j] + 1:
+            ops.append(("del", a[i - 1]))
+            i -= 1
+        else:
+            ops.append(("ins", b[j - 1]))
+            j -= 1
+    return dp[n][m], list(reversed(ops))
+
+
+assert lcs("ABCBDAB", "BDCABA")[0] == 4
+assert lcs("", "abc") == (0, "") and lcs("abc", "abc")[0] == 3
+assert edit_distance("kitten", "sitting")[0] == 3
+assert edit_distance("", "abc")[0] == 3 and edit_distance("same", "same")[0] == 0
+n, s = lcs("ABCBDAB", "BDCABA")
+print("lcs length:", n, "alignment:", s)
+d, ops = edit_distance("kitten", "sitting")
+print("edit distance:", d, "ops:", ops)
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: lcs length: 4 alignment: BCBA
+: edit distance: 3 ops: [('sub', 'k', 's'), ('sub', 'e', 'i'), ('ins', 'g')]
+: all 5 tests passed
+
+* LIS: from squares to patience
+
+*Problem.* Longest strictly increasing subsequence, not necessarily contiguous.
+
+*Naive DP.* =dp[i]= is the length of the LIS ending at i; scan every j < i with =a[j] < a[i]=. O(n^2) time, O(n) space. Correct and easy to defend.
+
+*Insight.* For each length L only the smallest possible tail matters, because a smaller tail can only make future extensions easier. Keep =tails= where =tails[L-1]= is that minimum. The array is sorted, so =bisect_left(tails, x)= finds the single position to replace; if it is the end, the LIS grows. cp-algorithms states the same invariant and uses =lower_bound=, the first element greater than or equal to x; =upper_bound= instead yields the longest non-decreasing subsequence.
+
+*Complexity.* O(n log n) time, O(n) space. The =tails= array is not the subsequence; reconstruction needs a parent array, which the cp-algorithms article builds by recording each element's position and scanning backward.
+
+#+NAME: lis
+#+BEGIN_SRC python
+from bisect import bisect_left
+
+
+def lis_quadratic(a):
+    dp = [1] * len(a)
+    for i in range(1, len(a)):
+        for j in range(i):
+            if a[j] < a[i] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
+    return max(dp) if dp else 0
+
+
+def lis_patience(a):
+    tails = []
+    for x in a:
+        i = bisect_left(tails, x)
+        if i == len(tails):
+            tails.append(x)
+        else:
+            tails[i] = x
+    return len(tails)
+
+
+a = [8, 3, 4, 6, 5, 2, 0, 7, 9, 1]
+tails = []
+for x in a:
+    i = bisect_left(tails, x)
+    if i == len(tails):
+        tails.append(x)
+    else:
+        tails[i] = x
+    print(x, "->", tails)
+
+assert lis_quadratic(a) == lis_patience(a) == 5
+assert lis_patience([]) == 0 and lis_patience([2, 2, 2]) == 1
+assert lis_patience([1, 2, 3, 4]) == 4
+print("LIS length:", lis_patience(a))
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: 8 -> [8]
+: 3 -> [3]
+: 4 -> [3, 4]
+: 6 -> [3, 4, 6]
+: 5 -> [3, 4, 5]
+: 2 -> [2, 4, 5]
+: 0 -> [0, 4, 5]
+: 7 -> [0, 4, 5, 7]
+: 9 -> [0, 4, 5, 7, 9]
+: 1 -> [0, 1, 5, 7, 9]
+: LIS length: 5
+: all 5 tests passed
+
+Watch how 1 rewrites the second tail instead of extending: that replacement keeps every length reachable with the smallest possible ending value, which is the whole invariant. Run the benchmark below at n = 2000; the quadratic version does about two million comparisons and patience sorting about 22 thousand.
+
+#+BEGIN_SRC python
+import random
+from bisect import bisect_left
+from time import perf_counter
+
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+
+def lis_quadratic(a):
+    dp = [1] * len(a)
+    for i in range(1, len(a)):
+        for j in range(i):
+            if a[j] < a[i] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
+    return max(dp) if dp else 0
+
+
+def lis_patience(a):
+    tails = []
+    for x in a:
+        i = bisect_left(tails, x)
+        if i == len(tails):
+            tails.append(x)
+        else:
+            tails[i] = x
+    return len(tails)
+
+
+n = 2000
+rng = random.Random(0)
+data = list(range(n))
+rng.shuffle(data)
+assert lis_quadratic(data) == lis_patience(data)
+print("n =", n)
+print("O(n^2)     : %.1f ms" % (1000 * bench(lis_quadratic, data, repeat=1)))
+print("O(n log n) : %.1f ms" % (1000 * bench(lis_patience, data)))
+#+END_SRC
+
+* Grid DP
+
+*Problem.* Count monotone paths in an m by n grid with obstacles, or find the minimum-sum path. Moves are right and down.
+
+*Naive.* Enumerate all paths: C(m+n, m), exponential for large grids.
+
+*Insight.* Every cell is reached from above or from the left. =dp[j]= holds the count for the current row's column j; add the left neighbour and keep the value from the row above. An obstacle sets the cell to zero. For minimum path sum, replace addition with =min(dp[j], dp[j-1]) + grid[i][j]=.
+
+*Order.* Rows outer, columns inner. Rolling means the old =dp[j]= is the cell above and =dp[j-1]= is the freshly written left neighbour, so the row must be written left to right.
+
+*Complexity.* O(mn) time, O(n) space. Edge cases: obstacle at the start (0 paths), a single row (1 path), a blocked last row.
+
+#+NAME: grid
+#+BEGIN_SRC python
+def unique_paths(m, n, blocked=()):
+    dp = [0] * n
+    for i in range(m):
+        for j in range(n):
+            if (i, j) in blocked:
+                dp[j] = 0
+            elif i == 0 and j == 0:
+                dp[j] = 1
+            elif i == 0:
+                dp[j] = dp[j - 1]
+            elif j > 0:
+                dp[j] = dp[j] + dp[j - 1]
+    return dp[-1]
+
+
+def min_path_sum(grid):
+    dp = [0] * len(grid[0])
+    for i, row in enumerate(grid):
+        for j, v in enumerate(row):
+            if i == 0 and j == 0:
+                dp[j] = v
+            elif i == 0:
+                dp[j] = dp[j - 1] + v
+            elif j == 0:
+                dp[j] = dp[j] + v
+            else:
+                dp[j] = min(dp[j], dp[j - 1]) + v
+    return dp[-1]
+
+
+assert unique_paths(3, 3) == 6
+assert unique_paths(1, 1) == 1 and unique_paths(1, 5) == 1
+assert unique_paths(3, 3, {(1, 1)}) == 2
+assert unique_paths(2, 2, {(0, 1), (1, 0)}) == 0
+assert min_path_sum([[1, 3, 1], [1, 5, 1], [4, 2, 1]]) == 7
+assert min_path_sum([[5]]) == 5
+print("unique paths 3x3:", unique_paths(3, 3), "with obstacle:", unique_paths(3, 3, {(1, 1)}))
+print("min path sum:", min_path_sum([[1, 3, 1], [1, 5, 1], [4, 2, 1]]))
+print("all 6 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: unique paths 3x3: 6 with obstacle: 2
+: min path sum: 7
+: all 6 tests passed
+
+* Stock problems: states, not prices
+
+*Problem.* Given daily prices, maximize profit under different transaction rules: one transaction, unlimited transactions, at most two.
+
+*Naive.* Enumerate buy and sell pairs; O(n^2) for one transaction and worse for two.
+
+*Insight.* Model cash and holdings. One transaction tracks the minimum price seen and the best =price - minimum=. Unlimited is the sum of every positive daily change, because holding through a rise equals selling and rebuying at the same price. At most two keeps four variables and updates them in order every day.
+
+| Problem | States | Transition |
+|---+---+---|
+| one | buy, sell | sell = max(sell, price - buy) |
+| unlimited | cash | cash += max(0, price - previous) |
+| two | buy1, sell1, buy2, sell2 | update in that order |
+
+*Complexity.* O(n) time, O(1) space. Edge cases: empty, all falling (0), all equal (0).
+
+#+NAME: stocks
+#+BEGIN_SRC python
+def profit_once(prices):
+    best, low = 0, float('inf')
+    for p in prices:
+        low = min(low, p)
+        best = max(best, p - low)
+    return best
+
+
+def profit_unlimited(prices):
+    return sum(max(0, prices[i] - prices[i - 1]) for i in range(1, len(prices)))
+
+
+def profit_two(prices):
+    buy1 = buy2 = float('inf')
+    sell1 = sell2 = 0
+    for p in prices:
+        buy1 = min(buy1, p)
+        sell1 = max(sell1, p - buy1)
+        buy2 = min(buy2, p - sell1)
+        sell2 = max(sell2, p - buy2)
+    return sell2
+
+
+p = [3, 3, 5, 0, 0, 3, 1, 4]
+assert profit_once(p) == 4 and profit_unlimited(p) == 8 and profit_two(p) == 6
+assert profit_once([]) == 0 and profit_two([3, 3, 3]) == 0
+assert profit_unlimited([5, 4, 3]) == 0
+assert profit_two([1, 2, 3, 4, 5]) == 4 and profit_two([7, 1, 5, 3, 6, 4]) == 7
+print("one:", profit_once(p), "unlimited:", profit_unlimited(p), "two:", profit_two(p))
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: one: 4 unlimited: 8 two: 6
+: all 5 tests passed
+
+The two-transaction update order matters: =sell1= must be final before =buy2= reads it, or you can spend the same profit twice. This is the smallest honest example of DP as a state machine.
+
+* Bitmask DP: TSP teaser
+
+*Problem.* Visit n cities exactly once and return to the start, minimizing distance. Brute force is (n-1)! tours.
+
+*Insight.* After visiting a set, the only thing that matters is where you stand. State =(mask, last)=: =dp[mask][last]= is the cheapest path visiting exactly =mask= and ending at =last=. Append any unvisited city; answer with the cheapest return to city 0.
+
+*Complexity.* O(2^n * n^2) time, O(2^n * n) space; practical to about n = 20. This is Held-Karp, the gateway to subset DP: assignment, prerequisite scheduling, and Steiner-style problems. Edge cases: n = 1 (no travel), n = 2 (go and return), asymmetric distances (the recurrence does not care).
+
+#+NAME: tsp
+#+BEGIN_SRC python
+def tsp(dist):
+    n = len(dist)
+    INF = float('inf')
+    dp = [[INF] * n for _ in range(1 << n)]
+    dp[1][0] = 0
+    for mask in range(1 << n):
+        for last in range(n):
+            cur = dp[mask][last]
+            if cur == INF:
+                continue
+            for nxt in range(n):
+                if mask >> nxt & 1:
+                    continue
+                nm = mask | (1 << nxt)
+                dp[nm][nxt] = min(dp[nm][nxt], cur + dist[last][nxt])
+    full = (1 << n) - 1
+    return min(dp[full][i] + dist[i][0] for i in range(1, n))
+
+
+dist = [
+    [0, 10, 15, 20],
+    [10, 0, 35, 25],
+    [15, 35, 0, 30],
+    [20, 25, 30, 0],
+]
+assert tsp(dist) == 80
+assert tsp([[0, 7], [7, 0]]) == 14
+assert tsp([[0, 1, 1], [1, 0, 1], [1, 1, 0]]) == 3
+print("tsp 4 nodes:", tsp(dist))
+print("states:", (1 << len(dist)) * len(dist), "for 2^n * n")
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: tsp 4 nodes: 80
+: states: 64 for 2^n * n
+: all 3 tests passed
+
+* Drill
+
+Each problem names its constraints and one example. Time boxes assume you narrate the state before typing.
+
+- Triple step. Count ways to climb n stairs with steps of 1, 2, or 3. Constraints: n <= 100000. Example: n = 3 gives 4. 6 minutes.
+- Circular house robber. Same recurrence, first and last houses adjacent. Constraints: n <= 100000. Example: =[2, 3, 2]= gives 3. 10 minutes.
+- Coin change ways. Count combinations, not permutations, for amount <= 5000 and at most 50 coin types. Example: coins =[1, 2, 5]=, amount 5 gives 4. 10 minutes.
+- Partition equal subset. Decide whether an array of n <= 200 positive integers splits into two equal sums. Example: =[1, 5, 11, 5]= is true. 12 minutes.
+- Edit script for logs. With insert and delete only, return the operations transforming one normalized log line into another. Example: "abc" to "ac" deletes "b". 15 minutes.
+- Streaming LIS. Longest strictly increasing subsequence for n <= 200000, memory O(n). Example: =[8, 3, 4, 6, 5, 2, 0, 7, 9, 1]= gives 5. 12 minutes.
+
+* Interview notes
+
+Recognition signals: the answer for a prefix is built from answers for smaller prefixes, no greedy choice can be proven safe, and the state is a product such as position times capacity or a bitmask. Say the state, then the transition, then the order, then the base cases.
+
+| What is tested | Self-inflicted bug | Follow-up |
+|---+---+---|
+| State definition | omitting a dimension such as "last city" | Reconstruct the optimal choice |
+| Loop order | running the 1D knapsack capacity loop upward | Use O(C) space |
+| Base cases | forgetting the empty prefix or zero capacity | Handle empty input |
+| Counting vs optimizing | swapping coin and amount loops | Count permutations instead |
+| State machines | updating =buy2= before =sell1= | Allow k transactions |
+
+The two bugs that sink candidates are running the 1D knapsack loop upward (it silently becomes unbounded knapsack) and forgetting the base row or column in a two-sequence table. The follow-up is usually "can you use less memory?" Roll the dimension, and for LCS keep two rows if you only need the length.
+
+* Sources
+
+#+BEGIN_SRC text
+https://cp-algorithms.com/dynamic_programming/longest_increasing_subsequence.html
+https://docs.python.org/3/library/functools.html
+https://en.wikipedia.org/wiki/Held%E2%80%93Karp_algorithm
+https://stackoverflow.com/questions/6164629/what-is-the-difference-between-bottom-up-and-top-down
+#+END_SRC

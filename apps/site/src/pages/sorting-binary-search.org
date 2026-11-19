@@ -1,0 +1,706 @@
+#+TITLE: Sorting and Binary Search
+#+SUBTITLE: order is a data structure; binary search is a predicate, not a loop trick.
+
+An interviewer uses sorting and searching to see whether you know what your tools already guarantee and whether your invariants survive hostile input: already sorted, all keys equal, rotated, duplicated, empty. The code is short; the judgement is in the bounds.
+
+This page moves from comparison sorts to binary search on a monotone predicate. Every section states the naive approach, the one-sentence insight, and the implementation you would defend on a whiteboard. Examples are log- and market-data shaped: ordering untrusted events, finding the first failure, ranking by timestamp.
+
+Blocks are standalone programs. Timing blocks carry no recorded output; run them and read the relative shape, not the digits.
+
+* Comparison sorts
+
+*Problem.* Given n records with a total order, return a permutation in non-decreasing order. Comparison sorts cannot beat n log n comparisons in the worst case, so the interview question is which cost you accept on this input: adaptivity on nearly sorted data, a worst-case guarantee, or linear time on a bounded alphabet.
+
+** Insertion and merge sort
+
+Insertion sort keeps a sorted prefix and shifts each new element left until the prefix is ordered again. Worst case O(n^2) moves, best case O(n) on sorted input, O(1) space, stable. Timsort uses binary insertion on short runs, and a nearly sorted log file is close to linear. The price is data movement, and every shift here is a Python-level assignment, which is why it loses badly at n = 2000.
+
+Merge sort splits, sorts both halves, and merges with ~left[i] <= right[j]~ so equal keys keep their original order. O(n log n) in every case, O(n) auxiliary space, stable. The merge is also an accounting device: count how many right-half elements jump ahead of a left-half element and you have the inversion count.
+
+#+NAME: insertion-merge
+#+BEGIN_SRC python
+def insertion(a):
+    a = a[:]
+    for i in range(1, len(a)):
+        x, j = a[i], i - 1
+        while j >= 0 and a[j] > x:
+            a[j + 1] = a[j]
+            j -= 1
+        a[j + 1] = x
+    return a
+
+
+def merge(a):
+    if len(a) <= 1:
+        return a[:]
+    mid = len(a) // 2
+    left, right = merge(a[:mid]), merge(a[mid:])
+    out, i, j = [], 0, 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            out.append(left[i])
+            i += 1
+        else:
+            out.append(right[j])
+            j += 1
+    return out + left[i:] + right[j:]
+
+
+cases = [[], [1], [3, 1, 2], [5, 5, 5], [9, -2, 0, 3, -2]]
+for c in cases:
+    assert insertion(c) == sorted(c) and merge(c) == sorted(c)
+print("merge:", merge([5, 2, 9, 1, 5, 6]))
+print("all 10 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: merge: [1, 2, 5, 5, 6, 9]
+: all 10 tests passed
+
+** Quicksort: the partition decides the bad case
+
+Lomuto is the textbook partition: pivot = a[hi], one pointer, swap every smaller element forward. It is short and it degrades to n(n-1)/2 comparisons when every key is equal, because each level peels exactly one element off. Hoare's two-pointer partition stops on keys equal to the pivot, so equal keys split near the middle. The counters below show 1150 comparisons instead of 8128 at n = 128. A random pivot also removes the sorted-input trap.
+
+Expected O(n log n), worst O(n^2), expected O(log n) stack, in place, not stable. Say the worst case out loud: an adversary who controls the input and knows a fixed pivot rule can force it.
+
+#+NAME: lomuto-vs-hoare
+#+BEGIN_SRC python
+import random
+
+
+def lomuto(a, comps):
+    a = a[:]
+
+    def qs(lo, hi):
+        if lo >= hi:
+            return
+        pivot, i = a[hi], lo
+        for j in range(lo, hi):
+            comps[0] += 1
+            if a[j] < pivot:
+                a[i], a[j] = a[j], a[i]
+                i += 1
+        a[i], a[hi] = a[hi], a[i]
+        qs(lo, i - 1)
+        qs(i + 1, hi)
+
+    qs(0, len(a) - 1)
+    return a
+
+
+def hoare(a, comps, rng):
+    a = a[:]
+
+    def qs(lo, hi):
+        if lo >= hi:
+            return
+        p = rng.randrange(lo, hi + 1)
+        a[lo], a[p] = a[p], a[lo]
+        pivot, i, j = a[lo], lo - 1, hi + 1
+        while True:
+            i += 1
+            while True:
+                comps[0] += 1
+                if not a[i] < pivot:
+                    break
+                i += 1
+            j -= 1
+            while True:
+                comps[0] += 1
+                if not a[j] > pivot:
+                    break
+                j -= 1
+            if i >= j:
+                break
+            a[i], a[j] = a[j], a[i]
+        qs(lo, j)
+        qs(j + 1, hi)
+
+    qs(0, len(a) - 1)
+    return a
+
+
+rng = random.Random(0)
+for n in (0, 1, 2, 7, 40):
+    arr = [rng.randrange(4) for _ in range(n)]
+    assert lomuto(arr, [0]) == sorted(arr) == hoare(arr, [0], random.Random(n))
+
+equal = [7] * 128
+cl, ch = [0], [0]
+lomuto(equal, cl)
+hoare(equal, ch, random.Random(0))
+print("all equal n=128: lomuto", cl[0], "hoare", ch[0])
+#+END_SRC
+
+#+RESULTS:
+: all equal n=128: lomuto 8128 hoare 1150
+
+** Counting sort: when the alphabet is bounded
+
+Comparison is unnecessary when keys are small integers. Count occurrences, prefix-sum to get each key's final block, then place from the right so the sort stays stable. O(n + k) time and space for alphabet size k. A 32-bit timestamp is a bad fit; a syslog severity 0 through 7, a byte, or a port number is a good one.
+
+#+NAME: counting-sort
+#+BEGIN_SRC python
+def counting(a, k):
+    counts = [0] * (k + 1)
+    for x in a:
+        counts[x] += 1
+    for i in range(1, k + 1):
+        counts[i] += counts[i - 1]
+    out = [0] * len(a)
+    for x in reversed(a):
+        counts[x] -= 1
+        out[counts[x]] = x
+    return out
+
+
+data = [4, 0, 3, 4, 1, 0, 2]
+assert counting(data, 4) == sorted(data)
+assert counting([], 9) == []
+assert counting([7, 7], 7) == [7, 7]
+print("counting:", counting(data, 4))
+print("all 3 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: counting: [0, 0, 1, 2, 3, 4, 4]
+: all 3 tests passed
+
+** Benchmark at n = 2000
+
+Run this and read the shape. Insertion is quadratic in moves; merge and quicksort sit within a small factor; Timsort wins because it is C and adaptive. If you only need the k largest records, sorting everything is the wrong primitive: =heapq.nsmallest= is O(n log k), and quickselect is O(n) average for the k-th element.
+
+#+BEGIN_SRC python
+import random
+from time import perf_counter
+
+
+def bench(fn, *args, repeat=3):
+    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
+    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
+    # until a sample is visible, then report seconds per call.
+    calls = 1
+    while True:
+        best = float('inf')
+        for _ in range(repeat):
+            t0 = perf_counter()
+            for _ in range(calls):
+                fn(*args)
+            best = min(best, perf_counter() - t0)
+        if best >= 0.005 or calls >= 1_000_000:
+            return max(best / calls, 1e-9)
+        calls *= 2
+
+
+def insertion(a):
+    a = a[:]
+    for i in range(1, len(a)):
+        x, j = a[i], i - 1
+        while j >= 0 and a[j] > x:
+            a[j + 1] = a[j]
+            j -= 1
+        a[j + 1] = x
+    return a
+
+
+def merge(a):
+    if len(a) <= 1:
+        return a[:]
+    mid = len(a) // 2
+    left, right = merge(a[:mid]), merge(a[mid:])
+    out, i, j = [], 0, 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            out.append(left[i])
+            i += 1
+        else:
+            out.append(right[j])
+            j += 1
+    return out + left[i:] + right[j:]
+
+
+def quick(a, rng):
+    a = a[:]
+
+    def qs(lo, hi):
+        if lo >= hi:
+            return
+        p = rng.randrange(lo, hi + 1)
+        a[p], a[hi] = a[hi], a[p]
+        pivot, i = a[hi], lo
+        for j in range(lo, hi):
+            if a[j] < pivot:
+                a[i], a[j] = a[j], a[i]
+                i += 1
+        a[i], a[hi] = a[hi], a[i]
+        qs(lo, i - 1)
+        qs(i + 1, hi)
+
+    qs(0, len(a) - 1)
+    return a
+
+
+n = 2000
+rng = random.Random(0)
+data = [rng.randrange(10 ** 6) for _ in range(n)]
+assert insertion(data) == merge(data) == quick(data, random.Random(1)) == sorted(data)
+print("n =", n)
+print("insertion : %.1f ms" % (1000 * bench(insertion, data, repeat=1)))
+print("merge     : %.1f ms" % (1000 * bench(merge, data)))
+print("quicksort : %.1f ms" % (1000 * bench(quick, data, random.Random(2))))
+print("timsort   : %.1f ms" % (1000 * bench(sorted, data)))
+#+END_SRC
+
+* What Python actually runs
+
+~sorted(xs, key=...)~ returns a new list; ~xs.sort(key=...)~ mutates and returns =None=. Assigning the result of =.sort()= is the most common one-line bug in this material.
+
+Both are stable, and both call the key function exactly once per element. The Sorting HOWTO states that guarantee explicitly, and it is why passing a key beats =cmp_to_key=: a comparator is invoked O(n log n) times, each call crossing into Python, while the key is invoked n times and the resulting keys are compared in C. Reach for =cmp_to_key= only when the order cannot be expressed as a key, such as locale-aware collation.
+
+CPython's Timsort is stable and O(n log n) worst case. It detects natural runs, so sorted or reverse-sorted input costs O(n), and it is adaptive; random data still pays n log n. Tuples compare lexicographically, so ~key=lambda r: (r["ts"], r["seq"])~ is a complete two-field order; the second field turns a partial order into a total one.
+
+#+NAME: timsort
+#+BEGIN_SRC python
+from functools import cmp_to_key
+
+calls = 0
+
+
+def ts_of(rec):
+    global calls
+    calls += 1
+    return rec["ts"]
+
+
+logs = [
+    {"ts": 30, "seq": 1},
+    {"ts": 10, "seq": 2},
+    {"ts": 30, "seq": 0},
+]
+ordered = sorted(logs, key=ts_of)
+print("key calls:", calls, "for", len(logs), "records")
+print("stable order:", [r["seq"] for r in ordered])
+
+raw = [3, 1, 2]
+print("sort returns:", raw.sort(), "list now:", raw)
+orig = [3, 1, 2]
+print("sorted leaves original:", sorted(orig), orig)
+print("tuples:", sorted([(2, "b"), (1, "z"), (1, "a")]))
+
+nums = [-3, 1, 2]
+by_cmp = sorted(nums, key=cmp_to_key(lambda a, b: (abs(a) > abs(b)) - (abs(a) < abs(b))))
+print("cmp_to_key:", by_cmp, "key:", sorted(nums, key=abs))
+print("two fields:", [(r["ts"], r["seq"]) for r in sorted(logs, key=lambda r: (r["ts"], r["seq"]))])
+#+END_SRC
+
+#+RESULTS:
+: key calls: 3 for 3 records
+: stable order: [2, 1, 0]
+: sort returns: None list now: [1, 2, 3]
+: sorted leaves original: [1, 2, 3] [3, 1, 2]
+: tuples: [(1, 'a'), (1, 'z'), (2, 'b')]
+: cmp_to_key: [1, 2, -3] key: [1, 2, -3]
+: two fields: [(10, 2), (30, 0), (30, 1)]
+
+* Binary search is an invariant
+
+Write the search as an interval shrinking around a boundary. Use half-open =[lo, hi)= with ~lo = 0~ and ~hi = len(a)~. The invariant: the answer lies in =[lo, hi)=, everything before =lo= fails the predicate, and everything from =hi= on passes it. Loop while =lo < hi=, use ~mid = (lo + hi) // 2~, and move exactly one endpoint. Return =lo=.
+
+Two predicates cover most interviews: =a[mid] < x= gives the first index with ~a[i] >= x~ (lower bound); ~a[mid] <= x~ gives the first index with =a[i] > x= (upper bound).
+
+| Predicate | Interval | Update | Answer |
+|---+---+---+---|
+| a[mid] < x | [lo, hi) | lo = mid + 1 else hi = mid | first i with a[i] >= x |
+| a[mid] <= x | [lo, hi) | lo = mid + 1 else hi = mid | first i with a[i] > x |
+| a[mid] < x | [lo, hi] | lo = mid + 1 else hi = mid - 1 | last i with a[i] < x |
+| a[mid] <= x | [lo, hi] | lo = mid + 1 else hi = mid - 1 | last i with a[i] <= x |
+
+Assert the four facts you actually need: first occurrence, last occurrence, insertion point for a missing value, and insertion point past the end. In Python, =bisect_left= is lower bound, =bisect_right= is upper bound, and =insort= inserts at =bisect_right=, after equal elements. Search is O(log n); insertion is O(n) because the list shifts.
+
+#+NAME: bounds
+#+BEGIN_SRC python
+from bisect import bisect_left, bisect_right, insort
+
+
+def lower_bound(a, x):
+    lo, hi = 0, len(a)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if a[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def upper_bound(a, x):
+    lo, hi = 0, len(a)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if a[mid] <= x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+a = [1, 2, 2, 2, 5]
+for x in range(0, 7):
+    assert lower_bound(a, x) == sum(1 for v in a if v < x)
+    assert upper_bound(a, x) == sum(1 for v in a if v <= x)
+print("lower_bound(2) =", lower_bound(a, 2), "upper_bound(2) =", upper_bound(a, 2))
+print("occurrences of 2:", upper_bound(a, 2) - lower_bound(a, 2))
+print("insert 3 at:", lower_bound(a, 3), "insert 5 at end:", upper_bound(a, 5) == len(a))
+b = a[:]
+insort(b, 0)
+print("bisect_left/right:", bisect_left(a, 2), bisect_right(a, 2), "insort:", b)
+print("all 14 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: lower_bound(2) = 1 upper_bound(2) = 4
+: occurrences of 2: 3
+: insert 3 at: 4 insert 5 at end: True
+: bisect_left/right: 1 4 insort: [0, 1, 2, 2, 2, 5]
+: all 14 tests passed
+
+The off-by-one variant that sinks candidates is mixing conventions: ~while lo <= hi~ with a half-open interval, or updating ~hi = mid - 1~ in a lower-bound search and losing the boundary. Pick the half-open form, keep the predicate visible, and the four variants become mechanical.
+
+* Rotated sorted arrays
+
+*Problem.* A sorted array was rotated at an unknown pivot: =[4, 5, 6, 7, 0, 1, 2]=. Return a target index in O(log n), or -1. A scan is O(n) and correct; the interviewer wants the bisection.
+
+*Insight.* At every =mid=, at least one side is sorted: if ~a[lo] <= a[mid]~ the left half is sorted, otherwise the right half is. Compare the target with that half's endpoints and go there only if it can lie inside; otherwise go to the other half.
+
+Duplicates break the endpoint test: when ~a[lo] == a[mid] == a[hi]~ neither half can be classified. Shrink both ends by one and accept O(n) worst case; an array of identical values contains no information to bisect on. For the minimum, compare =a[mid]= with =a[hi]=: larger means the minimum is right of mid, smaller means it is at mid or left, equal means decrement =hi=.
+
+#+NAME: rotated
+#+BEGIN_SRC python
+def search(a, target):
+    lo, hi = 0, len(a) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if a[mid] == target:
+            return mid
+        if a[lo] <= a[mid]:
+            if a[lo] <= target < a[mid]:
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        else:
+            if a[mid] < target <= a[hi]:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+    return -1
+
+
+def exists(a, target):
+    lo, hi = 0, len(a) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if a[mid] == target:
+            return True
+        if a[lo] == a[mid] == a[hi]:
+            lo += 1
+            hi -= 1
+        elif a[lo] <= a[mid]:
+            if a[lo] <= target < a[mid]:
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        else:
+            if a[mid] < target <= a[hi]:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+    return False
+
+
+def find_min(a):
+    lo, hi = 0, len(a) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if a[mid] > a[hi]:
+            lo = mid + 1
+        elif a[mid] < a[hi]:
+            hi = mid
+        else:
+            hi -= 1
+    return a[lo]
+
+
+base = [4, 5, 6, 7, 0, 1, 2]
+for k in range(len(base)):
+    rot = base[k:] + base[:k]
+    assert find_min(rot) == 0
+    for t in range(8):
+        idx = search(rot, t)
+        assert (idx == -1) or rot[idx] == t
+        assert (t in rot) == (idx != -1)
+dup = [2, 2, 2, 0, 2, 2]
+assert find_min(dup) == 0 and exists(dup, 0) and not exists(dup, 1)
+print("search 0 and 3:", search(base, 0), search(base, 3))
+print("min with duplicates:", find_min(dup))
+print("all 122 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: search 0 and 3: 4 -1
+: min with duplicates: 0
+: all 122 tests passed
+
+Interview narration: "One half must be sorted. I test membership in the sorted half using its endpoints; if the target is not there, it must be in the other half. With duplicates the endpoint test can be inconclusive, so I shrink and degrade to O(n)."
+
+* Binary search on the answer
+
+When you cannot index the answer but can test a candidate in O(n), and the test is monotone (infeasible up to a threshold, feasible after it), binary search the value. Write =feasible(x)= first and say its meaning out loud; the search is then mechanical.
+
+- Integer square root: largest x with ~x*x <= n~. Bounds =[0, n]=, return the last feasible value.
+- Koko: smallest speed with ~sum(ceil(p / speed)) <= hours~. Bounds =[1, max(piles)]=; zero is infeasible and the maximum finishes every pile in one hour.
+- Ship packages: smallest capacity that ships in D days under greedy loading. The lower bound is =max(weights)=, not 1, because a capacity below the heaviest package can never move it; the upper bound is the total weight.
+
+Narration: "I am binary searching the answer, not the array. The predicate is monotone because more speed never adds hours. Each check is a linear scan, so the total is O(n log range)." Edge cases: empty input, one element, and fewer days than packages (infeasible, so state the assumption).
+
+#+NAME: search-on-answer
+#+BEGIN_SRC python
+def isqrt(n):
+    lo, hi = 0, n
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if mid * mid <= n:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return hi
+
+
+def min_speed(piles, hours):
+    def feasible(speed):
+        return sum((p + speed - 1) // speed for p in piles) <= hours
+
+    lo, hi = 1, max(piles)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if feasible(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def min_capacity(weights, days):
+    def feasible(cap):
+        used, load = 1, 0
+        for w in weights:
+            if load + w > cap:
+                used, load = used + 1, w
+            else:
+                load += w
+        return used <= days
+
+    lo, hi = max(weights), sum(weights)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if feasible(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+for n in (0, 1, 3, 99, 10 ** 6, 10 ** 12):
+    r = isqrt(n)
+    assert r * r <= n < (r + 1) * (r + 1)
+assert min_speed([3, 6, 7, 11], 8) == 4
+assert min_speed([30, 11, 23, 4, 20], 6) == 23
+assert min_capacity([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5) == 15
+assert min_capacity([3, 2, 2, 4, 1, 4], 3) == 6
+print("isqrt(10) =", isqrt(10), "isqrt(10**12) =", isqrt(10 ** 12))
+print("koko:", min_speed([3, 6, 7, 11], 8), "ship:", min_capacity([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5))
+print("all 10 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: isqrt(10) = 3 isqrt(10**12) = 1000000
+: koko: 4 ship: 15
+: all 10 tests passed
+
+* Quickselect: selection without sorting
+
+*Problem.* Return the k-th smallest element (0-indexed) without fully sorting. Sorting is O(n log n); a heap of size k is O(n log k); quickselect is O(n) expected.
+
+*Insight.* One partition places the pivot at its final rank. If that rank is k, stop; if k lies left, recurse left; otherwise recurse right. You discard one side, so expected work is n + n/2 + n/4 + ... = 2n comparisons. A random pivot makes adversarial input unlikely to hit the quadratic case; median-of-medians makes it deterministic O(n) at a large constant.
+
+Use a heap when k is tiny and you want C speed: =heapq.nsmallest(k + 1, xs)[-1]=. Use =sorted= below a few thousand elements; CPython's sort is C and often beats a Python quickselect despite the worse asymptotics. Measure before claiming otherwise.
+
+#+NAME: quickselect
+#+BEGIN_SRC python
+import random
+
+
+def select(a, k, rng):
+    a = a[:]
+    lo, hi = 0, len(a) - 1
+    while True:
+        if lo == hi:
+            return a[lo]
+        p = rng.randrange(lo, hi + 1)
+        a[lo], a[p] = a[p], a[lo]
+        pivot, i, j = a[lo], lo, hi
+        while i <= j:
+            while a[i] < pivot:
+                i += 1
+            while a[j] > pivot:
+                j -= 1
+            if i <= j:
+                a[i], a[j] = a[j], a[i]
+                i += 1
+                j -= 1
+        if k <= j:
+            hi = j
+        elif k >= i:
+            lo = i
+        else:
+            return a[k]
+
+
+def median(a, rng):
+    n = len(a)
+    if n % 2:
+        return select(a, n // 2, rng)
+    return (select(a, n // 2 - 1, rng) + select(a, n // 2, rng)) / 2
+
+
+rng = random.Random(0)
+for n in range(1, 30):
+    arr = [rng.randrange(-20, 20) for _ in range(n)]
+    for k in (0, n // 2, n - 1):
+        assert select(arr, k, random.Random(k)) == sorted(arr)[k]
+assert median([7, 1, 5, 3, 9], random.Random(0)) == 5
+assert median([4, 1, 3, 2], random.Random(0)) == 2.5
+assert select([5, 5, 5], 1, random.Random(0)) == 5
+print("median even:", median([4, 1, 3, 2], random.Random(0)))
+print("2nd smallest:", select([7, 1, 5, 3, 9], 1, random.Random(0)))
+print("all 90 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: median even: 2.5
+: 2nd smallest: 3
+: all 90 tests passed
+
+* Counting inversions
+
+*Problem.* Count pairs i < j with =a[i] > a[j]=. The double loop is O(n^2); at n = 100000 that is five billion comparisons.
+
+*Insight.* Merge sort already compares every cross-half pair implicitly. When the right half supplies the smaller element, that element is smaller than every element still remaining in the left half, so add =len(left) - i= at once. Take from the left on equality so equal keys are not counted.
+
+The result is the Kendall tau distance between the input order and sorted order. In ranking it measures how far a candidate ordering is from the reference; in market data it counts how many prior prints were priced strictly above the current one.
+
+#+NAME: inversions
+#+BEGIN_SRC python
+def inversions(a):
+    def sort_count(xs):
+        if len(xs) <= 1:
+            return xs[:], 0
+        mid = len(xs) // 2
+        left, cl = sort_count(xs[:mid])
+        right, cr = sort_count(xs[mid:])
+        merged, cross, i, j = [], 0, 0, 0
+        while i < len(left) and j < len(right):
+            if left[i] <= right[j]:
+                merged.append(left[i])
+                i += 1
+            else:
+                merged.append(right[j])
+                j += 1
+                cross += len(left) - i
+        merged.extend(left[i:])
+        merged.extend(right[j:])
+        return merged, cl + cr + cross
+
+    return sort_count(a)[1]
+
+
+assert inversions([2, 4, 1, 3, 5]) == 3
+assert inversions([]) == 0
+assert inversions([4, 3, 2, 1]) == 6
+assert inversions([1, 2, 3]) == 0
+assert inversions([2, 2, 1]) == 2
+print("inversions [2, 4, 1, 3, 5]:", inversions([2, 4, 1, 3, 5]))
+print("reversed n=5:", inversions([5, 4, 3, 2, 1]))
+print("all 5 tests passed")
+#+END_SRC
+
+#+RESULTS:
+: inversions [2, 4, 1, 3, 5]: 3
+: reversed n=5: 10
+: all 5 tests passed
+
+* Sort, then scan
+
+*Problem.* Events carry =(ts, seq)= and several share a timestamp. Find, per host, the first failure that follows a success. Comparing every pair is O(n^2); sorting first makes the rest O(n).
+
+*Insight.* Sort by =(ts, seq)= to get a total order; the sequence number is the tie-break, and relying on stability alone would leave equal timestamps in input order. After sorting, each event needs only its predecessor for the same host, so keep one dictionary of last-seen events and scan once. Sorting establishes locality globally; nested loops re-derive the order for every pair.
+
+Guard the empty list and a single event; =prev.get(host)= handles both.
+
+#+NAME: log-scan
+#+BEGIN_SRC python
+events = [
+    {"ts": 100, "seq": 2, "host": "a", "ok": True},
+    {"ts": 90, "seq": 1, "host": "a", "ok": False},
+    {"ts": 100, "seq": 1, "host": "b", "ok": False},
+    {"ts": 90, "seq": 0, "host": "b", "ok": True},
+]
+ordered = sorted(events, key=lambda e: (e["ts"], e["seq"]))
+print("sorted:", [(e["ts"], e["seq"]) for e in ordered])
+
+transitions, prev = [], {}
+for e in ordered:
+    p = prev.get(e["host"])
+    if p is not None and p["ok"] and not e["ok"]:
+        transitions.append((e["host"], p["ts"], e["ts"]))
+    prev[e["host"]] = e
+print("failure after success:", transitions)
+assert ordered[0]["ts"] == 90 and ordered[-1]["ts"] == 100
+assert transitions == [("b", 90, 100)]
+print("all 2 checks passed")
+#+END_SRC
+
+#+RESULTS:
+: sorted: [(90, 0), (90, 1), (100, 1), (100, 2)]
+: failure after success: [('b', 90, 100)]
+: all 2 checks passed
+
+* Drill
+
+Each problem names its constraints and one example. Time boxes assume you narrate while typing.
+
+- Stable audit sort. Given records =(severity, timestamp, message)=, sort by severity descending then timestamp ascending, keeping equal pairs in input order. Constraints: n <= 100000. Example: =(2, 10, "b")= precedes =(2, 10, "a")=. 8 minutes.
+- First bad version. =is_bad(v)= is false for v < k and true for v >= k. Return k with O(log n) calls. Constraints: n <= 2^31 - 1. Example: n = 5, first bad = 4. 6 minutes.
+- Rotated search with duplicates. Return any index of the target in a rotated array that may contain duplicates, or -1. Constraints: n <= 5000. Example: =[2, 5, 6, 0, 0, 1, 2]=, target 0. 10 minutes.
+- Minimum packet rate. A link processes packet sizes in order; at rate r it spends =ceil(size / r)= ticks per packet and cannot interleave. Find the smallest r that finishes within h ticks. Constraints: n <= 100000, h >= n. Example: sizes =[3, 6, 7, 11]=, h = 8, answer 4. 10 minutes.
+- Inversion count in a price stream. Count pairs of prior prices strictly above the current price for n <= 200000. Example: =[2, 4, 1, 3, 5]= gives 3. 15 minutes.
+
+* Interview notes
+
+| What is tested | Self-inflicted bug | Follow-up |
+|---+---+---|
+| Stability and key semantics | ~xs = xs.sort()~ | Sort 10^9 records with 1 GB of RAM |
+| Invariant-based bisection | mixing open and closed bounds | Find a boundary in an array with duplicates |
+| Monotone predicates | predicate is not monotone, or bounds exclude the answer | Prove the predicate is monotone |
+| Partition schemes | Lomuto on all-equal keys | Why is quicksort not stable? |
+| Sort-then-scan | relying on input order for ties | What if the file does not fit in memory? |
+
+The two bugs that sink candidates here are assigning the result of =.sort()= and writing ~while lo <= hi~ while updating a half-open interval. The follow-up is almost always "now do it when the data does not fit in memory", which is external merge sort, or "now return the top k", which is a heap.
+
+* Sources
+
+#+BEGIN_SRC text
+https://docs.python.org/3/howto/sorting.html
+https://docs.python.org/3/library/bisect.html
+https://stackoverflow.com/questions/5126586/quicksort-complexity-when-all-the-elements-are-same
+https://en.wikipedia.org/wiki/Timsort
+#+END_SRC

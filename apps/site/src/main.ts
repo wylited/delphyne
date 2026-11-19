@@ -1,0 +1,58 @@
+// Thin composition layer (see docs/architecture.md in the parent project):
+// everything — org parsing, block runtimes, machine panel, theme — lives in
+// @didact/core. This site supplies one page list and one kernel.
+import { mountSite } from '@didact/core';
+import type { PageSpec } from '@didact/core';
+import { pythonKernel } from '@didact/kernel-python';
+
+// Nav order, by page file stem (not alphabetical, not glob order).
+const PAGE_ORDER = [
+  'start',
+  'python-reflexes',
+  'complexity',
+  'strings-fundamentals',
+  'strings-patterns',
+  'bits-bytes',
+  'arrays-windows',
+  'hashing',
+  'stacks-queues',
+  'linked-lists',
+  'trees-heaps',
+  'graphs',
+  'sorting-binary-search',
+  'dp',
+  'security-strings',
+  'drills',
+  'interview-playbook',
+] as const;
+
+// Every lesson is one .org file in src/pages; the nav title comes from its
+// #+TITLE: line (the file stem is the fallback).
+const sources = import.meta.glob('./pages/*.org', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+const pages: PageSpec[] = [];
+for (const name of PAGE_ORDER) {
+  const orgSource = sources[`./pages/${name}.org`];
+  if (orgSource === undefined) {
+    console.warn(`apps/site: page "${name}" is in PAGE_ORDER but ./pages/${name}.org does not exist — skipped`);
+    continue;
+  }
+  pages.push({
+    title: orgSource.match(/^#\+TITLE:\s*(.+)$/m)?.[1]?.trim() || name,
+    orgSource,
+  });
+}
+for (const path of Object.keys(sources)) {
+  if (PAGE_ORDER.includes(path.replace(/^\.\/pages\/|\.org$/g, '') as never)) continue;
+  console.warn(`apps/site: ${path} is not in PAGE_ORDER — page not shown (add its stem to PAGE_ORDER in src/main.ts)`);
+}
+if (pages.length === 0) throw new Error('apps/site: no pages resolved — check src/pages/*.org and PAGE_ORDER');
+
+const root = document.getElementById('root');
+if (!root) throw new Error('apps/site: #root not found');
+
+mountSite({ root, kernels: [pythonKernel], pages });

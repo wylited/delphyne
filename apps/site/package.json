@@ -1,0 +1,20 @@
+{
+  "name": "python-interviewing-site",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The Python-interviewing site: @didact/core plus the Pyodide Python kernel",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@didact/core": "workspace:*",
+    "@didact/kernel-python": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  }
+}
