@@ -1,13 +1,13 @@
 #+TITLE: Python Reflexes: The Interpreter in Your Hands
 #+SUBTITLE: Container and API facts you must not look up under pressure
 
-An interview is a latency test. You get forty-five minutes, a shared editor, and no autocomplete for your memory. Every fact on this page is something you should state and use in under ten seconds, because stopping to reason about ~list.pop(0)~ costs you the follow-up you will not get to answer.
+An interview is a latency test: forty-five minutes, a shared editor, no autocomplete for your memory. Every fact here should take under ten seconds to state, because stopping to reason about ~list.pop(0)~ costs a follow-up.
 
-Treat each block as a flashcard: predict the output, run it, notice where you were wrong. The complexity line under each block is the sentence an interviewer wants to hear while you type. Everything here is stdlib and shows up in real screens.
+Treat each block as a flashcard: predict, run, notice where you were wrong. The complexity line under each block is the sentence an interviewer wants while you type. Everything is stdlib and shows up in real screens.
 
 * Integers, floats, and the floor-division rule
 
-Python integers are arbitrary precision: they grow until memory runs out, so there is no overflow and no truncation. Arithmetic on a d-digit integer costs O(d), which matters only when you loop over huge values. Division is the trap. ~/~ always returns a float and loses exactness past 2**53; ~//~ floors toward negative infinity; ~%~ returns a result whose sign follows the divisor. ~divmod~ computes both at once.
+Python integers are arbitrary precision: they grow until memory runs out, so there is no overflow or truncation. Addition, subtraction, comparison, and hashing on a d-digit integer cost O(d); multiplication is superlinear, O(d^1.58) by Karatsuba above 70 digits. Division is the trap: ~/~ returns a float and loses exactness past 2**53; ~//~ floors toward negative infinity; ~%~ follows the divisor's sign. ~divmod~ computes both.
 
 ~bool~ is a subclass of ~int~: ~True + True~ is 2, so ~sum(x > 0 for x in nums)~ counts.
 
@@ -36,13 +36,13 @@ print("7 tests passed")
 : 91 133
 : 7 tests passed
 
-Cost: int arithmetic O(digits), float arithmetic O(1). Say it out loud once: "midpoint is ~(lo + hi) // 2~, not ~/~." A float index is a ~TypeError~ at best and a silent miscalculation past 2**53 at worst. ~math.isclose~ defaults to a relative tolerance of 1e-9; pass ~abs_tol~ when summing small values.
+Cost: int arithmetic O(digits), float arithmetic O(1). Python ints do not overflow, so ~(lo + hi) // 2~ is safe. In C++ the same line overflows when ~lo + hi~ exceeds 2^31, so the portable form is ~lo + (hi - lo) / 2~. A float where an index belongs raises ~TypeError~ at any size; past 2^53 the float itself has already lost the integer, so keep the midpoint an int. ~math.isclose~ defaults to relative tolerance 1e-9; pass ~abs_tol~ for small sums.
 
 * Strings: immutable sequences of code points
 
-A ~str~ is a sequence of Unicode code points, not bytes. It is immutable, so every operation that "changes" it allocates a new object. Indexing and ~len~ are O(1); a slice of length k copies k code points, O(k). Iteration yields code points: one emoji is one character to ~len~ and four bytes to ~encode~.
+A ~str~ is a sequence of Unicode code points, not bytes, and it is immutable: every "change" allocates. Indexing and ~len~ are O(1); a slice of length k copies k code points. One emoji is one character to ~len~ and four bytes to ~encode~.
 
-~in~, ~find~, ~rfind~, ~index~ are substring searches. CPython does not run your naive loop inside ~find~: ~fastsearch~ switches to a two-way algorithm for longer needles, so a search costs about O(n + m), and ~s.count(c)~ for a single character is a tight C scan. That is why a wrong O(n**2) solution built on ~s.count~ still looks fast at n = 2,000 — quote the asymptotics, not the stopwatch.
+~in~, ~find~, ~rfind~, ~index~ are substring searches. ~fastsearch~ switches to a two-way algorithm for longer needles, so a search costs about O(n + m), and ~s.count(c)~ is a tight C scan. That is why a wrong O(n**2) solution on ~s.count~ still looks fast at n = 2,000: quote the asymptotics, not the stopwatch.
 
 #+BEGIN_SRC python
 s = "Attack at dawn"
@@ -81,7 +81,7 @@ The ~bytes~ / ~str~ boundary is where security code lives. ~str~ is text, ~bytes
 
 ** Why += in a loop is quadratic
 
-Each ~s += chunk~ allocates a new string and copies the old one plus the chunk, so appending n pieces copies 1 + 2 + ... + n characters, n**2 / 2. CPython has an in-place realloc optimisation when the left operand has a refcount of one, but it is an implementation detail that disappears as soon as another reference exists — do not put it in an interview answer. Build a list and ~"".join(parts)~: one allocation, O(total length).
+Each ~s += chunk~ allocates a new string and copies the old one plus the chunk, so n pieces copy 1 + 2 + ... + n = n**2/2 characters (m*n**2/2 for pieces of length m). CPython has an in-place realloc when the left operand has refcount one, but it disappears as soon as another reference exists; do not put it in an interview answer. Build a list and ~"".join(parts)~: one allocation, O(total length).
 
 #+BEGIN_SRC python
 n = 1000
@@ -100,11 +100,13 @@ print("2 tests passed")
 : 1000 abcde jkl
 : 2 tests passed
 
+This block verifies the sum, not the concatenation. The measured version is complexity.org's builders-bench; there, one extra reference defeats the in-place realloc and the same loop becomes quadratic.
+
 * Lists: the array you actually use
 
-A list is a dynamic array of pointers. ~append~ is amortized O(1) because CPython over-allocates: capacities start 0, 4, 8, 16, 24, 32, 40, 52, 64, 76, roughly 12.5% headroom, so total copying over n appends is linear. ~insert(0, x)~ and ~pop(0)~ are O(n) because every later element shifts. ~in~ is an O(n) scan. A slice of length k copies k pointers. ~sort~ is Timsort: O(n log n) worst case, stable, in place; ~sorted~ returns a new list. The ~key~ function runs once per element, not once per comparison.
+A list is a dynamic array of pointers. ~append~ is amortized O(1): capacities run 0, 4, 8, 16, 24, 32, 40, 52, 64, 76, 92, via ~newsize + newsize//8 + 6~ rounded to a multiple of 4. Total copying over n appends is about 9n; the < 2n bound needs exact doubling. ~insert(0, x)~ and ~pop(0)~ are O(n); ~in~ is O(n); a slice of k copies k pointers. ~sort~ is Timsort, O(n log n), stable, in place; ~sorted~ returns a new list, and ~key~ runs once per element.
 
-Comprehensions avoid a repeated method lookup per iteration; they are usually 20–50% faster than an equivalent ~append~ loop and always shorter.
+A comprehension avoids a repeated ~append~ lookup and call per item, so it is usually faster for a one-expression body; for a multi-line body a loop is clearer.
 
 #+BEGIN_SRC python
 a = [3, 1, 2]
@@ -149,13 +151,15 @@ print("8 tests passed")
 
 Cost: append amortized O(1), insert/pop at the front O(n), membership O(n), slice O(k), sort O(n log n), comprehension O(n).
 
-The last trap is planted on purpose. ~[[0] * m] * n~ builds one inner list and n references to it, so writing ~grid[0][0]~ changes every row. Use ~[[0] * m for _ in range(n)]~. ~a[:]~ is a shallow copy of the outer list only; nested lists stay shared, which is what ~copy.deepcopy~ exists for.
+The trap is deliberate: ~[[0] * m] * n~ builds one inner list and n references, so ~grid[0][0]~ changes every row. Use a comprehension. ~a[:]~ copies the outer list only; nested lists stay shared, which is what ~copy.deepcopy~ is for.
 
 * Dicts and sets: hash tables with insertion order
 
-A dict is a hash table: average O(1) lookup, insertion, deletion; O(n) worst case under collisions. Keys must be hashable — immutable and equality-stable — so ~tuple~, ~frozenset~, and ~str~ are fine while ~list~ and ~dict~ are not. Since Python 3.7 insertion order is a language guarantee, so iteration is deterministic; deleting and re-inserting a key moves it to the end. A set is the same table without values, which makes membership O(1) instead of the O(n) of ~x in list~.
+A dict is a hash table: average O(1) lookup, insert, delete; O(n) worst case under collisions. Keys must be hashable (immutable and equality-stable): ~tuple~, ~frozenset~, and ~str~ qualify; ~list~ and ~dict~ do not. Since 3.7 insertion order is guaranteed, and deleting then re-inserting a key moves it to the end. A set is the same table without values.
 
-Use ~get(k, default)~ when absence is normal, ~setdefault~ when building a list per key, ~defaultdict~ when every key gets the same container, ~Counter~ when you need counts. A dict is also an adjacency list and a memo table.
+CPython resizes at 2/3 full, so the load factor stays at or below 2/3, where probing averages about 2 probes for a hit and 5 for a miss, both independent of n. The O(n) worst case needs adversarial collisions, a different claim.
+
+Use ~get(k, default)~ when absence is normal, ~setdefault~ when building a list per key, ~defaultdict~ for a shared container, ~Counter~ for counts. A dict is also an adjacency list and a memo table.
 
 #+BEGIN_SRC python
 d = {"b": 2, "a": 1}
@@ -195,13 +199,25 @@ print("6 tests passed")
 
 Cost: average O(1) per lookup/insert/delete; building a table from n items O(n) time and space; intersection O(len of the smaller side), union O(a + b).
 
-Two follow-ups to expect. "Why can't a list be a key?" — mutating it would change its hash and lose the entry. "Why is iteration order guaranteed?" — the compact dict keeps an insertion-ordered entries array; it is a language guarantee, not a CPython accident.
+Two follow-ups to expect. "Why can't a list be a key?" Mutating it would change its hash and lose the entry. "Why is iteration order guaranteed?" The compact dict keeps an insertion-ordered entries array; it is a language guarantee, not a CPython accident.
 
 * deque and heapq: the two ends and the priority end
 
-~collections.deque~ is a doubly linked list of blocks: ~append~, ~appendleft~, ~pop~, ~popleft~ are all O(1), which is what a BFS queue or a sliding window needs. Indexing the middle is O(n), so never use it as an array. ~rotate(k)~ is O(k). ~maxlen~ gives a ring buffer that drops the oldest item — the honest implementation of "last N log lines".
+~collections.deque~ is a doubly linked list of blocks: ~append~, ~appendleft~, ~pop~, ~popleft~ are O(1), which BFS and sliding windows need. Middle indexing is O(n). ~rotate(k)~ costs O(min(k mod n, n - (k mod n))); ~rotate(n - 1)~ is one step. ~maxlen~ gives a ring buffer that drops the oldest item.
 
-~heapq~ is a min-heap stored in a plain list: ~h[0]~ is the minimum, ~heappush~ and ~heappop~ are O(log n), and ~heapify~ builds in O(n) by sifting down from the middle, cheaper than n pushes. There is no max-heap: negate the keys. When priorities tie, Python compares the next tuple element, so push ~(priority, counter, item)~ when items are not orderable.
+~heapq~ is a min-heap in a list: ~h[0]~ is the minimum, ~heappush~ and ~heappop~ are O(log n), and ~heapify~ builds in O(n) by sifting down from the middle. At height h there are at most n/2^h nodes, each sifting h levels, so the work sums to 2n; n pushes cost n log n instead. There is no max-heap: negate keys. For ties, push ~(priority, counter, item)~.
+
+The array layout explains the parent and child formulas:
+
+#+BEGIN_SRC diagram
+h = [1, 3, 5, 7, 9, 8]       index: 0 1 2 3 4 5
+            1
+          /   \
+         3     5
+        / \   /
+       7   9 8
+parent(i) = (i-1)//2   left(i) = 2i+1   right(i) = 2i+2
+#+END_SRC
 
 #+BEGIN_SRC python
 from collections import deque
@@ -244,11 +260,11 @@ print("7 tests passed")
 : 9 9
 : 7 tests passed
 
-Cost: deque ends O(1), middle index O(n), rotate O(k); heap push/pop O(log n), heapify O(n), ~nlargest(k)~ O(n log k).
+Cost: deque ends O(1), middle index O(n), rotate O(min(k, n-k)); heap push/pop O(log n), heapify O(n), ~nlargest(k)~ O(n log k).
 
 * bisect: binary search you do not write by hand
 
-~bisect_left(a, x)~ is the first index where ~a[i] >= x~; ~bisect_right(a, x)~ is the first index where ~a[i] > x~. Their difference is the number of occurrences of x — the whole "count in a sorted array" answer. ~insort~ inserts in O(log n) search plus an O(n) shift. Both need a sorted list and accept ~lo~ / ~hi~ bounds, which is how you search a sub-range without slicing. The same template solves any monotone predicate: binary search the smallest index where it is true.
+~bisect_left(a, x)~ is the first index where ~a[i] >= x~; ~bisect_right(a, x)~ the first where ~a[i] > x~. Their difference counts x. ~insort~ costs O(log n) search plus O(n) shift. Both need a sorted list; unsorted input gives a wrong index, not an error. The invariant is ~a[0:lo] < x <= a[hi:n]~, and each step halves the range. ~lo~ / ~hi~ bounds search a sub-range without slicing. The same template binary-searches any monotone predicate.
 
 #+BEGIN_SRC python
 from bisect import bisect_left, bisect_right, insort
@@ -280,11 +296,11 @@ print("5 tests passed")
 : 3 None
 : 5 tests passed
 
-Cost: bisect O(log n); insort O(n) because of the memmove, so building by repeated insort is O(n**2) — sort once instead.
+Cost: bisect O(log n); insort O(n) because of the memmove, so building by repeated insort is O(n**2); sort once instead.
 
 * Functions: defaults, closures, recursion
 
-A default argument is evaluated once, when ~def~ executes, so a mutable default is shared across calls. Use ~None~ and create inside. A closure captures the variable, not its value, so lambdas built in a loop all see the final value; freeze it with ~lambda i=i: i~. Recursion is bounded by ~sys.getrecursionlimit()~ (1000 by default); raising it helps only until the C stack objects. For depth in the millions, convert to an explicit stack — a loop cannot overflow.
+A default argument is evaluated once at ~def~ time, so a mutable default is shared; use ~None~ and create inside. A closure captures the variable, so lambdas in a loop all see the final value; freeze it with ~lambda i=i: i~. Recursion is bounded by ~sys.getrecursionlimit()~ (1000). ~setrecursionlimit~ raises the Python frame counter; pure-Python recursion then fails at that limit or when memory runs out. C callbacks can still overflow the C stack, so above depth 10^4 use an explicit stack.
 
 #+BEGIN_SRC python
 def bad(x, acc=[]):
@@ -344,7 +360,7 @@ Cost: a call is O(1) plus its body; recursive depth d costs O(d) stack; the expl
 
 * Fast I/O: bytes, split, join
 
-There is no stdin in this runtime, so the blocks use ~io.BytesIO~; the idiom is identical to a judged environment: ~data = sys.stdin.buffer.read().split()~. One read, one split, then index the token list or walk an iterator. ~bytes.split~ is C-level; ~int(b"42")~ parses bytes without decoding. Build output in a list and ~"".join~ once; ~print~ per line is a write per line.
+There is no stdin here, so the blocks use ~io.BytesIO~; a judged environment uses ~sys.stdin.buffer.read().split()~. One read, one split, then index. ~bytes.split~ is C-level; ~int(b"42")~ parses without decoding. Build output in a list and ~"".join~ once.
 
 #+BEGIN_SRC python
 import io
@@ -373,11 +389,11 @@ print("4 tests passed")
 : 0:10|1:20|2:30|3:1|4:2|5:3
 : 4 tests passed
 
-Cost: reading O(input bytes), splitting O(input bytes) plus one allocation per token, parsing O(tokens). ~input()~ per line costs a Python call and a flush per line, 10–30× slower on a million lines.
+Cost: reading O(input bytes), splitting O(bytes) plus one allocation per token, parsing O(tokens). One ~read()~ plus ~split()~ is a single C pass; per-line ~input()~ pays a Python call and a new bytes object per line, and the gap grows with line count.
 
 * Slices, aliasing, and copies
 
-~a~ and ~b = a~ are two names for one list: mutating through either is visible through both. ~a[:]~, ~a.copy()~, and ~list(a)~ are shallow copies — a new outer list whose elements are the same objects. ~copy.copy~ is the same; ~copy.deepcopy~ rebuilds the whole graph. Slice assignment ~nums[:] = other~ mutates the existing list, which matters when the caller holds a reference and expects their array sorted rather than your local name rebound.
+~a~ and ~b = a~ name one list: mutating either is visible through both. ~a[:]~, ~a.copy()~, and ~list(a)~ are shallow copies; elements are shared. ~copy.deepcopy~ rebuilds the graph. Slice assignment ~nums[:] = other~ mutates the existing list, which matters when the caller expects their array sorted rather than your name rebound.
 
 #+BEGIN_SRC python
 import copy
@@ -412,8 +428,8 @@ Cost: slicing O(k) time and space; ~deepcopy~ O(size of the graph); slice assign
 
 ** Thinking to Python
 
-- "Count everything, then decide" becomes ~collections.Counter~ — one pass, O(distinct) space.
-- "First live candidate on a stream" becomes a ~deque~ of candidates plus a counts ~dict~ capped at 2.
+- "Count everything, then decide" becomes ~collections.Counter~, one pass, O(distinct) space.
+- "First live candidate on a stream" becomes a ~deque~ of live candidates plus a counts ~dict~.
 - "Smallest repeated cost first" becomes a ~heapq~ of ~(cost, tiebreak)~ tuples.
 - "Where would this value sit in sorted order" becomes ~bisect_left~, not a hand-written loop.
 
@@ -437,9 +453,9 @@ Cost: slicing O(k) time and space; ~deepcopy~ O(size of the graph); slice assign
 | heapq | heapify | O(n) |
 | bisect | bisect_left / right | O(log n) |
 
-The five bugs that cost offers: mutable default arguments; ~[[0] * m] * n~; comparing floats with ~==~; rebinding ~a = a + [x]~ inside a function so the caller never sees the change; and ~/~ where ~//~ was required.
+Five bugs to check before you say done: mutable default arguments; ~[[0] * m] * n~; rebinding ~a = a + [x]~ inside a function so the caller never sees the change; ~/~ where ~//~ was required; and float equality, which the floor-division section already derives.
 
-One follow-up to rehearse: "minimum of every sliding window of size k." The answer is a monotonic deque, not a heap — O(n) total, because each index enters and leaves once and the deque holds indices with increasing values.
+One follow-up to rehearse: "minimum of every sliding window of size k." The answer is a monotonic deque, not a heap: O(n) total, because each index enters and leaves once and the deque holds indices with increasing values.
 
 #+BEGIN_SRC text
 https://docs.python.org/3/library/stdtypes.html

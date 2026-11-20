@@ -1,11 +1,9 @@
 #+TITLE: Dynamic Programming: From Recursion to Tables
-#+SUBTITLE: write the recurrence once, then choose memo, table, or rolling array.
+#+SUBTITLE: the same recurrence, written once and stored four ways.
 
 Dynamic programming is recursion with the repeated work removed. The interview asks you to name a state in one sentence, write its transition, and prove the evaluation order.
 
-Most failures here are state failures: a missing dimension, a base row that is off by one, or a loop that lets the same item be used twice. Work the ladder for every problem: naive recursion, memoized recursion, table, then space optimization. The recurrence does not change; only the storage does.
-
-Blocks are standalone. The call-count block proves exponential blowup deterministically instead of asking you to trust a timer.
+Three failures recur: a missing state dimension, an off-by-one base row, a 1D loop running the wrong way. Work the ladder for every problem: naive recursion, memoized recursion, table, then space optimization. The recurrence does not change; only the storage does.
 
 * Ask five questions
 
@@ -26,15 +24,17 @@ Thinking to Python:
 - Rolling: when a transition reads only the previous layer, keep one list and overwrite it in the safe direction.
 - Monotone compression: =bisect= over a sorted array of best tails turns an O(n) transition into O(log n), as in LIS.
 
+Use a memo when the reachable state set is far smaller than the product of its ranges: knapsack with C = 10^9 but 25 items has at most 2^25 reachable sums, so a dict beats a billion-cell table. Use a table when the state is dense, when you need the rolling O(1)-space form, or when depth would hit the recursion limit.
+
 * Fibonacci: watch the call tree
 
 *Problem.* Compute F(n) with F(0) = 0, F(1) = 1, F(n) = F(n-1) + F(n-2). The canonical overlapping-subproblems demo.
 
-*Naive.* Two calls per node, depth n, so the call tree has about phi^n nodes: 242785 calls for n = 25. Count the calls instead of timing them; the blowup is structural.
+*Naive.* Each call makes two children, so ~C(n) = C(n-1) + C(n-2) + 1~ with ~C(0) = C(1) = 1~, giving ~C(n) = 2F(n+1) - 1~. Here ~F(26) = 121393~ is about ~phi^26 / sqrt(5)~, so ~C(25) = 2 * 121393 - 1 = 242785~ and the count grows like ~phi^n~. Count the calls instead of timing them; the blowup is structural.
 
 *Insight.* =F(k)= is recomputed for every path that reaches it, so store each result once. Memoization keeps the recursion and adds a dictionary; bottom-up evaluation fills in increasing order; because each state reads only the previous two, two variables suffice.
 
-*Complexity.* Naive O(phi^n) time and O(n) stack. Memo O(n) time and space, 2n - 1 calls including cache hits. Table O(n) time, O(n) or O(1) space. Python's default recursion limit makes depth near 900 a real constraint; convert to a table or raise the limit deliberately.
+*Complexity.* Naive O(phi^n) time and O(n) stack. Memo O(n) time and space, ~2n - 1~ calls because each of the n−1 non-base states issues two child calls plus the initial one. Table O(n) time, O(n) or O(1) space. Python's default recursion limit makes depth near 900 a real constraint; convert to a table or raise the limit deliberately.
 
 #+NAME: fib
 #+BEGIN_SRC python
@@ -81,7 +81,7 @@ print("all 3 tests passed")
 
 *Naive.* Take-or-skip recursion over every index: 2^n subsets, O(n) stack.
 
-*Insight.* At index i you need two numbers from the prefix: the best total if you took i-1 (=take=) and the best if you did not (=skip=). Taking i adds =nums[i]= to the previous skip; skipping carries the better previous state. Two rolling variables are the table with the array removed.
+*Insight.* Over =nums[:i]=, =take= is the best sum with =nums[i-1]= chosen and =skip= the best with it unchosen. Each new x gives ~take, skip = skip + x, max(skip, take)~; both right-hand sides read old values, which is why one tuple assignment is safe. Two rolling variables are the table with the array removed, and =rob_table= allocates n+2 zeros so =dp[n] = dp[n+1] = 0= is the empty suffix without a bounds check.
 
 *Complexity.* O(n) time, O(1) space. Edge cases: empty (0), one house, all equal (take every other). The circular variant runs the same recurrence twice, excluding one end each time.
 
@@ -122,7 +122,7 @@ print("all 10 tests passed")
 
 *Naive.* Enumerate combinations recursively; exponential in amount divided by the smallest coin.
 
-*Insight.* =dp[x]= is the answer for amount x, built from =dp[x - c]= for each coin c. For the minimum, loop order is irrelevant: addition commutes and you take a minimum. For counting it is everything. Coins outside, amounts inside considers each coin once in a fixed order, so ={1, 2, 2}= and ={2, 1, 2}= are the same multiset: combinations. Amounts outside, coins inside appends a coin to any sequence for the remainder: permutations.
+*Insight.* =dp[x]= is the answer for amount x, built from =dp[x - c]= for each coin c. For a fixed amount, ~dp[x] = 1 + min(dp[x - c])~ reads only smaller amounts, which are final before x is visited, so the amount loop is a topological order. With coins outside, the induction is on the coin prefix: after coin c, =dp[x]= is optimal using coins ≤ c, and c can follow any coin already allowed, so each multiset is built exactly once. Amounts outside and coins inside instead appends a coin to any sequence for the remainder, which counts permutations. Greedy fails on ~{1, 3, 4}~, amount 6: it takes 4+1+1, three coins, while 3+3 is two.
 
 *Complexity.* O(amount * len(coins)) time, O(amount) space. Edge cases: amount 0 (one way, zero coins), an unreachable amount (-1 for the minimum, 0 ways).
 
@@ -175,7 +175,19 @@ print("all 5 tests passed")
 
 *Naive.* Enumerate 2^n subsets.
 
-*Insight.* =dp[i][c]= is the best value using the first i items within capacity c: either skip item i or take it, ~dp[i][c] = max(dp[i-1][c], dp[i-1][c-w] + v)~. Drop the first dimension only if the capacity loop runs downward: =dp[c-w]= then still belongs to the previous item. Running upward lets the same item be taken repeatedly, which is the unbounded variant, not this one.
+*Insight.* =dp[i][c]= is the best value using the first i items within capacity c: either skip item i or take it, ~dp[i][c] = max(dp[i-1][c], dp[i-1][c-w] + v)~. Drop the first dimension only if the capacity loop runs downward: =dp[c-w]= then still belongs to the previous item. Running upward lets the same item be taken repeatedly, which is the unbounded variant.
+
+One item of weight 1 and value 1 in capacity 2 shows the difference.
+
+#+BEGIN_SRC diagram
+ cap C = 2, one item w=1 v=1
+ descending c=2,1                ascending c=1,2
+   c=2: dp[2]=max(0,dp[1]+1)=1     c=1: dp[1]=max(0,dp[0]+1)=1
+   c=1: dp[1]=max(0,dp[0]+1)=1     c=2: dp[2]=max(0,dp[1]+1)=2
+   answer 1 (taken once)           answer 2 (taken twice)
+#+END_SRC
+
+~dp[c-w]~ is the cell above item i when c decreases, because index c−w has not been written yet this pass. Ascending reads a value already overwritten by item i, which is the unbounded recurrence; with ~w = 1, v = 1, C = 2~ it returns 2 instead of 1.
 
 *Complexity.* O(nC) time; O(nC) space in 2D, O(C) rolled. Edge cases: an item heavier than C, zero capacity, empty list.
 
@@ -233,7 +245,9 @@ print("all 6 tests passed")
 
 *Naive.* Enumerate all subsequences or all edit scripts; exponential.
 
-*Insight.* =dp[i][j]= is the answer for prefixes =a[:i]= and =b[:j]=. If the last characters match, they pair and the answer is the diagonal plus one (LCS) or the diagonal unchanged (edit distance). Otherwise take the best of dropping a character from either side; edit distance also allows substitution from the diagonal plus one.
+*Insight.* =dp[i][j]= is the answer for prefixes =a[:i]= and =b[:j]=. Suppose ~a[i-1] == b[j-1]~. Appending the character to an LCS of =a[:i-1]= and =b[:j-1]= gives =dp[i-1][j-1] + 1=. Nothing longer exists: dropping the last character of any common subsequence leaves one of =a[:i-1]= and =b[:j-1]=, so its length is at most =dp[i-1][j-1] + 1=. Edit distance takes the diagonal unchanged. When the characters differ, no common subsequence uses both, so it omits ~a[i-1]~ or ~b[j-1]~ and the best is =max(dp[i-1][j], dp[i][j-1])=; edit distance also allows a substitution from the diagonal plus one.
+
+=dp[i][0] = i= is i deletions and =dp[0][j] = j= is j insertions. Drop the first-column fill and =dp[3][0]= stays 0, so 'abc' to '' looks free; dropping the first-row fill changes nothing when b is empty. In LCS the border is genuinely 0, because an empty prefix shares no characters.
 
 *Reconstruction.* Walk back from =(n, m)=: a match moves diagonally, otherwise move toward the neighbour or operation that satisfies the recurrence. The table gives the length; the walk gives the alignment. Diff tools compute an LCS or edit script over lines; fuzzy log matching normalizes messages (lowercase, strip IDs and timestamps) and clusters by edit distance, using the script length to separate "same event, new ID" from "different event".
 
@@ -316,7 +330,7 @@ print("all 5 tests passed")
 
 *Naive DP.* =dp[i]= is the length of the LIS ending at i; scan every j < i with =a[j] < a[i]=. O(n^2) time, O(n) space. Correct and easy to defend.
 
-*Insight.* For each length L only the smallest possible tail matters, because a smaller tail can only make future extensions easier. Keep =tails= where =tails[L-1]= is that minimum. The array is sorted, so =bisect_left(tails, x)= finds the single position to replace; if it is the end, the LIS grows. cp-algorithms states the same invariant and uses =lower_bound=, the first element greater than or equal to x; =upper_bound= instead yields the longest non-decreasing subsequence.
+*Insight.* =tails[i]= is the minimum possible last value of an increasing subsequence of length i+1; a smaller tail cannot invalidate an extension, since any x that exceeded the old tail still exceeds the smaller one. =tails= stays sorted, so =bisect_left(tails, x)= returns the number of tails strictly below x, the longest increasing subsequence ending below x, and x extends it to length i+1. Equal values do not extend, which is why the strict version stops there; =bisect_right= skips equals and gives the non-decreasing variant. cp-algorithms states the same invariant with =lower_bound=.
 
 *Complexity.* O(n log n) time, O(n) space. The =tails= array is not the subsequence; reconstruction needs a parent array, which the cp-algorithms article builds by recording each element's position and scanning backward.
 
@@ -435,7 +449,7 @@ print("O(n log n) : %.1f ms" % (1000 * bench(lis_patience, data)))
 
 *Problem.* Count monotone paths in an m by n grid with obstacles, or find the minimum-sum path. Moves are right and down.
 
-*Naive.* Enumerate all paths: C(m+n, m), exponential for large grids.
+*Naive.* Enumerate all paths. Every path is m−1 downs and n−1 rights, so there are ~C(m+n-2, m-1)~, which is 6 for 3 by 3. The count is about ~4^{(m+n−2)/2} / sqrt(pi(m+n−2)/2)~, so 30 by 30 is already about 3 * 10^16 paths.
 
 *Insight.* Every cell is reached from above or from the left. =dp[j]= holds the count for the current row's column j; add the left neighbour and keep the value from the row above. An obstacle sets the cell to zero. For minimum path sum, replace addition with =min(dp[j], dp[j-1]) + grid[i][j]=.
 
@@ -503,7 +517,7 @@ print("all 6 tests passed")
 |---+---+---|
 | one | buy, sell | sell = max(sell, price - buy) |
 | unlimited | cash | cash += max(0, price - previous) |
-| two | buy1, sell1, buy2, sell2 | update in that order |
+| two | buy1, sell1, buy2, sell2 | buy1 = min(buy1, p); sell1 = max(sell1, p - buy1); buy2 = min(buy2, p - sell1); sell2 = max(sell2, p - buy2) |
 
 *Complexity.* O(n) time, O(1) space. Edge cases: empty, all falling (0), all equal (0).
 
@@ -545,7 +559,7 @@ print("all 5 tests passed")
 : one: 4 unlimited: 8 two: 6
 : all 5 tests passed
 
-The two-transaction update order matters: =sell1= must be final before =buy2= reads it, or you can spend the same profit twice. This is the smallest honest example of DP as a state machine.
+The four two-transaction updates run in that order, each reading values from today or earlier.
 
 * Bitmask DP: TSP teaser
 
@@ -553,12 +567,16 @@ The two-transaction update order matters: =sell1= must be final before =buy2= re
 
 *Insight.* After visiting a set, the only thing that matters is where you stand. State =(mask, last)=: =dp[mask][last]= is the cheapest path visiting exactly =mask= and ending at =last=. Append any unvisited city; answer with the cheapest return to city 0.
 
-*Complexity.* O(2^n * n^2) time, O(2^n * n) space; practical to about n = 20. This is Held-Karp, the gateway to subset DP: assignment, prerequisite scheduling, and Steiner-style problems. Edge cases: n = 1 (no travel), n = 2 (go and return), asymmetric distances (the recurrence does not care).
+~nm = mask | (1 << nxt)~ sets a bit that was 0, so ~nm > mask~ always, and iterating masks upward visits every predecessor first. Masks without bit 0 are unreachable, which the ~cur == INF~ skip discards. The ~2^n * n~ table has entries only for masks containing city 0, so half of it is dead.
+
+*Complexity.* O(2^n * n^2) time, O(2^n * n) space; practical to about n = 20. This is Held-Karp, the gateway to subset DP: assignment, prerequisite scheduling, and Steiner-style problems. For n = 1 the tour is empty and costs 0; the block returns early, because the general answer takes a minimum over cities 1..n−1 and that range is empty. At n = 2 the tour is 0 → 1 → 0, which must pay ~dist[0][1] + dist[1][0]~. Asymmetric distances need no change, because the recurrence only ever adds ~dist[last][nxt]~.
 
 #+NAME: tsp
 #+BEGIN_SRC python
 def tsp(dist):
     n = len(dist)
+    if n == 1:
+        return 0
     INF = float('inf')
     dp = [[INF] * n for _ in range(1 << n)]
     dp[1][0] = 0
@@ -583,17 +601,18 @@ dist = [
     [20, 25, 30, 0],
 ]
 assert tsp(dist) == 80
+assert tsp([[0]]) == 0
 assert tsp([[0, 7], [7, 0]]) == 14
 assert tsp([[0, 1, 1], [1, 0, 1], [1, 1, 0]]) == 3
 print("tsp 4 nodes:", tsp(dist))
 print("states:", (1 << len(dist)) * len(dist), "for 2^n * n")
-print("all 3 tests passed")
+print("all 4 tests passed")
 #+END_SRC
 
 #+RESULTS:
 : tsp 4 nodes: 80
 : states: 64 for 2^n * n
-: all 3 tests passed
+: all 4 tests passed
 
 * Drill
 
@@ -618,7 +637,7 @@ Recognition signals: the answer for a prefix is built from answers for smaller p
 | Counting vs optimizing | swapping coin and amount loops | Count permutations instead |
 | State machines | updating =buy2= before =sell1= | Allow k transactions |
 
-The two bugs that sink candidates are running the 1D knapsack loop upward (it silently becomes unbounded knapsack) and forgetting the base row or column in a two-sequence table. The follow-up is usually "can you use less memory?" Roll the dimension, and for LCS keep two rows if you only need the length.
+The follow-up is usually "can you use less memory?" Roll the dimension, and for LCS keep two rows if you only need the length.
 
 * Sources
 

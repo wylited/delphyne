@@ -1,28 +1,27 @@
 #+TITLE: Strings I: Two Pointers and Counting
-#+SUBTITLE: the 80% of string questions that are really counting and index discipline.
+#+SUBTITLE: the two moves behind most string questions: counting, and index discipline.
 
-String interviews are rarely about string APIs. They are about one of two
-moves: maintain two indices that move toward each other or in lockstep, or
-count something in one pass and use the counts. The characters are just the
-payload — logs, hostnames, encoded credentials, user input you do not trust.
+String interviews rarely ask about string APIs. They ask for one of two
+moves: two indices that move toward each other or in lockstep, or one counting
+pass whose counts drive a second. The characters are just the payload: logs,
+hostnames, credentials, untrusted input.
 
-This page builds the reflexes. Every problem gets the same ladder: the obvious
-version, the invariant that makes it fast, then the version you would write on
-a whiteboard. All indexing is half-open — ~s[i:j]~ excludes ~j~ — and every
-block tests empty input, one character, duplicates, mixed case, and non-ASCII
-where the distinction matters.
+This page builds the reflexes. All indexing is half-open, so ~s[i:j]~ excludes
+~j~, and every block tests empty input, one character, duplicates, mixed case,
+and non-ASCII where the distinction matters.
 
-Python strings are immutable sequences of Unicode code points. Indexing is
-O(1); slicing copies; concatenation allocates. Keep those three facts in mind
-and most "tricky" string questions reduce to counting plus index bounds.
+Python strings are immutable sequences of Unicode code points. ~s[i]~ is O(1),
+~s[i:j]~ copies ~j - i~ characters, and ~s + t~ copies both. That prices the
+loop everyone writes first: appending n characters copies
+~1 + 2 + ... + n = n(n+1)/2~, which is O(n^2). ~''.join(parts)~ measures the
+total length once and copies each part once, O(n).
 
 * Character universe: ASCII, code points, three counters
 
 A Python ~str~ is a sequence of Unicode code points, not bytes. ~len(s)~ counts
-code points, ~ord(c)~ returns the integer value, and ~chr(k)~ goes back. ASCII
-is the first 128 values: 65–90 are ~A~–~Z~, 97–122 are ~a~–~z~, 48–57 are
-digits, and 32 is space. For an ASCII-only string, ~ord(c)~ is a valid index
-into a 256-slot list.
+them, ~ord(c)~ returns the integer value, and ~chr(k)~ goes back. ASCII is the
+first 128 values: 65-90 are ~A~ to ~Z~, 97-122 ~a~ to ~z~, 48-57 digits, 32
+space. For ASCII-only input, ~ord(c)~ indexes a 256-slot list directly.
 
 Three counting structures, three trade-offs:
 
@@ -84,24 +83,23 @@ call the space O(1)."
 
 The problem: does ~s~ read the same forwards and backwards?
 
-The naive version compares ~s~ with ~s[::-1]~. It is O(n) time and O(n) extra
-space because the slice is a full copy. The insight is that you never need the
-copy: compare ~s[i]~ with ~s[j]~, move both inward, and stop at the first
-mismatch. The invariant is "everything outside ~[i, j]~ has already matched".
-That is O(n) time and O(1) space.
+The naive version compares ~s~ with ~s[::-1]~: O(n) time and O(n) space,
+because the slice is a full copy. The insight is that the copy is unnecessary:
+compare ~s[i]~ with ~s[j]~, move inward, stop at the first mismatch. The
+invariant is "everything outside ~[i, j]~ has matched". O(n) time, O(1) space.
 
-For valid-palindrome variants, skip characters that are not alphanumeric
-before comparing, and compare case-insensitively with ~lower~ or ~casefold~.
-For "palindrome after deleting at most one character", the first mismatch
-forces a choice: delete the left character or the right one. Try both with one
-shared "already deleted" flag. If the rest matches, the string is valid.
+For valid-palindrome variants, skip non-alphanumerics before comparing and
+compare case-insensitively with ~lower~ or ~casefold~. For "delete at most one
+character", the first mismatch forces a choice: delete the left character or
+the right. Try both with one shared "already deleted" flag; if the rest
+matches, the string is valid.
 
 Why the greedy helper is correct: at the first mismatch ~s[i] != s[j]~, any
 palindrome obtained by deletions must remove a character at one of the two
-ends of the current window — keeping both is impossible. Trying the two
-windows ~[i+1, j]~ and ~[i, j-1]~ covers every valid deletion. Once the flag is
-set, no second deletion is allowed, so the two branches together scan at most
-twice.
+ends of the current window; keeping both is impossible, so the two windows
+~[i+1, j]~ and ~[i, j-1]~ cover every valid deletion. Trying each of the n
+deletion positions instead costs O(n^2). Both branches together compare at most
+~(j-i)/2~ pairs each, at most n in total: O(n) time, O(n) recursion depth.
 
 #+NAME: palindromes
 #+BEGIN_SRC python
@@ -179,14 +177,15 @@ print("all 10 tests passed")
 : all 10 tests passed
 
 Edge cases that break the naive model: the empty string is a palindrome; a
-single character is; ~ab~ is a valid palindrome after one deletion because
-deleting either character leaves one character. Note that ~0P~ fails the
-case-insensitive check only because ~lower~ is applied after skipping
-punctuation — skip first, compare second.
+single character is; ~ab~ is valid after one deletion, since either deletion
+leaves one character. ~0P~ is not a palindrome: nothing is skipped and
+~'0' != 'p'~. The common bug compares ~s[i].lower()~ to ~s[j]~, which fails on
+~"aA"~. The inner skip loops also need their own ~i < j~ guard: without it,
+~".,,"~ walks ~i~ to 3 and raises IndexError.
 
-The recursive helper uses O(n) stack in the worst case. The iterative version
-keeps two candidate windows and is O(1) space; say that if the interviewer
-pushes on memory.
+The recursive helper uses O(n) stack. The iterative form runs the same
+two-pointer check on ~s[i+1:j+1]~ and, if that fails, on ~s[i:j]~, so it holds
+two indices and no recursion: O(1) space.
 
 * Reverse words: split is clear, reverse-in-place is the answer
 
@@ -196,15 +195,22 @@ The problem: reverse word order, collapse runs of spaces, and trim the ends.
 The Pythonic version is ~" ".join(reversed(s.split()))~. ~split()~ without an
 argument splits on arbitrary whitespace and discards empty pieces, so multiple
 spaces and leading/trailing spaces disappear. It is O(n) time and O(n) space,
-and it is the version you should write first because it is obviously correct.
+and you should write it first because it is obviously correct.
 
 The interview answer reverses a ~list~ of characters in place: reverse the
-whole list, then reverse each word, then compact spaces. The words end up in
-the right order because reversing the whole string reverses both word order
-and each word's letters; reversing each word again fixes the letters. The
-compaction pass is a stable filter with a write index, so it keeps order and
-writes exactly one space between words. Strings are immutable, so the ~list~
-is necessary; beyond it, the algorithm is O(1) extra space.
+whole list, then each word, then compact spaces. Reversing the whole string
+flips word order and each word's letters; reversing each word again fixes the
+letters. The compaction pass is a stable filter with a write index, so it keeps
+order and writes one space between words. Strings are immutable, so the ~list~
+is necessary; beyond it the algorithm is O(1) extra space.
+
+The two passes on the same input:
+
+#+BEGIN_SRC diagram
+"the sky is blue"
+  reverse all   -> "eulb si yks eht"   order flipped, letters flipped
+  reverse words -> "blue is sky the"   letters fixed, order reversed (final)
+#+END_SRC
 
 #+NAME: reverse-words
 #+BEGIN_SRC python
@@ -276,16 +282,31 @@ not only with a clean sentence.
 
 Two strings are anagrams if they have the same multiset of characters.
 
-The naive version is ~sorted(a) == sorted(b)~: O(n log n) time and O(n) space,
-correct for any Unicode. The counting insight removes the sort: two strings
-are anagrams exactly when every character has the same frequency. A ~Counter~
-does that in O(n) expected time and O(k) space. If the alphabet is known to be
-26 lowercase ASCII letters, a 26-slot list gives O(n) time and O(1) space.
+Ask first: what does the sort compute that counting does not? It orders the
+multiset. Anagram equality only needs multiset equality, so the ~log n~ factor
+buys an order nobody reads. A 26-slot array is the same count with O(1) space,
+once the alphabet is promised.
 
-The unicode caveat is the point of the third version: ~ord("é") - ord("a")~ is
-far outside ~[0, 25]~, so a fixed array either raises or silently corrupts.
-~Counter~ and ~sorted~ do not care. If the input is mixed case, normalize with
-~casefold~ before counting; "Dormitory" and "dirtyroom" are anagrams only
+The naive version is ~sorted(a) == sorted(b)~: O(n log n) time and O(n) space,
+correct for any Unicode. The counting insight removes the sort: anagrams have
+equal character frequencies. A ~Counter~ does that in O(n) expected time and
+O(k) space; with 26 lowercase letters promised, a 26-slot list gives O(n) time
+and O(1) space.
+
+The third version's caveat is unicode. A code point above the
+alphabet raises: ~ord("é") - ord("a")~ is 136. A code point below ~a~ wraps
+instead; Python accepts the negative index: ~"Z"~ gives ~90 - 97 = -7~,
+which reads ~counts[19]~, the slot for ~"t"~. So ~anagram_array("Z", "t")~
+returns True. ~Counter~ and ~sorted~ do not care.
+
+Both index directions:
+
+#+BEGIN_SRC diagram
+'A' 65-97 = -32  -> IndexError
+'Z' 90-97 =  -7  -> counts[19] == counts['t']
+#+END_SRC
+
+Mixed case needs ~casefold~ first; "Dormitory" and "dirtyroom" are anagrams only
 after lowercasing.
 
 #+NAME: anagrams
@@ -337,31 +358,28 @@ print("all 9 tests passed")
 : 26-array on non-ASCII: IndexError
 : all 9 tests passed
 
-The 26-array is a constant-factor optimization, not an algorithmic one; use it
-in a contest when the constraints promise lowercase input, and mention the
-promise out loud in an interview. Otherwise ~Counter(a) == Counter(b)~ is the
-answer.
+The 26-array is a constant-factor optimization. Use it in a contest when the
+constraints promise lowercase input, and say the promise out loud in an
+interview. Otherwise ~Counter(a) == Counter(b)~ is the answer.
 
 * First unique character: from O(n^2) to one pass
 
 The problem: return the index of the first character that appears exactly
 once, or -1.
 
-The brute-force version scans the string and calls ~s.count(ch)~ for every
-position. Each ~count~ is O(n), so the whole loop is O(n^2) with O(1) space.
-The second rung preprocesses: build a ~Counter~ in O(n), then scan left to
-right and return the first character whose count is 1. That is O(n) time,
-O(k) space, and it returns as soon as the answer is known on the second pass.
+The brute-force version calls ~s.count(ch)~ at every position. Each ~count~ is
+O(n), so the loop is O(n^2) with O(1) space. The second rung builds a ~Counter~
+in O(n), then scans left to right for the first count of 1: O(n) time, O(k)
+space, and it returns as soon as the answer is known.
 
 The third rung does it in one pass with a dict of first indices plus a set of
 characters already known to repeat. On a repeat, delete the character from the
 dict. Dict insertion order preserves first-occurrence order, so the first key
-left in the dict is the answer. This is the same ladder as the start page:
-brute force, preprocess, then maintain state incrementally.
+left in the dict is the answer.
 
 You cannot exit early during the scan: a character that looks unique at index
 3 may repeat at index 10. Early exit belongs to the two-pass version, on its
-second pass. Saying that distinction out loud is worth more than the code.
+second pass.
 
 #+NAME: first-unique
 #+BEGIN_SRC python
@@ -417,9 +435,10 @@ print("all 7 tests passed")
 
 The one-pass dict is O(k) space and does a constant amount of work per
 character; the two-pass Counter is usually faster in CPython because ~Counter~
-is implemented in C. Choose the two-pass version by default, and use the
-one-pass version when you must not store a second full scan or when the stream
-is unbounded and you need the running answer.
+is implemented in C. Choose the two-pass version by default. The two-pass
+version needs the whole string; the one-pass version can consume a stream and
+answer after every character. Both keep O(k) state, and neither stores the
+text.
 
 * Run-length encoding: format contracts and malformed input
 
@@ -432,11 +451,13 @@ Encoding is one scan: extend ~j~ while the character matches, emit the
 character and ~j - i~, jump to ~j~. O(n) time and O(r) output space for r runs.
 
 Decoding is the dangerous direction because the input is untrusted. Parse a
-character, then consume one or more digits; a missing count, a leading digit,
-or a zero count is malformed and must raise, not silently produce garbage.
-Note the alphabet contract: if the input may contain digits, a bare
-character-plus-count format is ambiguous ("a1b" versus a literal digit), so
-either escape the alphabet or restrict it and enforce the restriction.
+character, then consume one or more digits; a missing count, a leading digit, a
+zero count, or a leading-zero count such as ~'a01'~ is malformed and must raise.
+Without that last check ~decode('a01') == decode('a1') == 'a'~, and a signature
+keyed on the encoded text can be bypassed. ~encode~ never emits a leading zero,
+so the decoder enforces the canonical form. If the alphabet may contain
+digits, character-plus-count is ambiguous ("a1b" versus a literal digit):
+escape the alphabet or restrict it and enforce the restriction.
 
 #+NAME: rle
 #+BEGIN_SRC python
@@ -467,6 +488,8 @@ def decode(s):
             i += 1
         if start == i:
             raise ValueError(f"missing count for {ch!r}")
+        if s[start] == "0":
+            raise ValueError(f"leading zero in count for {ch!r}")
         n = int(s[start:i])
         if n == 0:
             raise ValueError("run length must be positive")
@@ -481,7 +504,7 @@ for s in cases:
 assert encode("") == ""
 assert encode("aaaaaaaaaaaa") == "a12"
 assert decode("a12") == "a" * 12
-for bad in ("3", "a", "a0", "ab3c"):
+for bad in ("3", "a", "a0", "a01", "ab3c"):
     try:
         decode(bad)
     except ValueError:
@@ -494,7 +517,7 @@ except ValueError:
     print("'a1b': encode ValueError")
 else:
     raise AssertionError("encode accepted digits")
-print("all 10 tests passed")
+print("all 11 tests passed")
 #+END_SRC
 #+RESULTS:
 : ''               -> ''           -> ''
@@ -505,9 +528,10 @@ print("all 10 tests passed")
 : '3': ValueError
 : 'a': ValueError
 : 'a0': ValueError
+: 'a01': ValueError
 : 'ab3c': ValueError
 : 'a1b': encode ValueError
-: all 10 tests passed
+: all 11 tests passed
 
 The classic bug is a decoder that treats every digit as a single-digit count,
 so "a12" becomes twelve separate ~a~ characters or one ~a~ followed by
@@ -524,15 +548,11 @@ rotations times O(n) per slice is O(n^2) time. The insight is that every
 rotation of ~a~ is a substring of ~a + a~. If the lengths match and ~b~ occurs
 in ~a + a~, it is a rotation. One concatenation plus one substring search.
 
-The search is not a Python-level character loop. CPython's ~fastsearch.h~
-selects an algorithm by size: it uses a simpler Horspool-style scan when the
-haystack is under 2,500 characters, when the needle is under 100 characters and
-the haystack under 30,000, or when the needle is under six characters. Above
-those thresholds it uses the two-way algorithm when the needle is under roughly
-a third of the haystack, and an adaptive scan otherwise. The two-way path has
-an O(n + m) worst case, which is why "near-linear" is the right claim for
-realistic inputs — but the guarantee is implementation-specific, not part of
-the language.
+The search is not a Python-level character loop. CPython's ~fastsearch.h~ picks
+Horspool for short inputs and two-way only with ~n >= 2500~, ~m >= 6~,
+(~m >= 100~ or ~n >= 30000~), and ~3 * (m >> 2) < (n >> 2)~ on 3.11+. So
+~b in a + a~ is near-linear for realistic sizes, but that is an implementation
+property, not a language guarantee.
 
 #+NAME: rotation
 #+BEGIN_SRC python
@@ -579,18 +599,19 @@ that a streaming or KMP implementation matters when you cannot afford the
 The problem: return the longest prefix shared by every string in a list.
 
 The vertical scan fixes a column and checks all strings: stop at the first
-string that is too short or has a different character. It performs at most
-n * m character comparisons for n strings of maximum length m — that is
-O(total input) in the worst case, and its early exit is excellent when the
-answer is short.
+string that is too short or has a different character. A comparison at column
+~i~ only happens for a string with ~len(s) > i~, so the total is at most the
+sum of the lengths: O(total input), not merely ~n * m~. Its early exit is
+excellent when the answer is short.
 
-The sort-first version sorts the strings lexicographically, then compares only
-the first and the last. The minimum and maximum strings bracket every other
-string, so the shared prefix of the extremes is the shared prefix of all. The
-sort costs O(n log n) comparisons, each up to O(m), so the worst case is
-O(n * m * log n); in exchange, the comparison work is done in C and the code
-is short. For a handful of strings, the vertical scan wins; for a large list
-with long shared prefixes, sorting often wins in CPython.
+The sort-first version sorts the strings, then compares only the first and the
+last. The minimum and maximum strings bracket every other string. If ~a~ and
+~b~ agree on the first k characters and ~a <= x <= b~, then ~x~ agrees there
+too: at the first position where ~x~ differed it would sort before ~a~ or after
+~b~. So the prefix of the extremes is shared by every string. The sort costs
+O(n log n) comparisons, each up to O(m), so the worst case is O(n * m * log n),
+and the comparison work runs in C. For a handful of strings the vertical scan
+wins; for a long list with shared prefixes, sorting often wins.
 
 #+NAME: lcp
 #+BEGIN_SRC python
@@ -642,11 +663,10 @@ to get the extremes in O(n) comparisons without the full sort.
 
 * Character maps: translate, maketrans, and bytes
 
-~str.maketrans~ builds a translation table, and ~str.translate~ applies it in
-one pass over the string. Every code point not in the table is copied
-unchanged, which is why the Caesar demo leaves "é" and punctuation alone.
-~str.translate~ is O(n) time and O(1) table space; it is faster and clearer
-than a Python loop with a dict lookup per character.
+~str.maketrans~ builds a translation table and ~str.translate~ applies it in
+one pass. Code points not in the table are copied unchanged, which is why the
+Caesar demo leaves "é" and punctuation alone. It is O(n) time and O(1) table
+space, faster and clearer than a Python loop with a dict lookup per character.
 
 ROT13 is Caesar with a shift of 13, and it is its own inverse. For bytes, use
 ~bytes.maketrans~; ~bytes.translate(table, delete)~ also deletes every byte in
@@ -714,14 +734,14 @@ framing bytes, so the translation never has to reason about encodings.
 ~len(s)~ counts code points, not user-perceived characters. An accented
 character can be one code point (NFC) or a base letter plus a combining mark
 (NFD); a family emoji can be several code points joined by zero-width joiners.
-If you compare raw strings from different sources, "é" and "e" plus a combining
-acute are unequal even though they render identically.
+Compare raw strings from different sources and "é" differs from "e" plus a
+combining acute, though they render identically.
 
 Normalize before comparing: NFC composes, NFD decomposes, and NFKC applies
-compatibility mappings such as turning the ligature "fi" into two letters.
-~casefold~ is the caseless comparison operation; ~lower~ is not enough for
-German "ß", which casefolds to "ss" but lowercases to "ß". For identifiers or
-allowlists, normalize to NFKC and casefold, then compare.
+compatibility mappings such as the ligature "fi" to two letters. ~casefold~ is
+the caseless comparison operation; ~lower~ is not enough for German "ß", which
+casefolds to "ss" but lowercases to "ß". For identifiers or allowlists,
+normalize to NFKC and casefold, then compare.
 
 A grapheme cluster is what a human calls one character. The standard library
 does not segment grapheme clusters; ~len("👨‍👩‍👧")~ is 5 code points, not 1.
@@ -765,7 +785,7 @@ print("all 8 tests passed")
 : all 8 tests passed
 
 Normalization is O(n) time and may allocate a new string. Do it once at the
-trust boundary — when input enters your system — not inside a comparison loop.
+trust boundary, when input enters your system, not inside a comparison loop.
 If the interviewer asks for "number of characters", ask whether they mean code
 points, code units, or grapheme clusters; the three answers differ and the
 question is the point.
@@ -807,12 +827,11 @@ question is the point.
 | Unicode | ask about the alphabet; normalize at the boundary |
 | hidden copies | one slice or one join, not one per iteration |
 
-Two self-inflicted bugs: an inner pointer that can run past the outer one
-(~while i <= j~ when the invariant needs ~i < j~), and a skip loop that
-advances only one side and then compares the same junk character again. One
-follow-up you should expect: "What if the string is 10^7 characters and you
-cannot copy it?" Answer with indices, streaming, and the cost of the one
-unavoidable output allocation.
+Two self-inflicted bugs: an inner pointer that runs past the outer one
+(~while i <= j~ where the invariant needs ~i < j~), and a skip loop that
+advances one side then compares the same junk character. Expect the follow-up
+"What if the string is 10^7 characters and you cannot copy it?" Answer with
+indices, streaming, and the one unavoidable output allocation.
 
 * Sources
 

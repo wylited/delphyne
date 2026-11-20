@@ -1,36 +1,25 @@
 #+TITLE: Linked Lists: Pointer Surgery
 #+SUBTITLE: the data structure interviewers use to watch you keep invariants straight.
 
-A linked list question is pointer bookkeeping under observation. The interviewer
-is not checking whether you can write a loop; they are checking whether four
-pointers can move at once without losing a node or dereferencing =None=.
+A linked list question is four pointers moving without losing a node or
+dereferencing =None=. Python's =list= wins for most real work, but a linked list
+gives O(1) splicing once you hold a node, and the failure modes are visible: one
+wrong assignment loses the rest of the list.
 
-Python's =list= is a contiguous array of pointers, so it wins for almost all real
-work. A linked list trades locality for O(1) splicing given a node. The interview
-still asks because the failure modes are visible: one wrong assignment and the
-rest of the list is garbage.
-
-Every block below rebuilds its own nodes. The helpers are deliberately boring —
-in an interview you write them once and then spend your time on the invariant. In
-a log pipeline, the same surgery splices an event out of a chain without copying
-the rest; the invariants do not change.
+Every block below rebuilds its own nodes. The helpers are deliberately boring
+because you write them once and spend the interview on the invariant.
 
 * Nodes and helpers
 
 =__slots__= removes the per-instance =__dict__=, which the language reference
-describes as potentially significant space savings with faster attribute lookup.
-A =@dataclass= is more readable but adds =__init__=, =__repr__=, and =__eq__=;
-~slots=True~ only exists from Python 3.10, so on 3.9 you write =__slots__=
-yourself. For interview code, the explicit class is noise-free and makes the two
-fields impossible to mistype.
+describes as space savings and faster attribute lookup. A =@dataclass= is more
+readable but adds =__init__=, =__repr__=, and =__eq__=; ~slots=True~ needs
+Python 3.10, so on 3.9 you write =__slots__= yourself. The explicit class makes
+the two fields impossible to mistype.
 
-Why the interview still asks: traversal in a linked list is a dependent load.
-Each node address comes from the previous node, so the CPU cannot prefetch the
-next node; a StackOverflow analysis of pointer chasing puts the latency at best
-around four cycles per hop in cache, and the chain is serial. An array walk needs
-no load to compute the next address. Cite that when asked "why not use a
-list?" — then say the linked list is the right model when splicing is the
-operation being tested.
+Traversal is a dependent load, since each address comes from the previous node,
+so nothing prefetches; arrays win on constants and the interview tests splicing
+instead.
 
 #+NAME: nodes
 #+BEGIN_SRC python
@@ -71,20 +60,43 @@ print(f'all {len(shapes) + 2} tests passed')
 : tail is None: True
 : all 6 tests passed
 
+Given x in a doubly linked list, ~x.prev.next = x.next~ and
+~x.next.prev = x.prev~ unlinks it in O(1) with no traversal. That plus a =dict=
+from key to node is the LRU cache built on the hashing page; sentinels at both
+ends remove the head and tail cases.
+
 Mapping the idea to Python:
 
-- Need a sentinel head: allocate ~dummy = Node(0)~ and return =dummy.next=
-- Need two speeds: =while fast is not None and fast.next is not None=
-- Need to rewire safely: save ~nxt = curr.next~ before changing =curr.next=
-- Need old-to-new correspondence: a =dict= keyed by node identity, not value
+- Sentinel head: ~dummy = Node(0)~, return =dummy.next=
+- Two speeds: check ~fast and fast.next~
+- Safe rewire: save ~nxt = curr.next~ first
+- Old-to-new map: a =dict= keyed by node identity
 
 * Reverse a list
 
 Problem: reverse =1 -> 2 -> 3= to =3 -> 2 -> 1= in place. Naive: copy values
-into a list, reverse it, write them back — O(n) extra space and it fails if nodes
-are shared. Insight: walk once, and before rewiring each node, save its successor.
-The order of the three assignments is the whole answer. Time is O(n), space is
-O(1) for the iterative version.
+into a list, reverse it, write them back; O(n) extra space and it fails if nodes
+are shared. Insight: walk once, and before rewiring each node, save its
+successor. Time is O(n), space is O(1) for the iterative version.
+
+Flip before saving and the rest of the list is unreachable: with
+~curr.next = prev; nxt = curr.next~, ~reverse(build([1, 2, 3]))~ returns ~[1]~,
+because ~nxt~ is read as =None= and the loop exits. The saved successor, then
+the flip:
+
+#+BEGIN_SRC diagram
+curr=1, prev=None, nxt=2 saved
+
+ before:  None    1 -> 2 -> 3 -> None
+                  ^    ^
+                curr  nxt
+
+ flip:    None <- 1    2 -> 3 -> None
+                  ^    ^
+                prev  curr
+
+ end:     None <- 1 <- 2 <- 3     curr=None, prev=3 is the head
+#+END_SRC
 
 #+NAME: reverse
 #+BEGIN_SRC python
@@ -145,18 +157,39 @@ print('all 6 tests passed')
 : after : [5, 4, 3, 2, 1]
 : all 6 tests passed
 
-The recursive version is post-order: reverse the tail, then make the successor
-point back. It costs O(n) stack frames, so it dies around a thousand nodes
-in CPython and can exhaust the smaller Pyodide stack; the iterative version is
-O(1) space. Say "I would ship the iterative one" before the interviewer asks.
+The recursive version is post-order: reverse the tail, then point the successor
+back. ~sys.getrecursionlimit()~ is 1000 frames including the caller and harness,
+and each pending node holds one, so 995 nodes pass and 996 raises
+=RecursionError=; the 500-node block sits under the limit. The iterative version
+uses O(1) space.
 
 * Reverse between positions m and n
 
 Problem: reverse only nodes =m..n= (1-indexed), leave the rest attached. Naive:
-split the list, reverse the middle, splice it back — three passes and three
-places to lose a pointer. Insight: a dummy head plus one =prev= that stops one node
-before position =m=. Then repeatedly lift the node after =curr= to the front of
-the reversed segment. One pass, O(n) time and O(1) extra space.
+split, reverse the middle, splice it back; three passes and three places to lose
+a pointer. Insight: a dummy head plus =prev= stopping one node before =m=, then
+repeatedly lift the node after =curr= to the front of the reversed segment. One
+pass, O(n) time and O(1) extra space.
+
+Order: ~curr.next = nxt.next~ (reconnect the rest), ~nxt.next = prev.next~
+(3 to 2), then ~prev.next = nxt~ (1 to 3); reversing the first two loses node 4.
+Lifting node 3 in front of 2:
+
+#+BEGIN_SRC diagram
+m=2, n=4 on 1 2 3 4 5;  prev=1, curr=2
+
+before:  1 -> 2 -> 3 -> 4 -> 5
+         ^    ^    ^
+       prev curr nxt
+
+lift 3:  curr.next = nxt.next   (2 -> 4)
+         nxt.next  = prev.next  (3 -> 2)
+         prev.next = nxt        (1 -> 3)
+
+after:   1 -> 3 -> 2 -> 4 -> 5
+         ^         ^
+       prev      curr    curr never moves; nxt is re-read
+#+END_SRC
 
 #+NAME: reverse-between
 #+BEGIN_SRC python
@@ -212,11 +245,14 @@ off-by-one in the second loop silently reverses one extra node.
 * Reverse in k-groups
 
 Problem: reverse every full group of =k= nodes; a final short tail stays in
-original order. Naive: reverse the whole list, then try to fix the tail — the
+original order. Naive: reverse the whole list, then try to fix the tail; the
 group boundaries are already gone. Insight: before touching a group, walk =k=
 steps to find its last node. If fewer than =k= remain, return immediately; that
-single check is what preserves the tail. Every node is visited a constant number
-of times: O(n) time, O(1) space.
+check preserves the tail. The inner loop starts with ~prev = group_next~, so the
+group's first node is written as ~first.next = group_next~ on the first
+iteration; when ~curr is group_next~, it is already the tail joined to the next
+group. ~group_prev.next = kth~ fixes the entry edge, and ~group_prev = first~
+marks the new tail. Two passes per group, so O(n) time and O(1) space.
 
 #+NAME: k-group
 #+BEGIN_SRC python
@@ -279,20 +315,19 @@ print('all 6 tests passed')
 #+RESULTS: k-group
 : all 6 tests passed
 
-The bug to expect: forgetting that =group_prev.next= still points at =first=
-while the inner loop runs. Capture =first= before rewiring, then set
-~group_prev.next = kth~ and advance =group_prev= to =first=. Check ~k = 1~
-(no-op) and =k > n= (entire list is a short tail) first.
+Check ~k = 1~ (no-op) and ~k > n~ (entire list is a short tail) first.
 
 * Merge and merge sort
 
 Problem: merge two sorted lists into one, then sort an arbitrary list with that
-merge. Naive for the merge: concatenate and call =sorted=, O((n + m) log(n + m))
-instead of exploiting the two sorted runs. Naive for sorting: copy to a Python
-list, call =sorted=, rebuild — O(n) extra memory and it ignores the point of the
-exercise. Insight: a dummy head plus a tail pointer makes the merge a
-tail-append loop; merge sort splits with slow and fast pointers and merges the
-halves. Time is O(n log n), O(log n) recursion depth, and no node allocations.
+merge. Naive for the merge: concatenate and call =sorted=, O((n + m) log(n + m)).
+Naive for sorting: copy to a Python list, call =sorted=, rebuild, O(n) extra
+memory. Insight: a dummy head plus a tail pointer makes the merge a tail-append
+loop; merge sort splits with slow and fast pointers and merges the halves.
+~T(n) = 2T(n/2) + Θ(n)~ because =split= walks n/2 nodes, so Θ(n log n) with
+Θ(log n) frames. ~<=~ takes from a on ties, which makes the sort stable. There
+are no new data nodes: each merge allocates one dummy, and ~tail.next = a or b~
+splices the rest in O(1).
 
 #+NAME: merge-sort
 #+BEGIN_SRC python
@@ -358,24 +393,39 @@ print('all 8 tests passed')
 
 Why ~fast = head.next~ in =split=: with ~fast = head~, a two-node list leaves
 =slow= at the second node, the "second" half is empty, and the recursion never
-shrinks. The merge loop uses ~<=~ only for stability; with distinct keys either
-comparison sorts correctly.
+shrinks.
 
 * Cycles, middle, palindrome
 
-Problem: detect a cycle, return its entry node, find the middle, and test whether
-a list is a palindrome. Naive: a =set= of visited node ids is O(n) space; the
-interview wants O(1). Insight: Floyd's tortoise and hare. Slow moves one, fast
-moves two; if there is a cycle they meet, and the entry is found by the distance
-identity below. The walk is O(n) time and O(1) space.
+Problem: detect a cycle, return its entry, find the middle, and test a
+palindrome. Naive: a =set= of visited node ids is O(n) space; the interview
+wants O(1). Insight: Floyd's tortoise and hare. Slow moves one, fast two; they
+meet inside any cycle, and the entry follows from the distance identity.
 
 Let =a= be the tail length, =b= the distance from entry to the meeting point,
-=L= the cycle length, and ~c = L - b~ the remaining distance from the meeting
-point to the entry. Slow traveled =a + b=, fast traveled =2(a + b)=, and their
-difference is a whole number of laps: ~a + b = nL~. Therefore
-~a = nL - b = (n - 1)L + c~. Walking =a= steps from the head and =a= steps from
-the meeting point lands both at the entry. Reset one pointer to the head, advance
-both one step, and compare with =is=, never ~==~.
+=L= the cycle length, and ~c = L - b~ the remaining distance to the entry. Slow
+traveled =a + b=, fast traveled =2(a + b)=, and both stand on the same node, so
+their distances differ by a multiple of L: ~a + b = nL~ with ~n >= 1~ when
+~a > 0~; when the head is already on the cycle the pointers meet at the head and
+phase two returns at once. They must meet: each iteration fast gains one position
+on slow, so the gap shrinks to zero within L steps and cannot jump past it. Then
+~a = (n - 1)L + c~, i.e. ~a ≡ c (mod L)~, so a steps from the meeting point and
+from the head land on the entry. Reset one pointer to the head and advance both
+one step at a time.
+Use =is=, since identity is what the cycle test needs. The bare =Node= has no
+=__eq__=, so ~==~ is identity today; =is= also survives the =@dataclass= switch,
+whose generated =__eq__= compares =(val, next)= recursively. The existing test
+cannot catch a wrong choice.
+
+Distances from the head and the meeting point:
+
+#+BEGIN_SRC diagram
+head ----a----> entry ----b----> meeting
+                  ^                 |
+                  |------- c -------+
+
+a + b = nL   =>   a = (n-1)L + c
+#+END_SRC
 
 #+NAME: floyd
 #+BEGIN_SRC python
@@ -475,23 +525,31 @@ print('all 11 tests passed')
 : palindrome 1,2,2,1: True
 : all 11 tests passed
 
-The palindrome routine mutates and restores. If the interviewer says "do not
-modify the input", fall back to O(n) space: collect values and compare two
-pointers. The restoration assert is the one people skip; without it the caller's
-list is silently reversed from the middle.
+The palindrome reverses from the first middle and restores afterward. Without
+the second reverse the caller's list stays reversed; the restore test catches
+it. =middle= stops when ~fast.next~ is None and returns the second middle for
+even length; the palindrome loop stops one step earlier and returns the first,
+to compare exactly =n//2= pairs. Reuse =middle= on ~[2, 1, 3, 2]~ and it returns
+True: only the final node is reversed, ~2 == 2~ is compared, and ~1 != 3~ never
+is.
 
 * Intersection and removal
 
 Problem A: find the node where two lists merge, or =None=. Naive: put every node
-id of the first list in a =set=, walk the second — O(n) space. Insight: the
-merged suffix has the same length from the merge point, so equalize lengths by
-advancing the longer list, then walk in lockstep. Compare with =is=: two distinct
-nodes can hold the same value. Time is O(n + m) and space is O(1).
+id of the first in a =set=, walk the second, O(n) space. Insight: the merged
+suffix has equal length from the merge point, so advance the longer list to
+equalize, then walk in lockstep. Compare with =is=; distinct nodes can hold the
+same value. Time is O(n + m), space O(1).
 
 Problem B: remove the nth node from the end in one pass. Naive: count, then walk
 to =length - n=. Insight: advance a fast pointer =n= steps first, then move both
-until fast is at the tail; slow is one node before the target. A dummy head handles
-removing the original head. One pass, O(n) time and O(1) space.
+until fast is at the tail; slow lands one before the target, and a dummy head
+handles removing the original head. With the dummy, fast is on node n and slow
+on the dummy, a gap of n indices. Both move until ~fast.next is None~, when fast
+is on node L; slow has moved L - n times and sits at position L - n, one before
+the target at L - n + 1. When n = L the loop body never runs, slow is the dummy,
+and deleting removes the original head, which is the case the dummy exists for.
+One pass, O(n) time and O(1) space.
 
 #+NAME: intersect-remove
 #+BEGIN_SRC python
@@ -572,18 +630,18 @@ print('all 7 tests passed')
 : intersection at value: 8
 : all 7 tests passed
 
-The wrong-compare bug is subtle: =intersect(a, build([8, 4, 5]))= has matching
-values but no shared node, so it must return =None=. If your code returns the
-first equal value, you compared with ~==~.
+=intersect(a, build([8, 4, 5]))= has matching values but no shared node, so it
+must return =None=. This test passes with either =is= or ~==~ on the current
+class; switch =Node= to a dataclass and only =is= still separates the lists.
 
 * Copy a list with random pointers
 
 Problem: copy a list where each node has =next= and =random=, preserving the
 graph shape without sharing nodes. Naive: copy nodes, then for each random
-pointer scan the original to find its index — O(n²). Insight: two passes with a
-dict from old node to new node. The first pass allocates clones; the second
-connects =next= and =random= through the map, and =None= maps to =None=
-automatically via =get=. Two passes, O(n) time and O(n) space.
+pointer scan the original for its index, O(n²). Insight: two passes with a dict
+from old node to new. The first allocates clones; the second connects =next= and
+=random= through the map, and =None= maps to =None= via =get=. O(n) time and
+space.
 
 #+NAME: copy-random
 #+BEGIN_SRC python
@@ -643,59 +701,42 @@ print('all 4 tests passed')
 : shape: [(7, 1, None), (13, 2, 0), (11, 3, 4), (10, 4, 2), (1, None, 0)]
 : all 4 tests passed
 
-Verify structure, not identity: build a =describe= function that emits
-=(value, next index, random index)= and compare outputs. Checking only values
-misses a wrong random pointer; checking =is= on the copied nodes cannot work
-because the point is that they are different objects.
+Build a =describe= function that emits =(value, next index, random index)= and
+compare outputs: values alone miss a wrong random pointer, and =is= on the
+copied nodes cannot work because the point is that they differ.
 
 * Whiteboard discipline
 
-- Draw five boxes before writing code; label =prev=, =curr=, =nxt= above the
-  arrows and move your finger as the loop body executes.
-- Handle empty, one node, and two nodes first. Almost every null dereference is
-  =fast.next.next= without checking =fast.next=, or reading =prev.next= when
-  =prev= is still =None=.
-- When the head can change, use a dummy node and return =dummy.next=. That
-  removes the ~if head == target~ branch that people forget.
-- Save the successor before any rewire. The assignment ~curr.next = prev~
-  destroys the only forward link.
-- After the palindrome check, restore the list or clearly document the
-  mutation. Interviewers test the caller's list afterward.
-- Name the invariant out loud: "everything left of =prev= is reversed and
-  detached; =curr= is the first untouched node." If you cannot say it, you do
-  not have it.
+- Draw five boxes, label =prev=, =curr=, =nxt=, and trace the loop.
+- Handle empty, one node, and two nodes first.
+- When the head can change, use a dummy and return =dummy.next=.
+- Save the successor before any rewire.
+- After a palindrome check, restore the list.
+- Name the invariant: everything left of =prev= is reversed and detached.
 
 * Drill
 
-- Add two numbers, 15 minutes: digits are stored in reverse order, one digit per
-  node. Return the sum as a list. Example =(2 -> 4 -> 3) + (5 -> 6 -> 4)= gives
-  =7 -> 0 -> 8=.
+- Add two numbers, 15 minutes: digits stored in reverse order, one per node.
+  Return the sum as a list. ~(2 -> 4 -> 3) + (5 -> 6 -> 4)= gives =7 -> 0 -> 8=.
 - Odd-even list, 12 minutes: group odd-indexed nodes before even-indexed ones,
-  preserving relative order, O(1) space. Example =1 -> 2 -> 3 -> 4 -> 5= gives
-  =1 -> 3 -> 5 -> 2 -> 4=.
-- Rotate list, 15 minutes: rotate right by =k= places, =k= may exceed the
-  length. Example ~1 -> 2 -> 3 -> 4 -> 5, k = 2~ gives =4 -> 5 -> 1 -> 2 -> 3=.
-- Partition list, 15 minutes: reorder so values less than =x= come first,
-  preserving relative order on both sides. Example ~1 -> 4 -> 3 -> 2 -> 5, x = 3~
-  gives =1 -> 2 -> 4 -> 3 -> 5=.
-- Flatten a multilevel list, 20 minutes: each node may have a =child= pointer to
-  another list; depth-first flatten in place so every =child= is =None=. Sketch
-  the pointer updates; do not write the full class.
+  preserving order, O(1) space. =1 -> 2 -> 3 -> 4 -> 5= gives =1 -> 3 -> 5 -> 2 -> 4=.
+- Rotate list, 15 minutes: rotate right by =k= places, with =k= possibly larger
+  than the length. ~1 -> 2 -> 3 -> 4 -> 5, k = 2~ gives =4 -> 5 -> 1 -> 2 -> 3=.
+- Partition list, 15 minutes: values below =x= come first, preserving order on
+  both sides. ~1 -> 4 -> 3 -> 2 -> 5, x = 3~ gives =1 -> 2 -> 4 -> 3 -> 5=.
 
 * Interview notes
 
 | What is tested | Evidence the interviewer wants |
 | Pointer order | You save =nxt= before rewiring and can explain why |
 | Dummy nodes | Head insertion and head deletion have no special case |
-| Fast/slow reasoning | You state the distance identity, not only the loop |
+| Fast/slow reasoning | You state the distance identity before the loop |
 | Identity vs equality | =is= for nodes, ~==~ for values |
 | Restoring mutations | Caller's list unchanged after a query |
 
-Two self-inflicted bugs: dereferencing =fast.next.next= when =fast.next= is
-=None=, and losing the tail of a reversed sublist because =group_next= was not
-saved before the inner loop. One follow-up: "find the length of the cycle" — meet
-once, keep one pointer fixed, advance the other until it returns; that count is
-=L=, and =a= follows from the same identity.
+One follow-up: "find the length of the cycle"; meet once, keep one pointer
+fixed, advance the other until it returns. That count is =L=, and =a= follows
+from the same identity.
 
 * Sources
 #+BEGIN_SRC text

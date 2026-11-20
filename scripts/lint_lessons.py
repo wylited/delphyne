@@ -41,6 +41,11 @@ def lint(path: Path) -> list[str]:
         if in_src:
             if END.match(stripped):
                 in_src = False
+            elif lang == "diagram":
+                if "\t" in line:
+                    problems.append(f"{n}: diagram block uses a tab; align with spaces")
+                if len(line) > 76:
+                    problems.append(f"{n}: diagram line is {len(line)} columns; max 76")
             continue
         m = BEGIN.match(stripped)
         if m:

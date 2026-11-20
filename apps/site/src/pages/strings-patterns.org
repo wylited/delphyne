@@ -2,41 +2,32 @@
 #+SUBTITLE: from 'needle in haystack' to streaming signature matching at line rate.
 
 A security interview rarely asks you to recite KMP. It asks you to find every
-occurrence of a token in a 2 GB log without holding 2 GB in memory, or to explain
+occurrence of a token in a 2 GB log without holding it in memory, or to explain
 why a regex fed attacker-controlled input pinned a worker. This page derives the
-matchers that appear in that work: prefix arrays, Z arrays, rolling hashes, tries
-and Aho-Corasick.
+matchers: prefix arrays, Z arrays, rolling hashes, tries, Aho-Corasick.
 
 The code is written over =str=, but the same loops run over =bytes=, where the
-alphabet is 0..255. Every block is a standalone program with a fresh namespace.
+alphabet is 0..255. Each block stands alone.
 
 * What Python already gives you
 
-=needle in haystack=, =haystack.find(needle)= and =str.startswith= route through
-CPython's C-level =fastsearch=, not a Python loop. Since bpo-41972 (shipped in
-3.10) long forward searches use Crochemore and Perrin's two-way algorithm,
-cutting the worst case from the product of the two lengths to linear time. The
-commit scopes the change to forward operations such as =find=, =index= and
-=replace=, adds a 64-entry prefilter that rejects most alignments before
-comparing, and explicitly leaves reverse searches such as =rfind= unchanged. The
-authoring machine for these blocks is CPython 3.9, where the two-way path is
-absent, and the browser kernel is 3.14; never infer a complexity guarantee from
-the platform you happen to be on.
+=needle in haystack=, =find= and =startswith= route through CPython's C-level
+=fastsearch=, not a Python loop. Since bpo-41972 (3.10) long forward searches
+use Crochemore and Perrin's two-way algorithm, cutting the worst case from the
+product of the two lengths to linear time. The commit covers forward operations
+such as =find=, =index= and =replace=, adds a 64-slot bad-character shift table
+to the preprocessed pattern that skips alignments without comparing, and leaves
+reverse searches such as =rfind= unchanged. The authoring machine runs 3.9,
+where the two-way path is absent, and the browser kernel is 3.14; never infer a
+complexity guarantee from the platform you are on.
 
 You still write a matcher when the built-in interface does not fit:
 
-- you need every occurrence, overlaps included; repeated =find= from =i + 1= degrades to quadratic on ='aaaa...'= versus ='aa...'=
-- the text is a stream and must not be materialized
-- many patterns must be matched in one pass instead of k separate scans
+- you need every occurrence, overlaps included; each =find= from =i + 1= re-preprocesses the needle and compares up to m characters, so n-m+1 calls cost O(n * m), quadratic only when m is proportional to n (='a' * n= against ='a' * (n // 2)= is n^2/4)
+- the text is a stream and must not be materialized; the built-in has no streaming entry point
+- many patterns must be matched in one pass, where =re= alternation means k passes or a backtracking engine with no linear guarantee
 - equality is custom: casefold, homoglyph folding, masked or XORed bytes
 - positions are needed over =bytes= with wildcards, outside =str= semantics
-
-| need | built-in | shortfall |
-|------+----------+-----------|
-| first match | =find= | one index, no overlap control |
-| all matches | =find= in a loop | quadratic worst case, restarts comparisons |
-| multi-pattern | =re= alternation | backtracking engine, no linear guarantee |
-| streaming | none | the API needs the whole string |
 
 * KMP: fall back without re-reading
 
@@ -90,16 +81,25 @@ print('naive tests passed')
 ** The insight: a mismatch still proves a prefix matched
 
 When =pat[j]= fails against =text[i]=, the last =j= characters of the text equal
-=pat[:j]=. If a border of =pat[:j]= (a proper prefix that is also a suffix) has
-length =k=, the text already matches =pat[:k]= and the next candidate alignment
-starts there. The prefix function =pi[i]= stores the longest proper border of
-=pat[:i+1]=. On a mismatch set ~j = pi[j - 1]~ and leave the text pointer alone.
+=pat[:j]=. A border of =pat[:j]= (a proper prefix that is also a suffix) of
+length =k= means the text already matches =pat[:k]=, so the next alignment
+starts there. =pi[i]= stores the longest proper border of =pat[:i+1]=. On a
+mismatch set ~j = pi[j - 1]~ and leave the text pointer alone.
 
 ** Optimal: build pi, then scan
 
-The build loop is the scan loop applied to the pattern itself. Hand-check
-=aabaabaaa=: the value at index 7 is 5 (border =aabaa=), whose own border is
-=aa=; the final =a= extends it, so the last value is 2, not 5.
+The build loop is the scan loop on the pattern. Hand-check =aabaabaaa=.
+At ~i = 8~, ~pi[7] = 5~ (border =aabaa=), but ~s[8] = 'a' != s[5] = 'b'~, so it
+cannot extend. Fall back to length 2: ~s[8] != s[2] = 'b'~. Fall back to
+length 1: ~s[8] == s[1] = 'a'~, so ~pi[8] = 2~.
+
+Fallbacks:
+
+#+BEGIN_SRC diagram
+i=8  j=5  a vs b  X  j=pi[4]=2
+     j=2  a vs b  X  j=pi[1]=1
+     j=1  a vs a  OK pi[8]=2
+#+END_SRC
 
 #+BEGIN_SRC python
 def prefix_function(p):
@@ -178,19 +178,30 @@ shrinking is bounded by total growth. Time O(n + m), space O(m).
 
 The trap is the line after a full match: ~j = 0~ there reports only
 non-overlapping hits. The empty pattern is rejected explicitly because "every
-position" and "no position" are both defensible and the interviewer will ask
-which you chose. KMP compares code points, not bytes; encode first if the
-protocol is byte-oriented.
+position" and "no position" are both defensible. KMP compares code points, not
+bytes; encode first for a byte protocol.
 
 * Z-function: the same idea looking forward
 
 Problem: for every suffix =s[i:]=, how long is its common prefix with =s=? The
 array answers "where does the pattern occur" when the pattern is prepended.
 
-Naive comparison is O(n^2) on ='aaaa...'=. The insight is the window =[l, r)=
-already known to equal =s[0:r-l]=: inside it, =z[i]= starts at
-=min(r - i, z[i - l])= and only the part beyond =r= needs fresh comparisons.
-That is KMP's border reuse written as an interval invariant.
+Naive comparison is O(n^2) on ='aaaa...'=. The window =[l, r)= is known to
+equal =s[0:r-l]=. Inside it ~s[i+t] = s[t]~ for =t < r - i=, so
+=z[i] >= min(z[i - l], r - i)=. If =z[i - l] < r - i= the bound is exact: a
+longer match at =i= would make ~s[i - l + z[i - l]] = s[z[i - l]]~,
+contradicting the definition of =z[i - l]=. If =z[i - l] >= r - i=, reuse
+proves only =r - i= characters and the loop compares from =r=.
+
+At one position:
+
+#+BEGIN_SRC diagram
+s = abacaba        l = 4, i = 5, r = 7
+s[l:r] = s[4:7] = "aba" == s[0:r-l] = s[0:3]
+z[5] = min(r - i, z[i - l]) = min(2, z[1]) = min(2, 0) = 0
+#+END_SRC
+
+That is KMP's border reuse as an interval invariant.
 
 #+BEGIN_SRC python
 def z_function(s):
@@ -230,25 +241,27 @@ print('z tests passed')
 : z tests passed
 
 The sentinel must not occur in either string; over =bytes= pick an excluded byte
-value or run two passes. Z-matching costs O(n + m) time and O(n + m) space,
-versus KMP's O(m) extra space. It is the better teaching tool and the worse
-production choice when the text is a stream.
+or run two passes. ~r~ never moves left and every successful comparison
+increases ~i + z[i]~, so the loop does at most n successful comparisons plus one
+failure per index: O(n). Z-matching costs O(n + m) time and space, versus KMP's
+O(m) extra space. It teaches better, streams worse.
 
 * Rabin-Karp: turn equality into arithmetic
 
-Comparing m characters per alignment costs O(n * m). The insight is to give each
-window a polynomial hash, ~h = c0 * B^(m-1) + ... + c_{m-1}~ modulo =M=, so
-shifting one character removes =c0 * B^(m-1)=, multiplies by =B= and adds the
-new character in O(1). Python's big integers let you use the Mersenne prime
-=2^61 - 1= and stay exact.
+Comparing m characters per alignment costs O(n * m). Give each window a
+polynomial hash, ~h = c0 * B^(m-1) + ... + c_{m-1}~ modulo =M=; shifting removes
+=c0 * B^(m-1)=, multiplies by =B= and adds the new character in O(1). Python's
+big integers make the multiply-add exact before the reduction; the hash is still
+modulo M and still collides.
 
 A hash is a filter, never a proof. Equal hashes must be confirmed with
-~text[i:i+m] == pat~; the block deliberately uses modulus 97 and reports 86
-false candidates that verification discards. An attacker who knows =B= and =M=
-can construct collisions offline, so verify every candidate or use two
-independent moduli when verification is too expensive. Total cost is O(n + m)
-expected; with a hostile input that forces collisions it degrades to O(n * m)
-because every window is verified.
+~text[i:i+m] == pat~; the block uses modulus 97 and reports 86.
+For random input a non-matching window hits with probability about 1/M, so the
+run's 17,813 windows at M = 97 give on the order of a hundred false candidates
+(86 observed, none from the length-3 patterns), against none at ~2^61 - 1~. An
+attacker who knows =B= and =M= can construct collisions offline, so verify every
+candidate or use two independent moduli. Total cost is O(n + m) expected;
+against input that forces collisions it degrades to O(n * m).
 
 #+BEGIN_SRC python
 import random
@@ -312,27 +325,25 @@ print('rabin-karp tests passed')
 : spurious candidates caught by ==: 86
 : rabin-karp tests passed
 
-The base must exceed the alphabet: 1_000_003 is above 255 and above ASCII,
-which is why the block stays in ASCII. For general =str=, encode to UTF-8 first;
-code points reach 0x10FFFF, and a base smaller than the alphabet makes the
-positional digits non-unique, so distinct strings can share a hash before the
-modulus even matters. The rolling update is the part people get wrong: removing
-the outgoing character needs =B^(m-1) mod M=, not =B=, and the subtraction
-happens before multiplying by =B=.
+The base must exceed the alphabet, and 1_000_003 < 0x10FFFF = 1_114_111: raw
+code points break uniqueness, UTF-8 bytes (all below 256) do not. The rolling
+update is the part people get wrong: removing the outgoing character needs
+=B^(m-1) mod M=, not =B=, and the subtraction happens before multiplying by =B=.
 
 * Tries: a dictionary for prefixes
 
 Problem: hold a set of strings (IOC domains, commands, paths) and answer exact
-membership, prefix membership and single-character wildcard queries. A sorted
-list plus =bisect= gives O(log n) membership but scans for a prefix; a hash set
-gives O(1) membership and nothing for prefixes. A trie shares prefixes
-physically, so a wildcard becomes a branch over children at that depth instead
-of a scan over every stored word.
+membership, prefix membership and single-character wildcard queries. A hash set
+gives O(1) membership and nothing for prefixes. A sorted list finds the prefix
+range with ~bisect_left(lst, prefix)~ in O(L log n) comparisons, then walks the
+matches, O(k). A trie does both queries in O(L) without binary search and shares
+prefixes physically. A one-child dict node is 232 bytes on 3.9 and 184 on
+3.11+: 50k domains averaging 20 characters is about 1M nodes, 230 MB there and
+184 MB today, where parallel ~array('i')~ transitions are 4 bytes per edge.
 
-Two layouts exist. A list of dicts indexed by integer node ids is compact and
-cache-friendly for millions of nodes; a dict-of-dicts is simpler and used below.
-Each node maps characters to nodes plus a sentinel ='$'= meaning "word ends
-here"; the sentinel must be outside the alphabet.
+Parallel transition arrays indexed by integer node ids stay compact for millions
+of nodes; a dict-of-dicts is simpler and used below. Each node maps characters
+to nodes plus a sentinel ='$'= for word ends, outside the alphabet.
 
 #+BEGIN_SRC python
 class Trie:
@@ -412,28 +423,26 @@ print('trie tests passed')
 : dot is a wildcard: ['evilXexampleYcom']
 : trie tests passed
 
-Dot is the conventional wildcard, and that is exactly the problem: a dot is
-legal inside a domain, so the pattern ='evil.example.com'= matches
-='evilXexampleYcom'= too (the block proves it on a second trie). Real IOC
-matchers escape literal dots, match label by label, or use a wildcard character
-outside the domain alphabet. Insert, exact search and prefix search are O(L) for
-word length L. Wildcard search is O(live nodes at each depth), the whole
-dictionary in the worst case, so cap the pattern's wildcards if it is untrusted.
-Normalize case and the trailing dot before the trie ever sees a domain.
+Dot is the conventional wildcard, and a dot is legal inside a domain, so
+='evil.example.com'= matches ='evilXexampleYcom'= too; the block proves it on a
+second trie. Real IOC matchers escape literal dots, match label by label, or
+use a wildcard outside the domain alphabet. Insert, exact search and prefix
+search are O(L). Wildcard search is O(live nodes at each depth), the whole
+dictionary in the worst case, so cap wildcards in an untrusted pattern.
+Normalize case and the trailing dot before the trie sees a domain.
 
 * Aho-Corasick: KMP for a whole dictionary
 
-Problem: find all occurrences of k patterns in one pass. Running KMP k times is
-O(k * (n + m)); with 50,000 threat-feed signatures that is the whole budget. The
-insight: build one trie of all patterns and add failure links that generalize
-=pi=. At a node for string =w=, =fail[w]= is the longest proper suffix of =w=
-that is also a trie node, so a mismatch follows failure links exactly as KMP
-follows =pi=.
+Problem: find all occurrences of k patterns in one pass. Running KMP once per
+pattern costs ~O(k*n + sum(m_i))~: every text character is compared once per
+pattern. With k = 5·10^4 and a 2 GB log that is 10^14 comparisons;
+Aho-Corasick scans the log once, ~O(n + sum(m_i) + matches)~, using one trie of
+all patterns with failure links that generalize =pi=. At a node for string
+=w=, =fail[w]= is the longest proper suffix of =w= that is also a trie node.
 
-cp-algorithms states construction as O(m * k) with array transitions, or
-O(m * log k) with a map per vertex, where m is total pattern length and k the
-alphabet size; scanning is O(len + matches), because each output is a real match
-and failure links only move backward.
+cp-algorithms states construction as O(m * sigma) with array transitions, or
+O(m * log sigma) with a map per vertex (m is total pattern length, sigma the
+alphabet size); scanning is O(len + matches).
 
 #+BEGIN_SRC python
 from collections import deque
@@ -460,7 +469,7 @@ def build(patterns):
             while f and ch not in goto[f]:
                 f = fail[f]
             cand = goto[f].get(ch, 0)
-            fail[u] = cand if cand != u else 0
+            fail[u] = cand
             out[u].extend(out[fail[u]])   # inherit suffix matches
             q.append(u)
     return goto, fail, out
@@ -507,12 +516,20 @@ print('all', len(hits), 'signature hits match str.find')
 :  192  powershell -enc
 : all 4 signature hits match str.find
 
-Failure links are KMP's =pi= lifted from one string to a set. Two traps. Root
-children must fail to the root, and the guard ~cand if cand != u~ stops a node
-from pointing at itself. Outputs must be inherited at build time, or you miss
-patterns that are suffixes of longer ones ("select" inside "union select"). This
-is the right structure for a streaming matcher: build once, O(1) amortized per
-byte, never store the text.
+Failure links are KMP's =pi= lifted to a set. Two traps. Root children must fail
+to the root. ~fail[v]~ is strictly shallower than ~v~, so ~goto[fail[v]][ch]~
+never reaches ~u~, and no self-pointer check is needed. Outputs must be
+inherited at build time, or you miss patterns that are suffixes of longer ones
+("select" inside "union select"). The structure streams: build once, O(1)
+amortized per byte, never store the text.
+
+Inheritance on two patterns:
+
+#+BEGIN_SRC diagram
+trie: root - "union " - "select"   word A
+      root - "select"              word B
+fail(A) = "select" node, out(A) = ['union select'] + out(B)
+#+END_SRC
 
 * Regex: know which engine you are calling
 
@@ -569,13 +586,12 @@ print('regex tests passed')
 : nested: False flat: False
 : regex tests passed
 
-The failure mode: =(a+)+$= against ='a' * n + '!'= can split the run of a's into
-groups in 2^(n-1) ways before admitting the trailing =!= cannot match. Each extra
-two characters multiplies the time by roughly 4, while the flat =a+$= stays at
-zero measurable cost. Python 3.9 has no match timeout and no atomic groups;
-3.11+ adds (?>...) and possessive quantifiers such as a++, which change the
-semantics you must reason about but do not make an unbounded input safe. The
-defence that survives every version is operational.
+The failure mode: =(a+)+$= against ='a' * n + '!'= can split the run into groups
+in 2^(n-1) ways before admitting =!= cannot match. Each extra two characters
+multiplies the time by roughly 4, while the flat =a+$= stays at zero measurable
+cost. Python 3.9 has no match timeout and no atomic groups; 3.11+ adds (?>...)
+and possessive quantifiers such as a++, which change the semantics but do not
+make unbounded input safe.
 
 #+BEGIN_SRC python
 import re
@@ -606,11 +622,11 @@ for n in (14, 16, 18):
 
 Mitigation, in order of reliability:
 
-- bound the input length before matching; reject over-long tokens at the parser
+- bound input length before matching; reject over-long tokens at the parser
 - anchor validators with =fullmatch= and a declared alphabet, never =search=
 - avoid nested quantifiers and overlapping alternations such as =(a|aa)+=
 - prefer =str.split=, =str.startswith= or a hand parser for untrusted data
-- run untrusted regexes in a worker or subprocess you can kill, with a time cap
+- run untrusted regexes in a killable worker or subprocess with a time cap
 
 Anchoring alone is not a fix: =^(a+)+$= is still exponential because the anchor
 does not constrain how many ways the group can partition the run.
@@ -619,16 +635,15 @@ does not constrain how many ways the group can partition the run.
 
 Matching "the same" string is a policy decision. =lower()= is not =casefold()=:
 casefold implements Unicode full folding, so ~'Straße'.casefold() == 'strasse'~
-and the ligature ='ﬁ'= folds to ='fi'=. Normalization is separate: =NFC=
-composes =e= plus a combining acute into one code point, =NFD= decomposes, and
-=NFKC= also folds compatibility characters. Compare normalized forms, never raw
-input.
+and the ligature ='ﬁ'= folds to ='fi'=. Normalization and casefolding are
+separate, and Strings I derives both; the point here is what survives them.
+Compare normalized forms, never raw input.
 
 Homoglyphs survive all of that. Cyrillic =а= (U+0430) and Latin =a= (U+0061) are
-different characters with nearly identical glyphs; NFKC does not merge them
-because they are not compatibility equivalents. Name policy needs a confusables
-table (Unicode UTS #39) or an allowlist. When identity is defined at the wire
-level, encode explicitly and compare =bytes=; never casefold a credential.
+different characters with nearly identical glyphs; NFKC does not merge them.
+Name policy needs a confusables table (Unicode UTS #39) or an allowlist. When
+identity is defined at the wire level, compare =bytes=; never casefold a
+credential.
 
 #+BEGIN_SRC python
 import unicodedata
@@ -669,25 +684,25 @@ print('unicode tests passed')
 : utf-8 bytes: 4 5
 : unicode tests passed
 
-Byte length and character count diverge under UTF-8, which is why length checks,
-buffer sizes and truncation must say which they mean. Truncating =str= at a
-character index is safe in Python but changes the byte length; truncating encoded
-bytes can split a multi-byte sequence and produce invalid UTF-8.
+Byte length and character count diverge under UTF-8, so length checks, buffer
+sizes and truncation must say which they mean. Truncating =str= changes the byte
+length; truncating encoded bytes can split a multi-byte sequence and produce
+invalid UTF-8.
 
 * Thinking to Python
 
-- prefix function → a =list= of ints plus one =while= that only moves backward
+- prefix function → a =list= of ints plus one =while= that moves backward
 - rolling hash → =pow(base, m - 1, mod)= once, then one multiply-add per shift
-- trie → =dict= of =dict= objects with a sentinel key for word ends
-- multi-pattern automaton → =collections.deque= for the BFS that assigns failure links
-- character policy → =str.casefold=, =unicodedata.normalize=, then =str.encode=
+- trie → =dict= of =dict= with a sentinel key for word ends
+- multi-pattern automaton → =collections.deque= for the failure-link BFS
+- character policy → =str.casefold=, =unicodedata.normalize=, =str.encode=
 
 * Drill
 
-- Implement =strStr(haystack, needle)= returning the first index or -1 in O(n + m) worst case. Example: ='abababcabababc'=, ='abab'= → 0. Time box: 10 minutes.
-- Repeated substring pattern: decide whether =s= is a whole number of copies of a shorter string. Example: ='abab'= → True, ='aba'= → False. Hint: one prefix-function value decides it. Time box: 12 minutes.
-- Longest duplicate substring: return any longest substring occurring at least twice, overlaps allowed, n up to 10,000. Example: ='banana'= → ='ana'=. Binary search the length, test with a rolling hash and a set, verify collisions. Time box: 25 minutes.
-- Wildcard trie: support =add(word)= and =search(pattern)= where =.= matches one character. Example: with =login.evil.example.com= stored, =search('......evil.example.com')= → True and =search('.....evil.example.com')= → False. Give the worst-case cost. Time box: 20 minutes.
+- =strStr(haystack, needle)=: first index or -1, O(n + m) worst case. Example: ='abababcabababc'=, ='abab'= → 0. (10 minutes)
+- Repeated substring: is =s= a whole number of copies of a shorter string? ='abab'= → True, ='aba'= → False; one prefix-function value decides it. (12 minutes)
+- Longest duplicate substring: any longest substring occurring twice, overlaps allowed, n up to 10,000. ='banana'= → ='ana'=. Binary search the length, test with a rolling hash and a set, verify collisions. (25 minutes)
+- Wildcard trie: =add(word)=, =search(pattern)= with =.= matching one character. With =login.evil.example.com= stored, =search('......evil.example.com')= → True, =search('.....evil.example.com')= → False. Give the worst-case cost. (20 minutes)
 
 * Interview notes
 
@@ -700,10 +715,9 @@ bytes can split a multi-byte sequence and produce invalid UTF-8.
 | self-inflicted bug 2 | trusting a hash match without verifying, or using a base smaller than the alphabet |
 | follow-up | scan a 10 GB stream with 1 MB of RAM: which matcher survives, and what state do you keep |
 
-The follow-up answer: KMP keeps O(m) state plus the current match start, and
-Aho-Corasick keeps the automaton plus one node index, so both stream. Rabin-Karp
-streams with a ring buffer of the last m bytes. Anything that stores the text or
-calls =re.findall= does not.
+The follow-up: KMP keeps O(m) state plus the match start, Aho-Corasick keeps the
+automaton plus one node index, and Rabin-Karp keeps a ring buffer of the last m
+bytes. Anything that stores the text or calls =re.findall= does not.
 
 * Sources
 

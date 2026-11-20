@@ -5,22 +5,19 @@ A stack exposes one end; a queue exposes two. Most problems in this family are
 decided before you write code: which end you touch, whether you store values or
 indices, and what order you keep the contents in.
 
-The recurring trick is a monotone invariant. Keep the container sorted by value
-so the element you need sits at an end, then charge every element one push and
-one pop. Nested scans collapse into a single pass.
+The recurring trick is a monotone invariant: keep the container sorted by value,
+charge each element one push and one pop, and nested scans collapse.
 
-The examples use bracket strings, arithmetic expressions, and nested encodings
-on purpose. In a security role the input is attacker-shaped: nesting you cannot
-bound, repeat counts that amplify, and errors that must name a byte offset.
+Bracket strings, arithmetic expressions, and nested encodings appear throughout
+because the inputs are attacker-shaped on purpose: unbounded nesting and repeat
+counts that amplify.
 
 * Stack and queue costs in Python
 
-Python's =list= is an array of pointers with over-allocation. Appending is
-amortized O(1); =pop()= removes the last slot in O(1). =pop(0)= is O(n): every
-remaining pointer shifts one slot left. CPython's time-complexity page puts it
-bluntly — the largest costs come from inserting or deleting "somewhere near the
-beginning (because everything after that must move)" — and recommends
-=collections.deque= when you need both ends.
+Python's =list= is a pointer array with over-allocation: append and =pop()= are
+amortized O(1), while =pop(0)= shifts every remaining pointer, O(n). CPython's
+time-complexity page recommends =collections.deque= when you need both ends,
+because inserts near the front move everything after them.
 
 | Operation | Cost | Why |
 | =lst.append(x)= | O(1) amortized | writes into spare capacity |
@@ -87,15 +84,13 @@ for name, fn in [('list.pop(0)', drain_list_pop0),
 print(f'pop(0) / popleft = {bench(drain_list_pop0, N) / bench(drain_deque, N):.0f}x')
 #+END_SRC
 
-Run it. Read the ratio, not the milliseconds: the absolute times depend on the
-machine and on Pyodide's overhead, but =pop(0)= versus =popleft= keeps the same
-asymptotic gap on any machine.
+At N=4000 the ratio is about 8x; at N=8000, about 13x. Total shifting is
+~n(n-1)/2~ moves against n =popleft= calls, so the gap grows with N;
+milliseconds stay machine-specific.
 
-A third option is a list plus an integer head. It never shifts, keeps O(1)
-indexing and slicing, and uses one contiguous allocation, at the cost of a dead
-prefix you must compact. On a pure FIFO drain a deque is often faster because
-=popleft= is one C call; choose the head-index list when the same structure is
-also indexed or memory layout matters, and measure the loop you actually run.
+A head-index list never shifts and keeps O(1) indexing, at the cost of
+compacting a dead prefix. Use it when you also index; otherwise =popleft= is one
+C call.
 
 #+NAME: list-queue
 #+BEGIN_SRC python
@@ -146,12 +141,18 @@ print('all 5 tests passed')
 #+RESULTS: list-queue
 : all 5 tests passed
 
+Compaction fires when ~_head > len(_items)/2~, so it copies fewer elements than
+the pops that produced ~_head~; charge one extra unit per pop and the copy is
+paid for. The ~_head > 64~ guard only avoids tiny copies. Drop the half-full
+condition and every pop compacts, giving O(n) per pop and O(n²) for n pops.
+
 Mapping the idea to Python:
 
-- Need LIFO with cheap ends: plain =list=, =append= and =pop=
-- Need FIFO: =collections.deque=, =append= and =popleft=
-- Need "nearest unresolved item": stack of indices, not values
-- Need a window statistic: deque of indices kept monotone, expire from the front
+- LIFO with cheap ends: plain =list= with =append= and =pop=
+- FIFO: =collections.deque= with =append= and =popleft=
+- Layer-by-layer frontier: =deque=, the queue in BFS on the graphs page
+- Most recent unresolved item: a stack, as in call frames and DFS backtracking
+- Window statistic: a monotone deque of indices, expired from the front
 
 * Bracket matching with a position
 
@@ -236,8 +237,7 @@ print(f'all {len(cases)} tests passed')
 : 'if (a[0]) {}' -> (True, -1, 'ok')
 : all 8 tests passed
 
-The edge case is the unclosed opener: point at the innermost one (=stack[-1]=),
-because that is the one a compiler would blame. Do not scan the stack.
+For an unclosed opener, point at ~stack[-1]~, the one a compiler would blame.
 
 * Min stack
 
@@ -297,10 +297,12 @@ print('all 7 tests passed')
 #+RESULTS: min-stack
 : all 7 tests passed
 
-Both stacks grow and shrink together, so space is O(n) with a constant of two.
-The trap is the comparison: push only when ~x <= _mins[-1]~, never on strict
-less-than. With strict, the second =3= above disappears with the first pop and
-=get_min= starts lying.
+Both stacks grow and shrink together: O(n) space, constant two.
+Push 5, 3, 7, 3, 9 then pop 9, 3, 7: with ~<~, =_mins= is ~[5]~ and
+=get_min()= returns 5 while 3 remains in =_data=. ~_mins[-1]~ pops only when it
+equals the data top, which happens exactly when the departing value was a
+running minimum, so every copy must be recorded; hence ~<=~ on push and ~==~ on
+pop.
 
 * Queue from two stacks
 
@@ -350,21 +352,27 @@ print('all 4 tests passed, 5 moves for 5 elements')
 : all 4 tests passed, 5 moves for 5 elements
 
 Amortized argument: each element is pushed to the inbox once, moved to the
-outbox at most once, and popped once. Three operations per element, so O(1)
-amortized even though a single =pop= can cost O(k). Worst case for one call is
-still O(n) — say that before the interviewer asks.
+outbox at most once, and popped once, so O(1) amortized even when one =pop=
+costs O(k). Worst case for one call is O(n); say that before the interviewer
+asks. The outbox reverses the inbox once, so its front is the oldest element.
+
+#+BEGIN_SRC diagram
+push 1 2 3            pop
+inbox  [1 2 3]        inbox  [ ]
+outbox [    ]   -->   outbox [3 2 1]   3 moves, reversed once
+                                  ^
+                                  next out = 1 (the oldest)
+#+END_SRC
 
 * RPN evaluator
 
 Problem: evaluate a whitespace-separated reverse-Polish expression. Tokens are
 integers or =+ - * /=. Naive: scan for an operator, splice its two operands out
-of a list, and repeat — O(n²) shifting and no stable error position. Insight: a
-stack makes each token one push or one pop, and an underflow is an error with a
-position. Report errors with the token position. The trap is
-division: Python's =//= floors (~(-7) // 2 == -4~), while RPN specs and C-style
-integer division truncate toward zero (~(-7) / 2 == -3~). Convert with
-=abs= arithmetic, not =int(a / b)=, so large integers do not lose precision to
-a float.
+of a list, and repeat; that is O(n²) shifting and no stable error position.
+Insight: a stack makes each token one push or one pop, and an underflow is an
+error with a position. Python's =//= floors (~(-7) // 2 == -4~), while RPN specs
+truncate toward zero (so ~(-7) / 2~ must give -3, not -3.5). Use =abs=
+arithmetic, not =int(a / b)=, which loses precision on large integers.
 
 #+NAME: rpn
 #+BEGIN_SRC python
@@ -419,21 +427,21 @@ print('all 10 tests passed')
 #+RESULTS: rpn
 : all 10 tests passed
 
-Edge cases that break the naive mental model: a single operand with no operator
-is valid; a trailing operator that underflows the stack is not; unary minus is
-part of the token, so tokenize with =split()= rather than character by
-character.
+Edge cases: a single operand with no operator is valid; a trailing operator that
+underflows is not; unary minus belongs to the token, so tokenize with =split()=.
 
 * Monotonic stack
 
 Problem: next greater element. For each index, find the nearest later index with
-a strictly larger value, or -1. Naive: scan right from every index, O(n²). It is
-slow because the same shrinking suffix is rescanned for every element.
+a strictly larger value, or -1. Naive: scan right from every index, O(n²), so
+the same shrinking suffix is rescanned.
 
-Insight: keep a stack of indices whose values are still unresolved, in
-decreasing value order. When a new value arrives, it is the answer for every
-smaller value on top; pop them, then push the new index. Each index enters and
-leaves once, so the pass is O(n) time with an O(n) index stack.
+Insight: keep unresolved indices on a stack with non-increasing values. A new
+value pops every smaller top; those are its answers. At i, j survives only if
+every index between them held a value no larger than ~nums[j]~; a larger one
+would have popped j. So ~(j, i)~ is all ~<= nums[j]~, making i the first
+strictly greater index. Equals never pop, which is why ~[2, 2, 2]~ answers -1.
+Each index enters and leaves once, so O(n) time and space.
 
 #+NAME: next-greater
 #+BEGIN_SRC python
@@ -485,9 +493,8 @@ print('all 6 tests passed')
 :   i=4 x=3: stack [(3, 4), (4, 3)]
 : all 6 tests passed
 
-Daily temperatures is the same pass with the answer =i - j=: how many days until
-a strictly warmer one. Equal temperatures do not count, so the comparison stays
-strict.
+Daily temperatures reuses the pass with answer ~i - j~; equal temperatures stay,
+so the comparison remains strict.
 
 #+NAME: daily-temps
 #+BEGIN_SRC python
@@ -511,13 +518,29 @@ print('all 4 tests passed')
 #+RESULTS: daily-temps
 : all 4 tests passed
 
-Largest rectangle in a histogram: every bar can be the limiting height of a
-rectangle extending left and right until a strictly shorter bar. Naive: try
-every pair of left and right boundaries and take the minimum height, O(n²). The
-stack holds indices with increasing heights; when a shorter bar arrives, it is the right
-boundary for the popped bars. A zero-height sentinel at the end flushes the
-stack so the area formula exists in one place. Every bar is pushed and popped
-once: O(n) time, O(n) space.
+Largest rectangle in a histogram: a bar's rectangle extends to the first strictly
+shorter bar on each side. Naive: try every pair
+of boundaries and take the minimum height, O(n²). The stack holds increasing
+heights, and a bar no taller than the top is its right boundary. While p sits on
+the stack, the index below it is the nearest bar strictly shorter than ~h[p]~:
+bars between them are all ~>= h[p]~ (a shorter one would have been popped by an
+even shorter bar, and that survivor would still sit above the left wall), and
+any bar in between that survived to p is popped by p itself.
+So when p pops at i, the top is the left wall and ~width = i - top - 1~. The ~>=~
+pop test keeps that top strictly shorter. A trailing 0 is no taller than any
+non-negative height, so ~>=~ flushes the stack; with negative heights it would
+not. Every bar is pushed and popped once: O(n) time, O(n) space. The two pops
+show the width rule.
+
+#+BEGIN_SRC diagram
+i=4 (x=2): pop idx3 (h=6) -> top idx2, width 1, area 6
+           pop idx2 (h=5) -> top idx1, width 4-1-1=2, area 10
+
+idx   0  1  2  3  4  5
+h     2  1  5  6  2  3
+         ^  |__|
+       top   p=2     top is the nearest bar shorter than h[p]
+#+END_SRC
 
 #+NAME: histogram
 #+BEGIN_SRC python
@@ -545,19 +568,18 @@ print('all 6 tests passed')
 #+RESULTS: histogram
 : all 6 tests passed
 
-The comparison must match the invariant. With ~h[stack[-1]] >= x~ equal bars are
-popped and the width comes from the new stack top; switch the test to
-~h[stack[-1]] > x~ and equal bars stay, with the previous equal bar as the left
-boundary. Either is correct only if the width formula matches, so mixing them
-gives off-by-one widths. That is why the sentinel version is worth memorizing as
-one piece.
+Switching to ~h[stack[-1]] > x~ keeps equal bars, so the previous equal bar is
+the left boundary; the width must then count it once. Mixing tests gives
+off-by-one widths.
 
-Trapping rain water, two ways. Naive: for every index, scan left and right for
-the maxima, O(n²). The two-pointer version is O(1) space: at each step the
-smaller of the two running maxima decides the water at that side, so one pointer
-can move inward. The stack version stores pending bars and adds
-water in horizontal layers when a taller bar closes a basin. Both are O(n) time;
-the two-pointer version uses O(1) space, the stack version O(n).
+Trapping rain water, two ways. Naive scans left and right for every index,
+O(n²). Two pointers, O(1) space: ~left_max <= right_max~, so the level above
+~lo+1~ is ~max(left_max, h[lo+1])~, capped by the true right maximum, which is
+at least ~right_max~. Assign ~left_max~ that maximum before adding so the term
+cannot go negative. The
+stack version adds layers: ~min(left wall, right wall) - bottom~ is the height,
+and ~i - stack[-1] - 1~ excludes both walls. Both are O(n) time; the stack is
+O(n) space.
 
 #+NAME: rain-water
 #+BEGIN_SRC python
@@ -610,12 +632,23 @@ greater bars, so equal bars stay and form a flat bottom instead of a basin.
 
 * Monotonic deque
 
-Problem: sliding-window maximum. Naive: =max(nums[i:i+k])= per window, O(nk);
-each element is re-examined for every window that contains it. Insight: keep a
-deque of indices with decreasing values. The front is the current maximum. On
-insert, pop the back while it is no larger — those indices can never be the
-maximum again — and append. On expiry, drop the front when it falls out of the
-window.
+Problem: sliding-window maximum. Naive: =max(nums[i:i+k])= per window, O(nk).
+Insight: a deque of indices with decreasing values, its front the current
+maximum. On insert, pop
+the back while it is no larger: if ~j < i~ and ~nums[j] <= nums[i]~, j expires
+before i, and every window containing j also contains i with a value at least as
+large, so j can never be the unique maximum. On expiry the window is
+~[i-k+1, i]~, so ~dq[0] <= i-k~ means the front has left. One ~if~ suffices
+because i grows by one, so at most one index expires per step. The expiry check
+with k=2:
+
+#+BEGIN_SRC diagram
+k=2, nums = 9 8 7
+
+i=1   dq [0 1]      window [0,1]   front idx0 -> max 9
+i=2   dq [0 1 2]    i-k = 0, front idx0 <= 0 -> expired
+      dq [1 2]      window [1,2]   front idx1 -> max 8
+#+END_SRC
 
 #+NAME: window-max
 #+BEGIN_SRC python
@@ -648,13 +681,10 @@ print('all 6 tests passed')
 #+RESULTS: window-max
 : all 6 tests passed
 
-Why linear: each index is appended once and popped at most once, from one end or
-the other, so the inner =while= costs O(1) amortized and the whole scan is O(n)
-time with O(k) space. The Codeforces write-up on
-the "maximum queue" states the same two rules: pop the back while it is not
-larger than the incoming value, and discard the front once its index expires.
-Using ~<=~ keeps the newest of equal values, which matters because the older one
-expires first.
+Why linear: each index is appended once and popped at most once, so the inner
+=while= costs O(1) amortized and the scan is O(n) time with O(k) space. A
+Codeforces write-up states the same two rules. Using ~<=~ keeps the newest of
+equal values, and the older one expires first.
 
 #+NAME: window-bench
 #+BEGIN_SRC python
@@ -701,20 +731,23 @@ a, b = bench(naive, nums, k), bench(monotone, nums, k)
 print(f'naive {a * 1e3:.1f} ms, monotone {b * 1e3:.1f} ms, {a / b:.0f}x')
 #+END_SRC
 
-Run it with different =k= values: the naive time scales with =k=, the monotone
-time does not. That is the observable signature of O(nk) versus O(n).
+At k=50 the slice and ~max()~ both run in C, so the ratio is about 3x; at k=1000
+it is about 31x. Set k=1000 and rerun. The slice copy in ~naive~ hides the
+constant: the scan still repeats k work per window.
 
 * Stack-based parsing
 
-Problem: decode =3[a2[c]]= to =accaccacc=. Repeat counts are decimal and groups
-nest. Naive: repeatedly find the innermost =[ ... ]=, expand it, and rescan. It
-is O(n × output) because every expansion copies the prefix, and an attacker can
-choose repeat counts that make the output huge. Insight: one left-to-right pass
-with a stack of ~(prefix, repeat)~ saved at every opening bracket; a matching
-closing bracket pops and multiplies only the group it closes. Time is O(n + C),
-where C is the total length of the strings built at closing brackets: O(output)
-for repeat-heavy nesting, O(n × depth) for a chain of prefix-heavy groups. Space
-is O(depth) for the saved prefixes.
+Problem: decode =3[a2[c]]= to =accaccacc=. Counts are decimal and groups nest.
+Naive: repeatedly find the innermost =[ ... ]=, expand it, and rescan; each
+expansion copies the prefix, and an attacker picks counts that amplify it.
+Insight: one left-to-right pass with a stack of ~(prefix, repeat)~ saved at
+every opening bracket; a closing bracket pops and multiplies only the group it
+closes. Cost is ~O(output + Σ|prefix|)~ over closing brackets. For
+~'2[a]' * m~ that sum is ~Θ(m²)~ at depth 1 (800 input characters write
+40,200); only one nested chain makes it ~O(output)~. The ~max_len~ cap bounds
+output length, not this copying: ~'2[a]' * 25000~ passes it while copying about
+1.25e9 characters. Add copied characters to ~total~ to bound the work. Space is
+O(output), which the cap then bounds.
 
 #+NAME: decode
 #+BEGIN_SRC python
@@ -732,6 +765,7 @@ def decode_naive(s):
 def decode(s, max_len=100_000):
     stack = []          # (prefix so far, repeat count)
     cur, num = [], 0
+    total = 0           # characters the output would have right now
     for i, ch in enumerate(s):
         if ch.isdigit():
             num = num * 10 + int(ch)
@@ -745,10 +779,14 @@ def decode(s, max_len=100_000):
                 raise ValueError(f'position {i}: unmatched ]')
             prefix, repeat = stack.pop()
             inner = ''.join(cur)
-            if len(prefix) + len(inner) * repeat > max_len:
+            total += len(inner) * (repeat - 1)
+            if total > max_len:
                 raise ValueError(f'position {i}: output limit exceeded')
             cur = [prefix + inner * repeat]
         else:
+            total += 1
+            if total > max_len:
+                raise ValueError(f'position {i}: output limit exceeded')
             cur.append(ch)
     if num:
         raise ValueError('digits without [')
@@ -776,17 +814,24 @@ except ValueError:
     pass
 else:
     raise AssertionError('output cap must fire')
-print('all 11 tests passed')
+try:
+    decode('a' * 2000, max_len=1000)
+except ValueError:
+    pass
+else:
+    raise AssertionError('literal cap must fire')
+print('all 12 tests passed')
 #+END_SRC
 
 #+RESULTS: decode
-: all 11 tests passed
+: all 12 tests passed
 
-For untrusted input, three additions matter more than the algorithm: cap the
-output length before materializing it, reject stray closers with a position, and
-remember that the stack is heap-allocated, so deep nesting cannot blow the
-recursion limit the way a recursive parser would. That last point is why the
-iterative form is the safe default for a network-facing decoder.
+For untrusted input, the cap must run on literal appends as well as on closes.
+Checking only at ~]~ lets ~decode('a' * 2000, max_len=1000)~ return 2000
+characters, because bracket-free input never reaches that branch. The running
+~total~ tracks output as characters arrive, so the cap fires before memory grows.
+The heap stack cannot hit a recursion limit, which is why the iterative form is
+the safe default on a network.
 
 * Drill
 
@@ -805,17 +850,16 @@ iterative form is the safe default for a network-facing decoder.
 * Interview notes
 
 | What is tested | Why it matters |
-| Recognize the end that must be O(1) | Choosing list, deque, or list+head is the whole answer |
+| Recognize the end that must be O(1) | Choosing list, deque, or list+head decides the cost |
 | Store indices, not values | Needed for expiry, widths, and distances |
 | Monotone invariant | Converts repeated suffix scans into one pass |
 | Amortized accounting | Two-stack queue and monotone deque both rely on it |
 | Error positions | Production parsers report offsets, not booleans |
 
-Two self-inflicted bugs: popping the monotone deque by value instead of index
-(cannot expire correctly when duplicates exist), and switching between
-~h[stack[-1]] >= x~ and ~h[stack[-1]] > x~ in the histogram without adjusting the
-width formula. One follow-up: "the stream never ends and you may keep only k
-items" — switch from a stack to a deque with index expiry, or from a heap to a
+Two bugs: popping the monotone deque by value instead of index
+(cannot expire with duplicates), and switching ~>=~ to ~>~ in the histogram
+without adjusting the width. One follow-up: "the stream continues and you keep
+only k items"; switch to a deque with index expiry, or from a heap to a
 monotone deque.
 
 * Sources

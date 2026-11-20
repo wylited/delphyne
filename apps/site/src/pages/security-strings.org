@@ -1,19 +1,17 @@
 #+TITLE: Security Strings: Logs, Encodings, and Adversarial Input
 #+SUBTITLE: the string-processing round a cybersecurity team actually runs
 
-This page trains the string work behind a security interview: hostile bytes arrive as logs, URLs, headers, and identifiers, and you have minutes to turn them into counts and a decision. The ladder is the same every time: parse naively, name the invariant, then make the parse linear and the validation explicit.
-
-Two rules recur. Decode at one boundary, not in the middle of a pipeline. And never let an attacker control the cost of a parser: bound the input before handing it to a backtracking engine.
+This page trains the string work behind a security interview: hostile bytes arrive as logs, URLs, headers, and identifiers, and you have minutes to turn them into counts and a decision. Each section parses naively, names the invariant, then makes the parse linear and the validation explicit.
 
 * 1. A log-parsing pipeline
 
 *Problem.* You receive an auth log as bytes. Count events, events per user, and failed logins per source address. The file may contain one invalid UTF-8 byte; the remaining 10^7 lines must still parse.
 
-*Naive.* =RAW.decode()= with the default strict handler raises on the first bad byte, losing the whole batch. A second bad habit is checking =len(RAW)= as if it were a character budget: UTF-8 uses one to four bytes per code point, so byte length and character length diverge as soon as a non-ASCII username appears. Truncating to a byte offset can also split a code point, producing U+FFFD.
+*Naive.* =RAW.decode()= with the strict handler raises on the first bad byte, losing the whole batch. Checking =len(RAW)= as a character budget is also wrong: UTF-8 uses one to four bytes per code point, so the two diverge on a non-ASCII username, and a byte slice can split a code point into U+FFFD.
 
 *Insight.* Bytes are the wire truth; text is a rendering. Decode once at the boundary with ~errors="replace"~ for display fields, but keep protocol fields parseable from bytes. Python's ~re~ accepts bytes patterns, so a status or token field never needs a decode at all.
 
-*Optimal.* One pass over lines, one split per line, ~Counter~ for aggregation. Time O(total bytes), space O(distinct users and addresses).
+*Optimal.* One pass over lines, one split per line, ~Counter~ for aggregation. Time O(total bytes); the demo materialises every event, so space O(events). A streaming version keeps only the counters, O(distinct users and addresses).
 
 #+BEGIN_SRC python
 from collections import Counter
@@ -59,17 +57,32 @@ print("bytes 401", len(re.findall(rb" 401\n", RAW)))
 : truncated 'user=jos\ufffd'
 : bytes 401 6
 
-*Interview note.* Say which offsets you hand downstream: byte offsets index the raw file, character offsets index the decoded string, and a replacement character changes both length and identity. A parser that silently re-encodes cannot be used to seek back into the original.
+*Interview note.* Byte offsets index the raw file, character offsets index the decoded string, and a replacement character changes both. The block decodes the whole buffer; on a hostile batch split on ~b"\n"~ first, count lines with the wrong field count, and decode only display fields.
 
 * 2. Tokenizing quoted and escaped fields
 
 *Problem.* A CSV-like audit line mixes bare and quoted fields: ~ts=1,"Ada, Lovelace","said \"hi\", then left",401~. Splitting on commas must not split inside quotes and must honor a backslash escape.
 
-*Naive.* ~LINE.split(",")~ returns six fields instead of four. The comma inside the name and the escaped quote both become delimiters. A regex alternation can be made to work for one grammar, but quoted strings with escapes are a two-state scanner, not a pattern.
+*Naive.* ~LINE.split(",")~ returns six fields instead of four. The comma inside the name and the escaped quote both become delimiters. A regex alternation can be made to work for one grammar, but quoted strings with escapes need a small state machine.
 
-*Insight.* Tokenizing is a finite-state machine with two bits of state: inside or outside quotes, and whether the previous character escaped the next one. One left-to-right pass is O(n) and needs no backtracking.
+*Insight.* Tokenizing is a finite-state machine: outside a field, inside quotes, and after a backslash, plus a flag for whether the field just started. One left-to-right pass is O(n) and needs no backtracking.
 
-*Optimal.* A scanner, plus a cross-check against ~csv.reader~ on a line where every quoted field starts at a field boundary. Note the CSV rule: a quote only opens quoting at the start of a field; ~csv~ with ~escapechar~ is the reference for RFC 4180 variants.
+*Optimal.* A scanner over those states. A quote opens quoting only at the start of a field; anywhere else it is data, so ~a"b,c"d~ is two fields. If the pass ends inside quotes or after a backslash, the line is malformed and the scanner raises.
+
+The table plus the at-start flag is the scanner:
+
+#+BEGIN_SRC diagram
+state  input           next   action
+OUT    ','             OUT    emit field
+OUT    '"' at start    IN     drop quote
+OUT    '"' elsewhere   OUT    keep quote
+IN     '"'             OUT    drop quote
+IN     '\'             ESC    drop backslash
+IN     ','             IN     keep comma
+ESC    any             IN     keep char
+#+END_SRC
+
+The flag turns True after a comma and False after every other character. ~csv.reader~ with ~escapechar="\\"~ is the reference for RFC 4180 variants.
 
 #+BEGIN_SRC python
 import csv
@@ -78,20 +91,33 @@ import io
 LINE = 'ts=1,"Ada, Lovelace","said \\"hi\\", then left",401'
 
 def split_quoted(s):
-    fields, buf, in_quotes, escaped = [], [], False, False
+    fields, buf = [], []
+    in_quotes = escaped = False
+    at_field_start = True
     for ch in s:
         if escaped:
             buf.append(ch)
             escaped = False
+            at_field_start = False
         elif in_quotes and ch == "\\":
             escaped = True
         elif ch == '"':
-            in_quotes = not in_quotes
+            if in_quotes:
+                in_quotes = False
+            elif at_field_start:
+                in_quotes = True
+            else:
+                buf.append(ch)
+            at_field_start = False
         elif ch == "," and not in_quotes:
             fields.append("".join(buf))
             buf = []
+            at_field_start = True
         else:
             buf.append(ch)
+            at_field_start = False
+    if escaped or in_quotes:
+        raise ValueError("unterminated escape or quote")
     fields.append("".join(buf))
     return fields
 
@@ -102,6 +128,13 @@ assert manual == parsed
 assert manual[1] == "Ada, Lovelace"
 assert manual[2] == 'said "hi", then left'
 assert len(naive) == 6 and len(manual) == 4
+assert split_quoted('a"b,c"d') == ['a"b', 'c"d']
+try:
+    split_quoted("a,\"b\\")
+except ValueError:
+    pass
+else:
+    raise AssertionError("unterminated escape must raise")
 
 print("naive fields", len(naive))
 print("scanned fields", len(manual))
@@ -115,7 +148,7 @@ print("matches csv", manual == parsed)
 : note said "hi", then left
 : matches csv True
 
-*Interview note.* The follow-up is always "what about a newline inside a quoted field?" Your scanner must treat newline as data while ~in_quotes~, which means you cannot read the input line by line before tokenizing. That is why CSV parsers take a stream, not a list of lines.
+*Interview note.* A newline inside quotes is data while ~in_quotes~ is set, so you cannot split lines before tokenizing; that is why CSV parsers take a stream.
 
 * 3. IP handling
 
@@ -126,6 +159,17 @@ print("matches csv", manual == parsed)
 *Insight.* IPv4 is a 32-bit integer; a CIDR block is a mask + equality test. IPv6 is 128 bits and has compression rules, so use ~ipaddress~ for shape and version rather than re-implementing the grammar.
 
 *Optimal.* Integer conversion, explicit octet validation, mask arithmetic; ~ipaddress~ as the independent oracle. Per-address work O(1); sorting O(n log n).
+
+Validate before masking: ~010.0.0.5~, a prefix containing a non-ASCII digit such as ~٨~, ~/33~, and a network with host bits set (~10.0.0.5/8~) all return ~False~. A membership test is one AND per address:
+
+#+BEGIN_SRC diagram
+10.1.2.3   00001010 00000001 00000010 00000011
+10.0.0.0   00001010 00000000 00000000 00000000
+/8 mask    11111111 00000000 00000000 00000000
+AND        00001010 00000000 00000000 00000000  == net
+#+END_SRC
+
+Compare each result with ~ipaddress~; a disagreement is a bug.
 
 #+BEGIN_SRC python
 import ipaddress
@@ -152,9 +196,15 @@ def valid_ipv4(s):
     return True
 
 def in_cidr(ip, cidr):
-    net, prefix = cidr.split("/")
-    prefix = int(prefix)
+    net, sep, prefix_text = cidr.partition("/")
+    if not sep or not (prefix_text.isascii() and prefix_text.isdigit()):
+        return False
+    prefix = int(prefix_text)
+    if not (0 <= prefix <= 32 and valid_ipv4(ip) and valid_ipv4(net)):
+        return False
     mask = (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF if prefix else 0
+    if ip_to_int(net) & (~mask & 0xFFFFFFFF):
+        return False
     return (ip_to_int(ip) & mask) == (ip_to_int(net) & mask)
 
 assert ip_to_int("192.168.1.10") == 3232235786
@@ -169,6 +219,15 @@ for ip, cidr, want in [
 ]:
     assert in_cidr(ip, cidr) is want
     assert (ipaddress.ip_address(ip) in ipaddress.ip_network(cidr)) is want
+for bad_ip, bad_cidr in [
+    ("010.0.0.5", "10.0.0.0/8"),
+    ("10.0.0.5", "10.0.0.0/-1"),
+    ("10.0.0.5", "10.0.0.0/33"),
+    ("10.0.0.5", "10.0.0.0"),
+    ("10.1.2.3", "10.0.0.0/٨"),
+    ("10.0.0.5", "10.0.0.5/8"),
+]:
+    assert in_cidr(bad_ip, bad_cidr) is False
 
 ips = ["10.0.0.5", "9.255.255.255", "192.168.1.1", "8.8.8.8"]
 assert sorted(ips) != sorted(ips, key=ip_to_int)
@@ -192,7 +251,7 @@ print("versions", v4.version, v6.version)
 : cidr True False
 : versions 4 6
 
-*Interview note.* Python's ~ipaddress~ has rejected leading-zero octets since 3.9.5 because "010" is ambiguous between decimal and octal. Decide your policy explicitly: reject ambiguity rather than normalizing it. Also know that ~/31~ and ~/32~ are legal, and that an IPv4-mapped IPv6 address is a distinct object from the IPv4 address it embeds.
+*Interview note.* ~ipaddress~ has rejected leading-zero octets since 3.9.5 because "010" is ambiguous between decimal and octal; reject ambiguity rather than normalizing it. ~/31~ and ~/32~ are legal, and an IPv4-mapped IPv6 address is a distinct object from the address it embeds.
 
 * 4. URL and percent decoding
 
@@ -200,9 +259,9 @@ print("versions", v4.version, v6.version)
 
 *Naive.* Decode once and trust the result. The traversal strings ~%2e%2e%2f~ and ~..%2f~ become ~../~ only after decoding; a second decoder downstream turns ~%252e%252e%252f~ into a traversal as well. ~unquote~ also leaves ~+~ alone, while form bodies treat it as a space.
 
-*Insight.* Percent-decoding is not idempotent. Canonicalize exactly once, at the trust boundary, then check the normalized path. A safe check rejects absolute paths and backslashes, and rejects any normalized path that is ~..~ or starts with ~../~.
+*Insight.* Percent-decoding is not idempotent. Canonicalize exactly once, at the trust boundary, then check the normalized path. Who decodes the string next? A later layer that decodes again turns a residual ~%25~ into a traversal, so reject a value still containing ~%~ or NUL. The check also rejects absolute paths, backslashes, and any path that is ~..~ or starts with ~../~.
 
-*Optimal.* ~urllib.parse~ for decoding, ~posixpath.normpath~ for the path algebra, then a segment check. Time O(length). Note that ~parse_qs~ drops blank values by default; pass ~keep_blank_values=True~ when a blank field is meaningful.
+*Optimal.* ~urllib.parse~ for decoding, ~posixpath.normpath~ for the path algebra, then a segment check. Time O(length). ~parse_qs~ drops blank values by default; pass ~keep_blank_values=True~ when a blank field matters.
 
 #+BEGIN_SRC python
 import posixpath
@@ -225,6 +284,8 @@ assert twice == "../etc/passwd"
 
 def safe_relative(path):
     decoded = unquote(path)
+    if "%" in decoded or "\x00" in decoded:
+        return None
     if decoded.startswith("/") or "\\" in decoded:
         return None
     normalized = posixpath.normpath(decoded)
@@ -236,7 +297,7 @@ assert safe_relative("docs/readme.txt") == "docs/readme.txt"
 assert safe_relative("%2e%2e%2fetc%2fpasswd") is None
 assert safe_relative("docs/..%2f..%2fetc") is None
 assert safe_relative("a/../b") == "b"
-assert safe_relative("%252e%252e%252fetc") == "%2e%2e%2fetc"
+assert safe_relative("%252e%252e%252fetc") is None
 
 print("a", params["a"])
 print("name", params["name"][0])
@@ -258,17 +319,17 @@ print("traversal", safe_relative("%2e%2e%2fetc%2fpasswd"))
 : safe b
 : traversal None
 
-*Interview note.* The bug is almost never the decoding call; it is two layers decoding. Ask where the string is canonicalized and make every layer after that treat it as opaque. Rejecting a literal ~..~ before decoding is theater, because the attacker chooses the encoding.
+*Interview note.* Ask where the string is canonicalized and make every layer after that treat it as opaque. Rejecting a literal ~..~ before decoding is theater, because the attacker chooses the encoding.
 
 * 5. IOC extraction
 
 *Problem.* Pull IPv4 addresses, domains, and SHA-256 hashes out of free text, deduplicate them in first-seen order, and find indicators common to two days.
 
-*Naive.* One regex per indicator type and call it done. The IPv4 pattern matches ~999.1.1.1~; a domain pattern without validation matches file extensions; a hash pattern matches any 64 hex characters, including a substring of a longer hex string. Deduplicating with ~set~ destroys order and makes output nondeterministic.
+*Naive.* One regex per indicator type. The IPv4 pattern matches ~999.1.1.1~; a domain pattern accepts any TLD; a hash pattern matches 64 hex characters wherever they sit, including inside a longer run. Deduplicating with ~set~ destroys order and makes output nondeterministic.
 
-*Insight.* Regex proposes candidates; a validator disposes of them. Keep order with ~dict.fromkeys~, which preserves insertion order because plain ~dict~ is insertion-ordered by language guarantee. For cross-day correlation, convert each day to a ~set~ and intersect; sort only for presentation.
+*Insight.* A regex finds candidates; octet validation decides which are addresses. Without ~\b~, ~[0-9a-fA-F]{64}~ matches the first 64 characters of a 65-character hex run; ~\b~ fails at the word-character edge. Keep order with ~dict.fromkeys~, which is insertion-ordered by language guarantee. For cross-day correlation, intersect per-day sets and sort only for presentation.
 
-*Optimal.* Compile the three patterns once, filter IP candidates through octet validation, lowercase domains and hashes, then dedupe. Time O(text length) plus output; memory O(number of unique indicators).
+*Optimal.* Compile the three patterns once, filter IP candidates through octet validation, lowercase domains and hashes, then dedupe. Time O(text length) plus output; the shown code holds every match first, so space O(matches).
 
 #+BEGIN_SRC python
 import re
@@ -341,17 +402,17 @@ print("shared hashes", shared[2])
 : shared domains ['cdn.example.org', 'evil.example.com']
 : shared hashes []
 
-*Interview note.* Ask whether the extractor is tuned for precision or recall. A public blocklist wants few false positives; a hunting query wants recall and a human triage step. Also handle defanged indicators (~hxxp://~, ~evil[.]com~) before the regexes, and never emit a bare domain without saying which TLD policy you used.
+*Interview note.* Defang ~hxxp://~ and ~evil[.]com~ before the regexes, and state the TLD policy. Precision matters more for a blocklist; a hunting query can accept recall and a human triage step.
 
 * 6. Signatures and multi-pattern scans
 
 *Problem.* Deduplicate millions of log lines without holding every line, and scan one buffer for many fixed patterns. Decide when a hash or rolling hash beats a regex.
 
-*Naive.* Store each full line in a ~set~; memory grows with total bytes, not with unique lines. For patterns, run ~bytes.find~ once per pattern, O(k n) even when k is thousands, or build one regex alternation whose engine may backtrack across alternatives.
+*Naive.* Store each full line in a ~set~ and hash every byte: time O(total bytes), memory O(U · L) for U unique lines of length L. For patterns, run ~bytes.find~ once per pattern, O(k n) even when k is thousands, or build one alternation that may backtrack.
 
-*Insight.* A digest maps a variable-length record to a fixed 32-byte key, so membership costs O(total bytes) time and O(unique × 32) bytes. For fixed-length windows, a polynomial rolling hash updates in O(1): remove the outgoing character, shift, add the incoming one. Hash equality is only a candidate; compare the slice to rule out collisions. Rabin-Karp with patterns grouped by length is O(n · d + hits · m), where d is the number of distinct pattern lengths.
+*Insight.* A digest maps a variable-length record to a fixed 32-byte key. Either way you hash every byte, so time is O(total bytes); a full-line set stores O(U · L), a digest set stores 32 · U bytes. For fixed-length windows a polynomial rolling hash updates in O(1): ~h_i = c_i * B^(m-1) + ... + c_(i+m-1)~ and ~h_(i+1) = (h_i - c_i * B^(m-1)) * B + c_(i+m) mod M~. Hash equality is only a candidate; compare the slice. Rabin-Karp with patterns grouped by length is O(n · d + hits · m) for d distinct lengths.
 
-*Optimal.* Hash lines for storage; group patterns by length for the scan. The benchmark below also measures the honest result: CPython's ~bytes.find~ is C and wins at 40 patterns; at 800 same-length patterns the single-pass scan edges ahead. Asymptotics tell you what scales; constants decide what wins today.
+*Optimal.* Hash lines for storage; group patterns by length for the scan. In our run ~bytes.find~ won at the small pattern count and the two were within noise at the large one, so no crossover is claimed; constants decide.
 
 #+BEGIN_SRC python
 import hashlib
@@ -449,15 +510,15 @@ print(f"k={len(few)} find {bench(naive_find, text1, few):.4f}s rk {bench(rabin_k
 print(f"k={len(many)} find {bench(naive_find, text2, many, repeat=1):.4f}s rk {bench(rabin_karp, text2, many, repeat=1):.4f}s")
 #+END_SRC
 
-*Interview note.* Hashing beats regex when the target is an exact fixed string and the alternatives are many, because the work becomes one pass plus O(1) probes per position. Regex still wins for structure: anchors, character classes, and captures. If you propose Rabin-Karp, also propose collision verification and a bound on pattern count, or the interviewer will ask what an attacker can do with a chosen hash collision.
+*Interview note.* Hashing wins for one exact target among many; regex wins for structure, anchors, and captures. If you propose Rabin-Karp, also propose collision verification and a bound on pattern count, or the interviewer will ask what an attacker can do with a chosen hash collision.
 
 * 7. Redaction
 
-*Problem.* Redact emails and API tokens in a log line while keeping every remaining byte at its original offset, so a SIEM can still pivot on positions.
+*Problem.* Redact emails and API tokens in a log line while keeping every remaining character at its original code-point offset, so a downstream tool can still pivot on positions. A byte offset needs ~len(TEXT[:start].encode())~.
 
 *Naive.* Chain ~text.replace(email, "[REDACTED]")~. Each replacement changes the string length, so every subsequent span and every offset reported to the caller is wrong. Replacing with a fixed-width mask after the fact does not fix the offsets either.
 
-*Insight.* Collect all match spans in one pass over the original text, then rebuild once. If offsets must be preserved, replace each match with the same number of characters; otherwise compute a new offset map from the spans. ~str.translate~ only maps one code point to one code point, so it is ideal for character classes and useless for an email grammar. ~re.sub~ with a function sees each match and can choose the replacement.
+*Insight.* Collect all match spans in one pass over the original text, then rebuild once. Same-length masks keep each offset; a shorter replacement needs an offset map from the spans. ~str.translate~ is a per-code-point map with no context: a dict table can expand one character (~"ß".translate({ord("ß"): "ss"})~), but it cannot recognize an email grammar. ~re.sub~ with a function sees each match and can choose the replacement.
 
 *Optimal.* One compiled alternation, spans recorded, same-length masks. Time O(n); space O(number of matches).
 
@@ -503,17 +564,17 @@ print("translate", "pin=4821".translate(table))
 : masked chars 69
 : translate pin=****
 
-*Interview note.* Redaction is a data-flow decision, not a display decision. Ask whether the raw line is persisted before redaction, whether the mask preserves enough to correlate events, and whether overlapping patterns can leak a suffix. Unicode makes "one character wide" tricky: a combining mark or emoji may occupy multiple code points and display cells.
+*Interview note.* Redaction is a data-flow question: is the raw line stored before redaction, and does the mask leak length? Overlapping patterns can also leak a suffix. Unicode makes "one character wide" tricky: a combining mark or emoji may occupy multiple code points and display cells.
 
 * 8. ReDoS and parser hardening
 
 *Problem.* A pattern like ~(a+)+$~ takes exponential time on ~"aaaa...!"~ even though the string is short. Demonstrate the blowup without hanging the page, then state the mitigation.
 
-*Naive.* The outer ~+~ partitions n a's in 2^(n-1) ways; the inner ~+~ re-splits each partition; the trailing ~$~ fails only after every partition is tried. Input length is linear; work is exponential. Timing alone hides the mechanism, so count the recursive partitions on a bounded input.
+*Naive.* The outer ~+~ partitions n a's in 2^(n-1) ways; the inner ~+~ re-splits each partition; the trailing ~$~ fails only after every partition is tried. Input length is linear; work is exponential. The count is ~partition_calls(n) = 1 + sum(k=1..n) 2^(k-1) = 2^n~, which sums compositions of every prefix, including the empty one; the number of partitions of n a's is ~2^(n-1)~. Count the recursive calls on a bounded input.
 
-*Insight.* The engine is exploring ambiguity, not characters. Remove nested quantifiers, anchor the pattern so failure is detected early, bound the input before matching, and prefer a manual scan when the language is simple. Python 3.11 added possessive quantifiers and atomic groups, but this site targets 3.9-compatible source, so do not rely on them.
+*Insight.* The engine explores ambiguity, not characters. ~(a+)+$~ is already anchored, and anchoring does not remove the ambiguity. Remove nested quantifiers, bound the input before matching, and prefer a manual scan when the language is simple. Python 3.11 added possessive quantifiers and atomic groups, but this site targets 3.9-compatible source, so do not rely on them.
 
-*Optimal.* For "is this non-empty and all a", a linear scan is O(n), has no backtracking, and cannot be driven exponential by an attacker. The bounded count and timings below stay under a second because n is capped; the same pattern on n = 40 would not return in useful time.
+*Optimal.* For "is this non-empty and all a", a linear scan is O(n), has no backtracking, and cannot be driven exponential by an attacker. The count and timings stay under a second because n is capped; the same pattern on n = 40 would not return in useful time.
 
 #+BEGIN_SRC python
 import re
@@ -556,17 +617,17 @@ for n in (12, 16, 20):
     print(f"regex n={n}: {timed(BAD, 'a' * n + '!'):.4f}s")
 #+END_SRC
 
-*Interview note.* The checklist: anchor both ends, avoid nested quantifiers and overlapping alternations, cap input length, prefer a linear scanner for simple languages, and add a timeout only as a backstop. Then ask whether the regex runs on attacker-controlled input at all; the best mitigation is often to parse a fixed-width field with ~split~.
+*Interview note.* Anchor both ends, remove nested quantifiers, cap the input, and use a linear scanner; a timeout is only a backstop. Then ask whether the regex runs on attacker-controlled input at all; often the best mitigation is to parse a fixed-width field with ~split~.
 
 * 9. Unicode attacks
 
 *Problem.* A blocklist compares ~"apple"~ exactly. An attacker submits a Cyrillic ~а~ followed by ~"pple"~, which renders identically. Normalize, casefold, and canonicalize before deciding, and detect mixed scripts.
 
-*Naive.* ~lower()~ plus exact string equality. ~lower()~ is locale-aware in some languages and does not perform full case folding: German ~ß~ lowercases to ~ß~, while casefold maps it to ~ss~. Exact equality also fails against decomposed accents and compatibility characters.
+*Naive.* ~lower()~ plus exact string equality. ~lower()~ uses the default Unicode mapping, not locale rules, and does not perform full case folding: German ~ß~ lowercases to ~ß~, while casefold maps it to ~ss~. Exact equality also fails against decomposed accents and compatibility characters.
 
-*Insight.* Normalize form matters before comparison: NFC composes ~e~ + combining acute into ~é~; NFKC additionally folds ligatures and fullwidth letters. Casefold is the caseless comparison operation. But normalization does not unify scripts: NFKC leaves the Cyrillic ~а~ alone, so a mixed-script check or an allowlist is still required. IDNA encoding exposes the punycode form, ~xn--...~, which is what DNS actually carries.
+*Insight.* Normalization form matters before comparison: NFC composes ~e~ + combining acute into ~é~; NFKC also folds ligatures and fullwidth letters. Casefold is the caseless comparison operation. Normalization does not unify scripts: NFKC leaves the Cyrillic ~а~ alone, so a mixed-script check or allowlist is still required. Reading ~unicodedata.name(ch).split()[0]~ gives a name-prefix heuristic; ~regex~'s ~\p{Script=...}~ or an explicit allowlist gives a defensible policy. Reject the token when its scripts are not a subset of the allowlist; the block below prints the set and leaves rejection to the caller. IDNA exposes the punycode form, ~xn--...~.
 
-*Optimal.* NFC for storage, casefold for comparison, NFKC when compatibility variants must collide, plus a script check and punycode canonicalization at the boundary. Time O(n) per string.
+*Optimal.* NFC for storage, casefold for comparison, NFKC when compatibility variants must collide, plus a script check and punycode canonicalization at the boundary. For identifiers, use ~NFKC_Casefold~ rather than NFKC followed by casefold. Time O(n) per string.
 
 #+BEGIN_SRC python
 import unicodedata
@@ -615,17 +676,17 @@ print("scripts", sorted(scripts))
 : punycode b'xn--pple-43d'
 : scripts ['CYRILLIC', 'LATIN']
 
-*Interview note.* Know the IDNA version: Python's built-in ~idna~ codec follows the older IDNA2003 rules, which is why ~faß~ encodes as ~fass~; the third-party ~idna~ package implements IDNA2008 and keeps ~ß~ distinct. Browsers apply mixed-script display policies, but a server-side blocklist cannot assume the browser did the work.
+*Interview note.* Python's built-in ~idna~ codec follows IDNA2003, which is why ~faß~ encodes as ~fass~; the third-party ~idna~ package implements IDNA2008 and keeps ~ß~ distinct. Browsers apply mixed-script display policies, but a server-side blocklist cannot assume the browser did the work.
 
 * 10. Secrets and constant time
 
 *Problem.* Compare a submitted token to the stored one without leaking its prefix, and build a shell command from an untrusted argument without enabling injection.
 
-*Naive.* ~a == b~ short-circuits at the first differing byte. An attacker who can measure response time learns the matching prefix one byte at a time. Building a command with string concatenation lets ~; rm -rf /~ become a second command.
+*Naive.* ~==~ is allowed to stop early, and length is its first leak; an attacker who can measure response time learns the matching prefix one byte at a time. Building a command with string concatenation lets ~; rm -rf /~ become a second command.
 
-*Insight.* ~hmac.compare_digest~ compares equal-length byte strings in time independent of where they differ. It does not hide length, so compare a digest or HMAC when length itself is sensitive. ~shlex.quote~ wraps an argument in single quotes and escapes embedded quotes, so the shell receives one argument. Neither tool replaces a rate limit.
+*Insight.* ~hmac.compare_digest~ compares equal-length byte strings in time independent of where they differ, and rejects a non-ASCII ~str~, so pass bytes. It does not hide length, so compare a digest when length is sensitive. ~shlex.quote~ wraps an argument in single quotes, handling an embedded quote by closing, escaping, and reopening (~'a'"'"'b'~). Neither tool replaces a rate limit.
 
-*Optimal.* Constant-time comparison for secrets, argument quoting for shells, and no secret in a log; comparison and quoting are O(n) in the length of the secret or argument. The timing numbers below are illustrative; on a shared machine the absolute values move, which is exactly why the mitigation is structural rather than a threshold.
+*Optimal.* Constant-time comparison for secrets, argument quoting for shells, and no secret in a log; both are O(n) in the length of the secret or argument. The timings are illustrative; the mitigation is structural.
 
 #+BEGIN_SRC python
 import hmac
@@ -679,7 +740,7 @@ print("safe quote count", safe.count("'"))
 # The command strings are shown, never executed.
 #+END_SRC
 
-*Interview note.* Timing attacks against a network service are noisy, so interviewers accept "constant time primitive plus rate limit" as the answer; they want you to know that ~==~ is not constant time and that ~compare_digest~ rejects mixed ~str~ and ~bytes~. For shells, ask which shell: ~shlex.quote~ targets POSIX shells, not Windows ~cmd.exe~, and it is not a substitute for avoiding the shell entirely.
+*Interview note.* A network timing attack is noisy, so a constant-time primitive plus a rate limit is the accepted answer; ~==~ is not constant time. For shells, ask which shell: ~shlex.quote~ targets POSIX shells, not Windows ~cmd.exe~, and it is no substitute for avoiding the shell entirely.
 
 * 11. Capstone: brute-force windows
 
@@ -687,13 +748,24 @@ print("safe quote count", safe.count("'"))
 
 *Naive.* For each failure, scan every later failure from the same IP and count those within 60 seconds. With f failures for one IP that is O(f^2), and a single noisy scanner can produce millions.
 
-*Insight.* The events are timestamps, so sort them and maintain a deque of failures inside a sliding window. Each event enters and leaves once. The window ending at each event is the only one that can newly maximize the count, so one pass per IP is sufficient.
+*Insight.* The events are timestamps, so sort and keep a deque of failures inside a sliding window; each event enters and leaves once. Only a window ending at an event can newly maximize the count, so one pass per IP suffices.
 
-*Optimal.* Sort by timestamp, sweep with a deque, cross-check against the quadratic version on the sample. Time O(f log f) for the sort plus O(f) for the sweep; if the log is already chronological, O(f). Space O(f) worst case per IP.
+*Optimal.* Sort by timestamp, sweep with a deque, cross-check against the quadratic version on the sample. Time O(f log f) for the sort plus O(f) for the sweep; skip the sort only after verifying each per-IP list is nondecreasing. Space O(f) worst case per IP.
+
+The sweep is optimal by an exchange argument:
+
+#+BEGIN_SRC diagram
+If a window is optimal, slide its right edge right until it hits an event;
+no point leaves, so the count cannot drop. An optimum can end at an event.
+fails:  1   7   31   59        100
+@59:   [============]            4
+@100:             [============] 2
+#+END_SRC
 
 #+BEGIN_SRC python
 from collections import defaultdict, deque
 from datetime import datetime
+import ipaddress
 
 LOG = """2026-03-01T10:00:01Z 10.0.0.5 fail
 2026-03-01T10:00:03Z 10.0.0.9 fail
@@ -746,7 +818,7 @@ for ip, times in failures.items():
     if count >= 3:
         offenders.append((ip, count, start, end))
 
-offenders.sort(key=lambda row: (-row[1], row[0]))
+offenders.sort(key=lambda row: (-row[1], ipaddress.ip_address(row[0])))
 assert offenders == [
     ("10.0.0.5", 4, datetime(2026, 3, 1, 10, 0, 1), datetime(2026, 3, 1, 10, 0, 59)),
     ("10.0.0.9", 3, datetime(2026, 3, 1, 10, 0, 3), datetime(2026, 3, 1, 10, 0, 50)),
@@ -760,13 +832,13 @@ for ip, count, start, end in offenders:
 : 10.0.0.5 4 10:00:01 10:00:59
 : 10.0.0.9 3 10:00:03 10:00:50
 
-*Interview note.* The interesting choices are policy, not code: event time or ingest time, inclusive or exclusive 60-second boundary, per-IP or per-account, and what to do about clock skew and duplicate lines. State the window convention explicitly; a boundary bug changes who gets paged.
+*Interview note.* The choices are policy: event or ingest time, inclusive or exclusive boundary, per-IP or per-account, clock skew and duplicates. State the window convention; a boundary bug changes who gets paged.
 
 * Thinking in Python
 - Wire bytes stay bytes: ~bytes.split~ and bytes regexes for protocol fields; decode only what a human reads.
-- Fixed-shape records: ~str.split~ then ~Counter~; deterministic output comes from ~sorted(items)~, not set order.
-- Sliding windows over time: ~defaultdict(list)~ plus ~deque~ per key, each event entering and leaving once.
-- Grammar with quotes: a one-pass scanner, not a regex; ~csv.reader~ with ~escapechar~ is the reference for RFC 4180.
+- Fixed-shape records: ~str.split~ then ~Counter~; ~sorted~, not set order, makes output deterministic.
+- Sliding windows: ~defaultdict(list)~ plus ~deque~ per key, each event entering and leaving once.
+- Quoted grammar: a one-pass scanner; ~csv.reader~ with ~escapechar~ is the reference.
 
 * Drill
 

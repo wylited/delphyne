@@ -1,11 +1,9 @@
 #+TITLE: Trees and Heaps
 #+SUBTITLE: recursion you can defend, plus the priority queue that keeps interviews honest.
 
-A binary tree is the smallest structure where pointer discipline, recursion, and an ordering invariant meet. Interviewers use it to see whether you can state an invariant out loud, then keep it while the code branches. A heap is the same skill without pointers: an array whose indices encode a tree, maintained by two local operations.
+A binary tree is the smallest structure where pointer discipline, recursion, and an ordering invariant meet. A heap is the same skill without pointers: an array whose indices encode a tree, maintained by two local operations.
 
-This page trains four reflexes. First, every recursive function should have a contract you can state before writing it: what it returns, what it assumes, and what it leaves unchanged. Second, recursion depth is an input-dependent resource, so any parser of untrusted data needs an explicit stack. Third, a binary search tree is only fast if its shape is balanced; the invariant does not buy you a bound. Fourth, =heapq= is a min-heap of tuples, and the tuple is where most interview bugs hide.
-
-The security angle is not decorative. Serialized trees, JSON-like nested logs, and protocol messages are attacker-shaped. A recursive deserializer that trusts depth is a denial-of-service waiting for a long chain. The same reasoning applies to the recursion limit: raising it is not a fix.
+Every recursive function should have a contract you can state before writing it: what it returns, what it assumes, and what it leaves unchanged. A binary search tree is only fast if its shape is balanced; the invariant does not buy you a bound.
 
 * Nodes, insertion, and the BST invariant
 
@@ -85,13 +83,13 @@ print('all 4 checks passed')
 
 The assertions check the shape, not only the keys: ~tree.l.r.l.k == 35~ pins 35 as the left child of 40. An inorder walk that matches the sorted keys plus a bounds check is strong evidence that insertion preserved the invariant.
 
-Deletion is the operation interviewers save for the follow-up. A leaf is easy; a node with one child is replaced by that child; a node with two children is replaced by its inorder successor, the leftmost node of its right subtree. Write the successor search first, then the three cases.
+Deletion is the operation interviewers save for the follow-up. A leaf is easy; a node with one child is replaced by that child; a node with two children is replaced by its inorder successor, the leftmost node of its right subtree. The successor is the smallest key greater than the deleted one, so it keeps both subtrees ordered, and it has no left child, so you splice it out and hang its right child where it was. Write the successor search first, then the three cases.
 
 * Five traversals of one tree
 
 The problem: emit the same tree in preorder, inorder, postorder, and level order. Preorder roots the subtree before its children, inorder puts the root between the subtrees, postorder puts it last, and level order visits by depth.
 
-The naive version is the recursive one, and for preorder and postorder it is also the optimal shape. Inorder is the one that gets asked iteratively: the recursion is a stack, so replace it with a list, push every left spine, pop one node, then move to its right child. Level order needs FIFO, which is =collections.deque=; =list.pop(0)= shifts the whole list and turns an =O(n)= traversal into =O(n^2)=.
+The naive version is the recursive one, and it is the clearest, not the cheapest: the concatenation copies every partial result, so a chain costs ~O(n^2)~ and a balanced tree ~O(n log n)~. Append into one list you pass in, and the cost drops to ~O(n)~. Inorder is the one that gets asked iteratively: the recursion is a stack, so replace it with a list, push every left spine, pop one node, then move to its right child. Level order needs FIFO, which is =collections.deque=; =list.pop(0)= shifts the whole list and turns an =O(n)= traversal into =O(n^2)=.
 
 The insight to say out loud: "The call stack is data. I can make it explicit, and that is what an iterative inorder traversal is." The invariant of the iterative version is that the stack holds exactly the nodes on the path from the root to the current node whose left subtree has not been finished.
 
@@ -174,9 +172,23 @@ print('all 6 checks passed')
 
 * Validating a BST
 
-The problem: decide whether a binary tree satisfies the BST invariant. The wrong solution checks each node against its immediate children. It passes a tree whose root is 10 with left child 5 and right child 15, where 15 has left child 6: each edge is ordered, but 6 sits in the right subtree of 10. The inorder walk gives 5, 10, 6, 15, 20, which is not sorted.
+The problem: decide whether a binary tree satisfies the BST invariant. The wrong solution checks each node against its immediate children. It passes a tree whose root is 10 with left child 5 and right child 15, where 15 has left child 6 and right child 20: each edge is ordered, but 6 sits in the right subtree of 10. The inorder walk gives ~5, 10, 6, 15, 20~, which is not sorted.
 
 The insight: the constraint at a node is not "greater than my parent" but "inside the open interval set by every ancestor". Carry =(lo, hi)= down the recursion. The alternative is equally good: an inorder traversal must be strictly increasing, so keep the previous key and compare.
+
+The interval each node inherits explains why the local check misses it:
+
+#+BEGIN_SRC diagram
+             10  (-inf, +inf)
+            /                \
+     5 (-inf,10)          15 (10,+inf)
+     ok                  /            \
+                    6 (10,15)      20 (15,+inf)
+                    FAIL: 6 is not > 10
+
+A local check at 15 sees 6 < 15 and passes.
+The interval carried down from 10 is what rejects 6.
+#+END_SRC
 
 Both are =O(n)= time and =O(h)= stack. The bounds version short-circuits at the first violation; the inorder version needs the previous value and no extra list. State the duplicate policy: with strict inequalities, a duplicate is invalid; if duplicates are allowed, one side must use ~<=~ and the choice must be consistent.
 
@@ -242,11 +254,9 @@ print('all 6 checks passed')
 : duplicate rejected: True | empty accepted: True
 : all 6 checks passed
 
-The plausible bug is testing =node.left.val < node.val < node.right.val= and declaring victory. The second bug is using ~>=~ on one side by accident while claiming duplicates are rejected. Write the interval as open on both ends and say why: a key equal to an ancestor's bound belongs to the other subtree or is a duplicate, never here.
-
 * kth smallest and lowest common ancestor
 
-For kth smallest, the naive solution materializes the whole inorder list and indexes it: =O(n)= time and =O(n)= space. The insight is that inorder is a stream, so you can stop after =k= pops. The stack still costs =O(h)=, and the total is =O(h + k)=. For =k= near =n= it is still linear, but you never allocate the list.
+For kth smallest, the naive solution materializes the whole inorder list and indexes it: =O(n)= time and =O(n)= space. The insight is that inorder is a stream, so you can stop after =k= pops. Each node is pushed at most once, and ~k~ pops leave at most ~h~ nodes on the stack, so a ~k~-th query pushes at most ~h + k~ nodes. The stack still costs =O(h)=. For =k= near =n= it is still linear, but you never allocate the list.
 
 For LCA in a BST, use the ordering: starting at the root, if both keys are smaller, go left; if both are larger, go right; otherwise the current node is the split point, which is the LCA. That is =O(h)= with no parent pointers and no recursion.
 
@@ -333,13 +343,13 @@ print('all 4 checks passed')
 : LCA in tree (35,40) / (20,80): 40 / 50
 : all 4 checks passed
 
-The edge cases to say out loud: ~k <= 0~, =k= larger than the tree, one LCA key equal to the root, and one key an ancestor of the other. Both LCA functions assume both keys exist; validate membership first if the contract does not guarantee it, because =lca_bt= happily returns the single hit when one key is missing. The iterative inorder also gives you a free BST iterator: keep the stack between calls and advance one pop at a time.
+Edge cases: ~k <= 0~, =k= larger than the tree, one LCA key equal to the root, and one key an ancestor of the other. Both LCA functions assume both keys exist, and =lca_bt= returns the single hit when one is missing, so validate membership first if the contract does not. The iterative inorder is also a free BST iterator: keep the stack between calls.
 
 * Depth, diameter, and balance
 
 Maximum depth is a one-line post-order: the depth of a subtree is one plus the larger child depth. =O(n)= time, =O(h)= stack.
 
-Diameter is where the naive solution hurts. Calling =depth= at every node is =O(n^2)= on a chain, and chains are exactly what sorted insert produces. The insight is to compute the height once, bottom-up, and update a =best= value at every node with =left_height + right_height=; the path through a node uses one edge into each side. That is =O(n)= and needs one =nonlocal= variable.
+Diameter is where the naive solution hurts. Calling =depth= at every node is =O(n^2)= on a chain, and chains are exactly what sorted insert produces. Compute the height once, bottom-up, and update a =best= value at every node with =left_height + right_height=; the path through a node uses one edge into each side. The highest node of the longest path need not be the root, because a deep subtree can hold the whole path, so the answer is the maximum of ~left + right~ over every node. That is =O(n)= and needs one =nonlocal= variable.
 
 Balance has the same shape. The naive version recomputes heights and is =O(n^2)=. Return the height from the helper, and return the sentinel =-1= as soon as any subtree is unbalanced; every ancestor then propagates =-1= without further work. One number encodes both "height" and "failure", which is the trick to explain before writing it.
 
@@ -426,7 +436,7 @@ print('all 5 checks passed')
 : 299-node chain: depth 299 | balanced False
 : all 5 checks passed
 
-Diameter counts edges here. If the interviewer wants nodes, return =best + 1= for a non-empty tree and handle the empty tree separately; state which convention you chose before coding. The 299-node chain is deliberately below CPython's default recursion limit, which is the next section's problem.
+Diameter counts edges here; for nodes, return =best + 1= on a non-empty tree and handle the empty tree separately. State the convention before coding. The 299-node chain is deliberately below CPython's default recursion limit.
 
 * Serialize and deserialize
 
@@ -558,13 +568,20 @@ print('all 8 checks passed')
 : untrusted rejected: truncated / trailing / oversized
 : all 8 checks passed
 
-The Python documentation for =sys.setrecursionlimit= is blunt: a too-high limit can crash the interpreter because it lets Python exhaust the C stack. Raising the limit for untrusted input converts a clean =RecursionError= into a process-level fault. Cap the structure, use an explicit stack, and keep the recursion limit where it is.
-
-The same pattern shows up in log parsers and protocol decoders: the depth field is attacker-controlled, so validate depth before recursing into a nested object. If your format must be recursive, impose a maximum depth and a maximum node count and fail closed.
+Serialized trees, JSON-like nested logs, and protocol messages are attacker-shaped, so a recursive deserializer that trusts depth is a denial-of-service waiting for a long chain. Cap the structure, use an explicit stack, and keep the recursion limit where it is.
 
 * Level-order variants
 
 Once you can freeze a level with =len(q)=, the variants are one line each. The naive alternative is a separate DFS for every depth, which is =O(n h)=; the level loop is =O(n)=. The right side view is the last node of every level. Zigzag reverses the keys on alternate levels but never reverses the queue, because the queue must keep children in left-to-right order for the next level. Level averages sum the level and divide by its length.
+
+The loop reads =len(q)= once per level, so the snapshot is a fixed count:
+
+#+BEGIN_SRC diagram
+len(q)   pop this level   children queued   q afterwards
+  1        1              [2,3]             [2,3]
+  2        2,3            [4,5],[6]         [4,5,6]
+  3        4,5,6          none              []
+#+END_SRC
 
 All three are =O(n)= time and =O(w)= space, where =w= is the maximum width. The empty tree is the edge case that breaks list comprehensions: =levels= returns immediately, so the variants return empty lists rather than raising.
 
@@ -634,9 +651,25 @@ Do not implement zigzag by pushing children right-to-left on alternate levels an
 
 * The heap: heapq without surprises
 
-=heapq= is not a class. It is a set of functions that maintain the heap invariant on a plain list, and the invariant is only that =heap[0]= is the minimum. The rest of the list is not sorted, so never print it and expect a stable story. Use =heap[0]= to peek, =heappush= and =heappop= for =O(log n)= updates, and =heapify= to build in =O(n)=.
+=heapq= is not a class. It is a set of functions that maintain the heap invariant on a plain list, and the invariant is only that =heap[0]= is the minimum. The rest of the list is unordered.
 
-The Python documentation states that =heapify= is linear time, and the implementation gets that by sifting down from the last parent to the root instead of pushing =n= times. Pushing =n= items costs =O(n log n)=; =heapify= costs =O(n)=. If you already have the list, use =heapify=.
+The array indices encode the tree, and that encoding is what makes =heapify= cheap:
+
+#+BEGIN_SRC diagram
+index   0    1    2    3    4    5    6
+value   2    5    5   31   89   17   42
+
+                2 (0)
+             /        \
+         5 (1)         5 (2)
+        /     \       /     \
+    31 (3)  89 (4)  17 (5)  42 (6)
+
+left child 2i+1   right child 2i+2   parent (i-1)//2
+leaves are indices n//2 .. n-1, so heapify starts at n//2-1
+#+END_SRC
+
+The Python documentation states that =heapify= is linear time, and the implementation gets that by sifting down from the last parent to the root instead of pushing =n= times. Both children are already valid heaps when a sift runs, so bottom-up order fixes each subtree once. At height ~h~ at most ~ceil(n / 2^(h+1))~ nodes sit, and a sift there costs at most ~h~ swaps, so the total is at most ~n * sum(h / 2^(h+1)) + O(log^2 n) = O(n)~. Pushing ~n~ items walks a root-to-leaf path of at most ~log n~ steps per push, so it costs ~O(n log n)~. If you already have the list, use =heapify=.
 
 There is no max-heap. Negate the values, or store =(-priority, payload)=. There are also =heappushpop= and =heapreplace=, which are cheaper than a push followed by a pop because they touch one root-to-leaf path.
 
@@ -686,7 +719,7 @@ print('all 5 checks passed')
 : plain tuple with dict payload raises TypeError: True
 : all 5 checks passed
 
-Interview narration: "I keep a min-heap of size k, so the root is the smallest survivor; every larger value evicts it." That sentence explains both kth largest and top-k frequent without reciting code.
+Interview narration: "I keep a min-heap of size k, so the root is the smallest survivor; every larger value evicts it."
 
 * Selecting, merging, and streaming medians
 
@@ -694,9 +727,9 @@ For kth largest, sorting is =O(n log n)=. The insight is that you never need mor
 
 For top-k frequent, count with =Counter=, then select by =(-count, word)=. The negation turns the min-heap into a max-heap on count, and the word breaks ties deterministically. Without the tie-breaker, equal counts come out in hash order, which differs between runs and between CPython and Pyodide.
 
-For merging =k= sorted lists, the heap holds one entry per list: =(value, list_index, offset)=. Pop the smallest, append it, and push the next element from the same list. =O(N log k)= time for =N= total elements and =O(k)= heap space. The naive alternative merges the lists one at a time, which costs =O(N k)= because the accumulator is rescanned for every list. The list index is also the tie-breaker, so equal values from different lists never compare anything unorderable.
+For merging =k= sorted lists, the heap holds one entry per list: =(value, list_index, offset)=. Pop the smallest, append it, and push the next element from the same list. =O(N log k)= time for =N= total elements and =O(k)= heap space. Merging list ~i~ into an accumulator of ~i * m~ elements rescans the accumulator, so the total is ~m * (1 + 2 + ... + k) = O(N k)~. The list index is also the tie-breaker, so equal values from different lists never compare anything unorderable.
 
-The running median keeps two heaps: =low= is a max-heap of the smaller half, =high= is a min-heap of the larger half. Keep their sizes within one, and the median is the top of =low= or the average of both tops. Each add is =O(log n)=; the read is =O(1)=. If the stream also deletes values, do not rebuild; mark deletions lazily and clean the tops when they surface, comparing stable IDs rather than values.
+The running median keeps two heaps: =low= is a max-heap of the smaller half, =high= is a min-heap of the larger half. Push onto ~low~, move ~low~'s maximum to ~high~, and if ~high~ is now longer, move its minimum back. That keeps ~len(low) = len(high)~ or ~len(low) = len(high) + 1~, so an odd count puts the median on top of ~low~. Each add is =O(log n)=; the read is =O(1)=. If the stream also deletes values, do not rebuild; mark deletions lazily and clean the tops when they surface, comparing stable IDs rather than values.
 
 #+BEGIN_SRC python
 import heapq
@@ -785,13 +818,14 @@ print('all 8 checks passed')
 | BST search | O(h) | O(1) | iterative walk |
 | BST insert | O(h) | O(h) | recursive; an iterative insert uses O(1) |
 | BST build from n keys | O(n h) | O(n) | random order gives expected O(n log n) |
-| Any traversal | O(n) | O(h) | iterative inorder uses an explicit stack |
+| DFS traversals | O(n) | O(h) | pre/in/post, recursive or explicit stack |
+| Level order | O(n) | O(w) | w is the maximum width |
 | Validate BST | O(n) | O(h) | bounds or inorder |
 | kth smallest | O(h + k) | O(h) | stop after k pops |
 | LCA in BST | O(h) | O(1) | walk from the root |
 | LCA in binary tree | O(n) | O(h) | post-order |
 | Diameter, balance | O(n) | O(h) | one post-order pass |
-| Serialize | O(n) | O(n) | output is 2n + 1 tokens |
+| Serialize | O(n) | O(n) | n keys plus n+1 null markers |
 | Heapify | O(n) | O(1) | sift down from the last parent |
 | Heap push, pop | O(log n) | O(1) | one root-to-leaf path |
 | Heap peek | O(1) | O(1) | heap[0] is the minimum |
@@ -799,7 +833,7 @@ print('all 8 checks passed')
 | Merge k lists | O(N log k) | O(k) | one entry per list |
 | Running median add | O(log n) | O(n) | two heaps |
 
-Recursion depth is a resource. CPython's default limit is about 1000 frames, and each Python frame also consumes C stack. A degenerate BST built from sorted keys, or a serialized chain from an untrusted peer, will raise =RecursionError= before your algorithm finishes. =sys.setrecursionlimit= raises the Python cap, but the documentation warns that setting it too high can crash the interpreter; it does not create stack space. Prefer an iterative traversal, a randomized or balanced build, or an explicit depth limit.
+Recursion depth is a resource. CPython's default limit is about 1000 frames. Raising it does not create stack space: each frame is heap-allocated, so a deep chain turns =RecursionError= into memory pressure, and C-level recursion (=repr=, =json.dumps=) has its own limit that your value does not move. A degenerate BST built from sorted keys, or a serialized chain from an untrusted peer, raises =RecursionError= around the thousandth node. Prefer an iterative traversal, a randomized or balanced build, or an explicit depth limit.
 
 * Drill
 
@@ -811,7 +845,7 @@ Recursion depth is a resource. CPython's default limit is about 1000 frames, and
 
 * Interview notes
 
-The interviewer is testing whether you can name an invariant and keep it under branching, not whether you memorized a traversal. Expect one recursion-to-iteration conversion and one complexity question about a degenerate tree.
+The interviewer is testing whether you can name an invariant and keep it under branching. Expect one recursion-to-iteration conversion and one complexity question about a degenerate tree.
 
 The two most common self-inflicted bugs on this page: comparing only immediate children when validating a BST, and forgetting the ~#~ markers when serializing, which silently loses the shape. A third, close behind them, is printing =heap= and assuming it is sorted.
 

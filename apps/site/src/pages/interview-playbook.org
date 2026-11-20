@@ -1,20 +1,13 @@
 #+TITLE: The Interview Playbook
 #+SUBTITLE: What a Jane Street-style loop rewards, and the exact script to deliver it
 
-Jane Street publishes what it selects for: clear thinking, collaboration, and
-code you can defend — not trivia recall. Their engineering blog says the coding
-interviews themselves have not changed with the LLM era: you sit with an
-engineer, reason about a problem, and write code without assistance. The firm
-works in OCaml, but the interview is about your reasoning; Python is fine, and
-this page assumes it.
+Jane Street publishes what it selects for: clear thinking, collaboration, and code you can defend. Their engineering blog says the coding interviews have not changed with the LLM era: you sit with an engineer, reason about a problem, and write code without assistance. Jane Street's prep page says you can use any language you would like and recommends the one you know best, so Python is fine; nothing in the loop is OCaml-specific.
 
-For a cybersecurity role, the same bar applies with a different flavour. The
-work is parsing untrusted input, writing tools that survive hostile sizes and
-encodings, and explaining failure modes before they happen. Your interview
-answers should sound like an operator: bounded, explicit about assumptions,
-and honest about what breaks.
+A cybersecurity loop applies the same moves to hostile input: parsing untrusted data, writing tools that survive hostile sizes and encodings, and naming failure modes before they happen. Your answers should sound like an operator: bounded, explicit about assumptions, and honest about what breaks.
 
 * What they are actually scoring
+
+Before you read this, name the row your last practice session would have failed and what the interviewer would have seen. Then read the table for the behavior that would have fixed it.
 
 | signal | what earns it | what loses it |
 |--------|----------------|----------------|
@@ -25,34 +18,33 @@ and honest about what breaks.
 | Collaboration | Taking a hint and building on it | Defending a broken approach |
 | Testing | A deliberate test pass, not a vibe check | Changing code until the sample passes |
 
-The interviewer is deciding whether they want to debug production with you at
-3 a.m. Act like that person: calm, explicit, and willing to say "I am not sure
-yet; here is how I would find out."
+The interviewer is deciding whether they want to debug production with you. Be calm, explicit, and willing to say "I am not sure yet; here is how I would find out."
 
 * The 45-minute script
 
 | minutes | phase | what you do |
 |---------|-------|-------------|
-| 0–3 | Restate | Repeat the problem in your own words; state input, output, and one example |
-| 3–6 | Interrogate | Sizes, alphabet, duplicates, sortedness, memory limit, streaming vs batch, adversarial input |
-| 6–10 | Brute force | State the obvious solution and its complexity; do not code it yet |
-| 10–18 | Optimize | Name the repeated work, choose the structure, state the new complexity |
-| 18–33 | Code | Signature first, edge cases at the top, invariant as a comment, then the loop |
-| 33–40 | Test | Walk the sample, then empty, one element, duplicates, extreme values |
-| 40–45 | Discuss | Complexity, failure modes, what you would change at 1000× scale |
+| 0-3 | Restate | Repeat the problem in your own words; state input, output, and one example |
+| 3-6 | Interrogate | Sizes, alphabet, duplicates, sortedness, memory limit, streaming vs batch, adversarial input |
+| 6-10 | Brute force | State the obvious solution and its complexity; do not code it yet |
+| 10-18 | Optimize | Name the repeated work, choose the structure, state the new complexity |
+| 18-33 | Code | Signature first, edge cases at the top, invariant as a comment, then the loop |
+| 33-40 | Test | Walk the sample, then empty, one element, duplicates, extreme values |
+| 40-45 | Discuss | Complexity, failure modes, what you would change at 1000× scale |
 
-Do not skip the brute force aloud even when you see the optimal answer. It
-gives the interviewer a baseline and proves you can estimate cost. Then say the
-sentence they are listening for: "The inner scan is doing work the hash map has
-already done, so I can trade O(n) space for a factor of n."
+At 33, stop coding even if incomplete: run the tests you have, say what is
+missing, and discuss the fix. A tested partial beats an untested whole. If you
+have no optimal idea by 18, code the brute force and optimize only if time
+remains.
+
+Do not skip the brute force aloud even when you see the optimal answer: it gives the interviewer a baseline and proves you can estimate cost. Then say the sentence they listen for: "The inner scan is doing work the hash map has already done, so I can trade O(n) space for a factor of n."
 
 * The questions that change the algorithm
 
-Ask these before choosing an approach. Each one moves the answer:
+Ask before choosing an approach:
 
-- How large is n, and how large can it get in production? This decides whether
-  O(n log n) is fine, whether O(n) memory is allowed, and whether you need a
-  streaming answer.
+- How large is n in production? This decides whether O(n log n) fits, whether
+  O(n) memory is allowed, and whether you need streaming.
 - What is the alphabet? ASCII, bytes, Unicode, or arbitrary integers? A
   256-entry array beats a dict only when the alphabet is truly bounded.
 - Are duplicates possible, and do they need to be counted or removed?
@@ -65,23 +57,20 @@ Ask these before choosing an approach. Each one moves the answer:
   usually better.
 - What should happen on malformed input: raise, return a sentinel, or skip?
 
-Write the answers on the board as constraints. They become your complexity
-budget and your test cases.
+Write the answers as constraints; they become your complexity budget and test cases.
 
 * From thought to Python
 
-The gap between understanding an algorithm and writing it under pressure is
-mostly mechanical. Use the same four moves every time:
+Use the same four moves every time:
 
-- Choose the container first. Frequency → =dict= or =Counter=. FIFO → =deque=.
-  Ordered extremes → =heapq=. Monotone predicate → =bisect=. Index arithmetic →
-  a plain list. Naming the container out loud prevents most rewrites.
-- Write the signature and the contract. Function name, arguments, return type,
-  and a one-line docstring. Then handle empty and single-element inputs before
-  the main loop.
-- Write the invariant as a comment. "Window = s[left:right], contains no
-  duplicate" or "prefix[i] = sum of nums[:i]". If you cannot state it, you do
-  not have the algorithm yet.
+- Choose the container first. Frequency → =dict= or =Counter=; FIFO → =deque=;
+  ordered extremes → =heapq=; monotone predicate → =bisect=; index arithmetic →
+  a plain list. Naming it prevents most rewrites.
+- Write the signature, the contract, and a one-line docstring. Handle empty and
+  single-element inputs before the main loop.
+- Write the invariant as a comment: "Window = s[left:right], no duplicate", or
+  "prefix[i] = sum of nums[:i]". If you cannot state it, you do not have the
+  algorithm.
 - Code the loop, not the example. Every index must have a reason. Prefer
   =while left < right= with an explicit update over clever slicing.
 
@@ -89,21 +78,17 @@ Python details that buy or cost you a level:
 
 - =''.join(parts)= for accumulation, never =s += chunk= in a loop.
 - =a, b = b, a= swaps without a temporary.
-- =-1= as a sentinel only when the value domain cannot contain it; otherwise
-  use =None=.
-- =float('inf')= for minimization, but prefer a real first element when the
-  list can be empty.
-- Mutating a list while iterating it is a bug; iterate over a copy or build a
-  new list.
+- =-1= as a sentinel only when the domain cannot contain it; otherwise ~None~.
+- =float('inf')= for minimization, or the first element when the list may be
+  empty.
+- Mutating a list while iterating is a bug; iterate over a copy.
 - =list.pop(0)= is O(n); =deque.popleft()= is O(1).
 
 * A test harness you can write in two minutes
 
-Interviews reward a deliberate test pass. The strongest move is a differential
-test: implement the brute force you already described, generate small random
-inputs with a fixed seed, and assert both implementations agree. This catches
-the index bugs that hand-picked examples miss, and it demonstrates exactly the
-engineering instinct the role wants.
+Interviews reward a deliberate test pass. The strongest move is a differential test: implement the brute force you described, generate small random inputs with a fixed seed, and assert both agree. This catches index bugs that hand-picked examples miss.
+
+Write the brute force from the statement before the fast version, and trace the sample by hand. The harness only rules out disagreement; it cannot validate the brute force's contract.
 
 #+NAME: differential
 #+BEGIN_SRC python
@@ -146,102 +131,68 @@ print("differential + 7 edge cases passed")
 #+RESULTS:
 : differential + 7 edge cases passed
 
-Say what the harness proves: agreement on 2,400 small inputs plus the named
-edge cases. Then state the complexity of both versions. That is a complete
-answer, not a code dump.
+The harness proves agreement on 2,400 small inputs plus the named edge cases. State both complexities; that is a complete answer.
 
 * Testing order that finds real bugs
 
 - The provided example, traced by hand with the variables printed.
-- Empty input and a single element. Most index bugs die here.
-- All-equal input. Kills "unique" assumptions and infinite window loops.
-- Sorted and reverse-sorted input. Kills binary-search boundary errors.
-- Duplicates at the boundary. Kills dedupe logic that only checks neighbors.
-- Maximum size, at least mentally. Kills accidental O(n^2).
+- Empty input and a single element: most index bugs die here.
+- All-equal input: kills "unique" assumptions and infinite window loops.
+- Sorted and reverse-sorted input: kills binary-search boundary errors.
+- Duplicates at the boundary: kills dedupe logic that only checks neighbors.
+- At max n, estimate the count before coding: if n^2 > 10^7 in Pyodide, stop and change the algorithm. The count is the test, not a mental run.
 - Adversarial shape: deeply nested, very long token, malformed encoding.
 
-If the interviewer gives a hint, write it down as a test, not just a patch.
-"The window can shrink past a valid answer" becomes a case, and the fix becomes
-provable.
+A hint becomes a test, not just a patch: "the window can shrink past a valid
+answer" becomes a case, and the fix becomes provable.
 
 * Debugging under pressure
 
-- Reproduce smaller. Cut the input in half until the failure disappears; the
-  boundary is the bug.
-- Print the state, not the conclusion. Print indices and the container at the
-  top of the loop for two iterations.
-- Assert the invariant. If the window is supposed to contain unique characters,
-  assert it; the first violation tells you which update is wrong.
-- Bisect the code. Comment out the second half of the function and test the
-  first half's postcondition.
-- Say the bug out loud. "left is not advancing when the duplicate is before the
-  window" is a fix; "it is not working" is not.
+- Reproduce smaller. Halve the input until the failure disappears; the boundary is the bug.
+- Print the state, not the conclusion: indices and the container for two iterations.
+- Assert the invariant. A uniqueness assertion's first violation names the wrong update.
+- Bisect the code: comment out the second half and test the first half's postcondition.
+- Say the bug out loud. "left is not advancing when the duplicate is before the window" is a fix; "it is not working" is not.
 
-Never silently rewrite. Tell the interviewer what you believe is wrong, what
-you are changing, and what would confirm it.
+Never silently rewrite. Tell the interviewer what you believe is wrong, what you are changing, and what would confirm it.
 
 * Security-round moves
 
-Cybersecurity interviews reuse the same algorithms but change the threat model.
-Bring these reflexes:
+Cybersecurity interviews reuse these algorithms with a different threat model:
 
-- Bytes at the boundary, text in the core. Decode once, explicitly, with a
-  stated error policy; never let a length check operate on a decoded string
-  when the protocol limits bytes.
-- Never trust a declared length. Validate against the actual buffer, cap it,
-  and fail closed.
-- Bound every loop over untrusted input. A regex, parser, or recursive descent
-  needs a maximum depth, length, or time budget.
-- Prefer scanning to regex for grammars. =shlex=, =csv=, and a hand-written
-  state machine beat a clever pattern on hostile input.
-- Compare secrets with =hmac.compare_digest=, not the == operator. Explain the timing leak
-  in one sentence; do not attempt to measure it live.
-- Unicode is an attack surface. Normalize (=unicodedata.normalize('NFKC', s)=),
-  casefold for case-insensitive comparison, and remember that =len= counts code
-  points, not user-perceived characters.
-- Hashing untrusted keys is a DoS vector in general; Python randomizes string
-  hashes per process, which is why the attack is harder here. Say that you know
-  why, rather than claiming Python is immune.
-- Never =eval=, =exec=, or =pickle.loads= untrusted data. If asked to build a
-  small parser, build the parser.
+- Bytes at the boundary, text in the core. Decode once with a stated error policy; check lengths on bytes when the protocol limits bytes.
+- Never trust a declared length. Validate against the actual buffer, cap it, and fail closed.
+- Bound every loop over untrusted input: maximum depth, length, or time budget.
+- Prefer scanning to regex for grammars. =shlex=, =csv=, and a hand-written state machine beat a clever pattern. Python's =re= has no timeout or step limit; catastrophic backtracking can hang the process, so bound the input length or use a linear scanner.
+- Compare secrets with =hmac.compare_digest=. == stops at the first differing byte, so time reveals how many leading bytes matched; =compare_digest= takes the same time for equal-length inputs. Length is usually public; do not claim it is secret.
+- Unicode is an attack surface. NFC for canonical equivalence; NFKC only when compatibility folding is intended, because it can create collisions. Casefold for case-insensitive comparison. =len= counts code points, not user-perceived characters.
+- Hashing untrusted keys is a DoS vector. CPython seeds SipHash per process for =str= and =bytes=, so offline precomputation fails. Int hashes are not randomized, and other key types can still flood; say which claim you make.
+- Never =eval=, =exec=, or =pickle.loads= untrusted data. Build the parser.
 
-A useful sentence for the interviewer: "I would rather return an error for a
-malformed record than guess, because a parser that guesses is an exploit
-primitive."
+A useful sentence: "I would rather return an error for a malformed record than guess, because a parser that guesses is an exploit primitive."
 
 * When you are stuck
 
-- Restate the problem and the constraints. Half of all blocks are a
-  misread constraint.
-- Solve n = 1, then n = 2, then n = 3 by hand. The pattern usually appears at
-  n = 3.
-- Ask what the brute force repeats. The repeated work names the structure.
-- Try the complement: instead of finding the answer, find what disqualifies a
-  candidate.
-- Consider the dual problem: if the input were sorted, or reversed, or a graph,
-  what would you do? Then pay the cost to get there.
-- If still stuck, implement the brute force cleanly. A correct O(n^2) with
-  tests beats a broken O(n) and shows how you work.
+- Rewrite the constraints as numbers: n, alphabet, memory, sorted, streaming. Then solve n = 1, 2, 3 by hand; n = 3 is the first case with a middle element and two boundaries.
+- Ask what the brute force repeats; that names the structure.
+- Try the complement: find what disqualifies a candidate.
+- Consider the dual: if the input were sorted, reversed, or a graph, what then? Pay the cost to get there.
+- If still stuck, implement the brute force cleanly. A tested O(n^2) beats a broken O(n).
 
-Say "I want to think for thirty seconds" and then actually think. Silence with
-a purpose is fine; flailing is not.
+Say "I want to think for thirty seconds", then think. Silence with purpose is fine; flailing is not.
 
-* Communication anti-patterns
+* Three rules to carry in
 
-- Announcing an approach before checking the constraints.
-- Naming a library instead of the idea ("I would use a Counter" without saying
-  what is counted and why).
-- Coding for ten minutes without a word.
-- Defending a wrong answer after a hint.
-- Saying "obviously" or "just" about a step you have not verified.
-- Claiming a complexity you have not derived. If unsure, say the bound you can
-  prove and the one you suspect.
+- Before naming a library, say what it stores and its cost.
+- Before claiming a complexity, count the dominant operation. If unsure, say
+  the bound you can prove and the one you suspect.
+- When given a hint, turn it into a test.
 
 * Questions to ask them
 
 - What does the security team own end to end: detection, tooling, incident
   response, or platform hardening?
-- What does a hard day look like — a parser bug at market open, or a
+- What does a hard day look like: a parser bug at market open, or a
   long-horizon design problem?
 - How do engineers here use LLMs, and where are they not allowed?
 - What separates a good first six months from a great one on this team?
@@ -256,9 +207,7 @@ a purpose is fine; flailing is not.
 | Morning | One warm-up problem, 15 minutes, out loud | Cram trivia |
 | Before the call | Water, paper, pen, quiet room, tested audio | Rely on a new tool |
 
-On the day, the first three minutes decide the tone. Restate the problem,
-ask the two questions that matter, and state your plan. The rest is just
-careful Python.
+On the day, minutes 0 to 6 set the tone: restate the problem, then ask the two questions that matter; state your plan at Optimize. The rest is the script: brute force, code, test, discuss.
 
 * Sources
 

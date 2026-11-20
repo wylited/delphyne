@@ -16,6 +16,7 @@ pnpm dev        # http://localhost:5173
 pnpm build      # static site in apps/site/dist
 pnpm typecheck
 pnpm test
+pnpm verify     # every Python block against local CPython + lesson lint
 ```
 
 `pnpm dev` and `pnpm build` first run `scripts/sync-vendors.mjs`, which copies
@@ -50,7 +51,8 @@ fetched same-origin on the first Run.
 
 Each lesson follows the same ladder: problem → naive code and its cost →
 insight → optimal code with its invariant → asserts → interview notes →
-time-boxed drills.
+time-boxed drills. Static ASCII diagrams carry pointer state, window bounds,
+tree layout, and DP dependency structure where prose alone is slower to read.
 
 ## Authoring
 

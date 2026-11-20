@@ -1,20 +1,11 @@
 #+TITLE: Cost Models: Count Before You Code
 #+SUBTITLE: the arithmetic that stops you from writing the wrong solution.
 
-An interviewer gives you n = 200,000 and a two-second budget. Before you type,
-you need to know whether your idea costs 2e5 operations or 4e10. A stopwatch
-cannot answer that: it measures this machine, this interpreter, this cache
-state. Counting can.
+An interviewer gives you n = 200,000 and a two-second budget. Before you type, you need to know whether your idea costs 2e5 operations or 4e10. A stopwatch measures this machine and this cache state; counting does not.
 
-This page trains one habit: replace "is this fast enough?" with "how many
-primitive operations does this perform as a function of n?". You will count
-comparisons, character visits, and copied bytes; measure only to confirm the
-model; and learn where CPython's implementation quietly changes the constant.
+This page trains one habit: replace "is this fast enough?" with "how many primitive operations does this perform as a function of n?". You will count comparisons, character visits, and copied bytes, measure only to confirm the model, and find where CPython changes the constant.
 
-The running example is security-flavoured: checking tokens against an
-allowlist, building log lines, and storing a graph of hosts. Every section
-names the repeated operation that dominates, because that is the sentence an
-interviewer remembers.
+The running example is security-flavoured: checking tokens against an allowlist, building log lines, and storing a graph of hosts. Every section names the repeated operation that dominates, the sentence an interviewer remembers.
 
 * Primitive-operation counting
 
@@ -30,6 +21,11 @@ whether it is allowed. Three implementations differ only in the inner test.
 The block instruments the first two, counting one probe per element examined
 or comparison made. The set path counts one probe per lookup, which understates
 the hashing work but captures the shape: no scan over the allowlist.
+
+Before running, predict the two totals. A miss costs 21 comparisons in the
+linear scan and about 5 in binary search, so with 2,000 tokens the counts should
+be about 42,000 and 10,000. Write both numbers, then press Run and explain any
+gap.
 
 #+NAME: probe-counts
 #+BEGIN_SRC python
@@ -87,33 +83,22 @@ assert linear > binary > hashed
 :   100,000      1,600,000   10,000,000,000    5,000,000,000
 : 1,000,000     19,000,000 1,000,000,000,000  500,000,000,000
 
-The counts match the model before you run anything: 2,000 tokens times about
-21 comparisons is 42,000, and 2,000 times 4.5 is 9,000. The binary column is
-n * floor(log2 n), a lower bound; the true count uses whichever midpoints the
-data visits. The table's last column is the number of unordered pairs: that is
-what a nested loop over all pairs actually costs.
+With n = 2,000 tokens and m = 21 entries, a miss costs 21 comparisons in the
+linear scan and ceil(log2(22)) = 5 in binary search, so the totals are about
+42,000 and 10,000 (8,992 measured). The block's n log2 n column is really
+n * floor(log2 n), which uses n as the input size and is a separate growth
+reference. Its last column is the number of unordered pairs: that is what a
+nested loop over all pairs actually costs.
 
-Counts beat a stopwatch for reasoning because they are *machine-independent*
-and *composable*. If a loop body costs 3 probes and runs n times inside another
-loop of n iterations, the count is 3n². You can compare 3n² with 10n before
-writing either. Interviewers use this to check whether you will notice that
-n = 10^5 rules out the quadratic pair loop by arithmetic alone.
+Counts are machine-independent and composable. If a loop body costs 3 probes and runs n times inside another n-iteration loop, the count is 3n²; compare 3n² with 10n before writing either. Interviewers use this to check that n = 10^5 rules out the quadratic pair loop by arithmetic alone.
 
-A count is a model, not the truth: comparing two short strings and two 4 KB
-strings both count as one probe, and cache misses are invisible. That is fine
-because big-O is about growth — constants move the threshold, not the shape.
-Measure only after the shape is right.
+A count is a model: two short strings and two 4 KB strings both count as one probe, and cache misses are invisible. Big-O is about growth, so constants move the threshold, not the shape. Measure after the shape is right.
+
+Write the count as a function of n, keep the fastest-growing term, and drop its constant: 3n^2 + 5n + 7 becomes O(n^2). O(f) means at most c*f(n) for a constant c and all large n. It is an upper bound, so an O(n) algorithm is also O(n^2).
 
 * Measuring without lying to yourself
 
-When you do measure, use =time.perf_counter=, run the operation several times,
-and keep the minimum. The minimum is the run least polluted by the scheduler,
-garbage collection, and other tabs; the mean is a report on your laptop's mood.
-Warm up once so imports and lazy allocations are not charged to the first
-timed call. In Pyodide, absolute milliseconds mean little — the same loop is
-5–20x slower than CPython in this page's authoring environment. Compare two
-implementations *inside the same run* and trust the ratio; that ratio survives
-the interpreter change far better than any absolute number.
+When you measure, use =time.perf_counter=, repeat, and keep the minimum: it is the run least polluted by the scheduler and garbage collection. The mean includes those outliers. Warm up once so imports are not charged to the first call. In Pyodide the same loop is 5 to 20x slower than CPython, so compare two implementations inside one run and trust the ratio.
 
 #+NAME: membership-bench
 #+BEGIN_SRC python
@@ -173,26 +158,13 @@ boundaries, so ~"tok001" in big_str~ may be true because of a longer token that
 contains it. This is the kind of semantic bug the benchmark exposes after the
 interview has already gone wrong.
 
-The build cost is the other half of the model. A set pays O(n) hashing up front
-and then O(1) expected per lookup. If you perform only one lookup, the list
-wins; if you perform n lookups, the set's O(n) build is repaid. State both
-sides out loud: "build once, query many" is a different problem from "query
-once".
+The build cost is the other half. A set pays O(n) hashing up front, then O(1) expected per lookup. One lookup favours the list; n lookups repay the set's build. Say both sides: "build once, query many" is a different problem from "query once".
 
 * Amortized cost: the doublings are why append is cheap
 
-~list.append~ is O(1) amortized. The list keeps a capacity larger than its
-length; when it fills, CPython allocates a larger buffer and copies the
-pointers. Growth is geometric: dict tables roughly double, while CPython lists
-add about 1/8 extra per resize. Either way the total copied over n appends is a
-geometric series and therefore O(n) — under exact doubling it is < 2n — so
-expensive appends are rare enough that the average is constant.
+~list.append~ is O(1) amortized. The list keeps spare capacity; when it fills, CPython copies the pointers into a larger buffer. Growth is geometric: dict tables roughly double, lists add about 1/8. With capacity ratio r, the total copied over n appends is at most n*r/(r-1): 2n for r = 2, about 9n for r = 9/8. Both are O(n); the constant is not always 2.
 
-The block times n appends for four sizes. Linear growth keeps ns/append flat;
-a quadratic append would make it grow with n. The same geometric argument
-explains dict insertion and set.add: CPython resizes the table at roughly 6,
-11, 22, 43, 86, ... keys, rehashing every live entry each time. The exact byte
-counts differ by build; the doubling shape does not.
+The block times four sizes. Linear growth keeps ns/append flat; a quadratic append would grow with n. Dict insertion and set.add follow the same argument: CPython resizes at roughly 6, 11, 22, 43, 86, ... keys, rehashing every live entry. The byte counts differ by build; the shape does not.
 
 #+NAME: amortized-bench
 #+BEGIN_SRC python
@@ -227,23 +199,13 @@ for n in (25_000, 50_000, 100_000, 200_000):
     print(f"{n:>9,}   {t*1000:7.2f}   {t/n*1e9:9.1f}")
 #+END_SRC
 
-An interviewer is testing whether you know *why* the average is constant, not
-whether you memorized a growth factor.
+An interviewer tests whether you know why the average is constant.
 
 * The quadratic string builders
 
-Strings are immutable: ~s += piece~ creates a new string and copies the old
-characters. Copying a string of length k costs k character visits, so doing it
-n times costs 1 + 2 + ... + n = n(n+1)/2 — quadratic. At n = 40,000 that is
-800 million character copies if every append reallocates.
+Strings are immutable: ~s += piece~ copies the old characters. Copying length k costs k visits, so n appends of an m-character piece cost m(1 + 2 + ... + n) character copies, quadratic; at n = 40,000 with the 26-byte piece below that is 2 x 10^10 characters if every append reallocates.
 
-CPython has an optimization that hides this in the common local case. When the
-left operand has reference count 1 and the result is stored straight back into
-the same local, ~unicode_concatenate~ can resize the existing buffer in place
-instead of allocating and copying. The block demonstrates both facts: the
-plain loop is close to ~join~ at n = 40,000, but one extra reference to the
-string defeats the optimization and the same code becomes roughly 50x slower on
-a tenth of the input.
+CPython resizes the buffer in place when the left operand has refcount one and the result is stored back into the same local. The block shows the plain loop close to ~join~ at n = 40,000. At the same n = 4,000, the in-place path writes about 104,000 characters and the shared-reference path copies 2.1 x 10^8, a 2,000x difference; the measured ratio is smaller because allocation dominates.
 
 #+NAME: builders-bench
 #+BEGIN_SRC python
@@ -305,13 +267,7 @@ print(f"n={M}: refcount-1 += {t1*1000:.2f} ms, shared-reference += {t2*1000:.2f}
 assert via_plus(5) == via_join(5) == via_bytearray(5)
 #+END_SRC
 
-The optimization is a CPython implementation detail, documented in the
-interpreter's ~unicode_concatenate~ path and dissected on StackOverflow. It is
-fragile: a debugger, a closure, an exception traceback, or another interpreter
-can hold the second reference. The language semantics remain O(n²). An
-interviewer wants ~parts = []; append; "".join(parts)~ because the complexity
-is guaranteed and the intent is obvious, or ~bytearray~ when you are assembling
-bytes before decoding. Use ~+=~ only for a handful of pieces.
+The optimization is a CPython detail, documented in ~unicode_concatenate~. It is fragile: a debugger, a closure, a traceback, or another interpreter can hold the second reference. The language semantics remain O(n²). Prefer ~parts = []; append; "".join(parts)~, or ~bytearray~ for bytes, and use ~+=~ only for a handful of pieces.
 
 * Slicing and hidden copies
 
@@ -354,19 +310,11 @@ print("all 3 tests passed")
 : reverse s[::-1]: 6 chars copied
 : all 3 tests passed
 
-The fix is not "never slice"; it is "slice once". Reverse with one slice, then
-walk indices. Rotate a list with ~a[k:] + a[:k]~ once, not inside a loop. If a
-loop needs a shrinking view of the same data, pass indices ~(lo, hi)~ instead
-of materializing a new sequence. The same rule applies to list slices: a list
-slice copies n pointers, and a per-iteration slice copies them repeatedly.
+Slice once: reverse with one slice, then walk indices; rotate with ~a[k:] + a[:k]~ once, not in a loop. For a shrinking view, pass ~(lo, hi)~ instead of materializing a sequence.
 
 * Space complexity: the structure decides the bytes
 
-Time is only half the budget. At n = 100,000 vertices and m = 300,000 edges,
-the representation changes the answer from gigabytes to megabytes. The block
-uses a simple model: 8 bytes per pointer, 4 bytes per C integer in a packed
-array, 56 bytes per empty Python list or tuple header, and 28 bytes per Python
-int object when the values are not shared.
+Space is the other half. At n = 100,000 vertices and m = 300,000 edges, the representation changes the answer from gigabytes to megabytes. The model: 8 bytes per pointer, 4 per packed C integer, 56 per empty list or tuple header, 28 per Python int. The 28 holds only for |v| < 2^30; above that a PyLong adds 4 bytes per 30 bits, so node ids up to 10^5 fit and 64-bit packet ids do not. The 56 is ~sys.getsizeof~, including the GC header.
 
 #+NAME: space-model
 #+BEGIN_SRC python
@@ -405,29 +353,31 @@ assert adj_ints > csr
 :    10k frames, 1 KB each: 9.5 MB
 : matrix / CSR = 50,000x
 
-| structure | bytes | at n = 10^5, m = 3 * 10^5 |
-| adjacency matrix | 8 n^2 | 74.5 GB, and allocation fails |
-| adjacency list of ints | 56 + 8d + 28d per vertex | 25.9 MB |
-| CSR (offsets + targets) | 4(n+1) + 4m | 1.5 MB |
-| edge list as two arrays | 8m | 2.3 MB |
-| edge list as tuples | 56m + 56m | 36.6 MB |
+| structure | bytes | at n = 10^5, m = 3 * 10^5 (binary units) |
+| adjacency matrix | 8 n^2 | 74.5 GiB, and allocation fails |
+| adjacency list of ints | 56 + 8d + 28d per vertex | 25.9 MiB |
+| CSR (offsets + targets) | 4(n+1) + 4m | 1.5 MiB |
+| edge list as two arrays | 8m | 2.3 MiB |
+| edge list as tuples | 56m + 16m + 56m | 36.6 MiB |
 
-Recursion is a space cost too. Each Python frame holds locals and bookkeeping
-on the order of a kilobyte; 10,000 frames is already about 10 MB, and CPython's
-default recursion limit (1,000) stops you long before memory does. When an
-interviewer says "n = 10^5, recursive DFS", the stack is the reason to convert
-to an explicit list.
+The block prints MB and GB but divides by 2^20 and 2^30, so every printed MB
+is a MiB and every printed GB is a GiB: the matrix's 8e10 bytes prints as
+74.5 GB, meaning 74.5 GiB, or 80 decimal GB. Read the table in the same binary
+units.
 
-Output copies are the sneaky term. Returning ~s[::-1]~ or ~sorted(a)~ is an
-O(n) allocation that may be unavoidable; building one slice per loop is the
-same allocation repeated n times. Count allocations, not just loop iterations.
+Recursion costs stack too: each frame is about a kilobyte, so 10,000 frames is 10 MB, and CPython's default limit (1,000) stops you first. At n = 10^5, recursive DFS should become an explicit list.
+
+Count allocations per loop, not just iterations.
 
 * Cache behaviour: the constant factor you can see
 
-A Python list stores pointers, not values. A flat ~list[int]~ is an array of
-pointers to int objects; a list of two-element lists adds a container object
-and one more pointer dereference per record. The result is a measurable
-constant-factor penalty even though both are O(n).
+A Python list stores pointers. A flat ~list[int]~ is an array of pointers to int objects; a list of two-element lists adds a container and one dereference per record, a constant-factor penalty even though both are O(n). A cache line is 64 B, or 8 pointers: a flat list costs one line per eight records, while the nested form costs a 72-byte inner list (two lines) plus two ints per record.
+
+#+BEGIN_SRC diagram
+flat:   [p0][p1][p2][p3][p4][p5][p6][p7]   1 line
+nested: [p0]->[hdr|p|p]  [p1]->[hdr|p|p]
+        record = 3 objects, 2-3 lines
+#+END_SRC
 
 #+NAME: locality-bench
 #+BEGIN_SRC python
@@ -482,30 +432,24 @@ for name, fn, args in (("list of lists", sum_rows, (rows,)),
     print(f"{name:>14}: {t*1000:6.2f} ms  ({t/N*1e9:5.0f} ns/element)  {t/base:.1f}x")
 #+END_SRC
 
-The Codeforces-style packing trick — store (a, b) as ~a * BASE + b~ or
-~a << 20 | b~ and unpack with division or shifts — is a C++ memory
-optimization: it turns two 4-byte ints into one 8-byte word and improves
-locality. In Python every packed value is still a PyLong and unpacking adds
-bytecode, so it usually loses on speed. Reach for it only when a memory limit
-binds, and say why you would not use it by default.
+The Codeforces packing trick (pack (a, b) into one word and unpack with division or shifts) improves locality in C++. In Python every packed value is still a PyLong and unpacking adds bytecode, so it usually loses; use it only when a memory limit binds, and say why you would not by default.
 
 * Constraint budgeting
 
 The arithmetic you do before coding: estimate the operation count, compare it
-with the budget, and choose the complexity class. On CPython, 10^8 simple
-loop iterations is several seconds; in Pyodide, expect 5–20x that. A safe
-browser budget is around 10^7 Python-level iterations, fewer when each
-iteration slices or allocates.
+with the budget, and choose the complexity class. The plausible rate is 1.5M to 6M ops/s, which is 3M to 12M operations in 2 s; plan on 10^7 and measure whenever your count lands between 3M and 10^7. Fewer if the body slices or allocates.
 
-| n | complexity you can afford | typical pattern |
-| 20 | O(2^n), O(n!) | subset enumeration, permutations |
-| 500 | O(n^3) | Floyd–Warshall, triple loops |
-| 5,000 | O(n^2) | pair comparison, simple DP table |
-| 200,000 | O(n log n) | sort, heap, divide and conquer |
-| 2,000,000 | O(n) | one pass, hash map |
-| 10^8 | O(1) per element, tight loop | avoid in the browser |
+| n | cost | operations | 2 s budget | technique |
+|---+------+------------+------------+-----------|
+| 20 | n*2^n | 2.1e7 | over budget | subset DP: 2^n masks, n transitions each |
+| 500 | n^3 | 1.25e8 | C only | Floyd-Warshall, triple loops |
+| 5,000 | n^2 | 2.5e7 | over budget | DP table, all pairs |
+| 200,000 | n log n | 3.5e6 | fits | sort, heap, binary search |
+| 1,000,000 | n log n | 2.0e7 | over budget | sort, heap, binary search |
+| 2,000,000 | n | 2.0e6 | fits | one pass, counting sort |
 
-Say it in the interview like this: "n is 2 * 10^5, so n^2 is 4 * 10^10 and will
+10^8 iterations of anything does not fit a 2 s browser budget; use C or a
+better algorithm. Say it in the interview like this: "n is 2 * 10^5, so n^2 is 4 * 10^10 and will
 not finish; I need O(n log n) or better. I will build a dict for O(1) expected
 lookups, then make one pass." Then code. If the interviewer raises n to 10^7,
 the same arithmetic says the dict still fits but the input construction and the
@@ -548,11 +492,7 @@ output copy now matter.
 | hidden copies | audit slices, sorts, and concatenation inside loops |
 | space | name the representation and its bytes at the stated n |
 
-Two self-inflicted bugs: measuring one run and treating it as truth, and
-assuming ~+=~ is linear because it looked linear on this interpreter. One
-follow-up you should expect: "What changes if n grows by 10x?" Answer with the
-model — linear parts grow 10x, quadratic parts 100x, and the representation
-that fit at 10^5 may not fit at 10^6.
+Two bugs: measuring once and believing it, and assuming ~+=~ is linear because it looked linear. One follow-up: "What changes if n grows by 10x?" Linear parts grow 10x, quadratic parts 100x, and the representation that fit at 10^5 may not fit at 10^6.
 
 * Sources
 

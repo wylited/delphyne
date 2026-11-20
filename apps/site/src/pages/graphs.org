@@ -1,15 +1,15 @@
 #+TITLE: Graphs: BFS, DFS, Topological Order, Shortest Paths
 #+SUBTITLE: the four templates that cover almost every graph question.
 
-Almost every graph interview reduces to one of four templates: breadth-first search for unweighted distance, depth-first search for structure and cycles, topological order for dependency constraints, and Dijkstra for non-negative weights. Union-find is the fifth tool, and it answers connectivity questions that the others answer slowly.
+Almost every graph interview reduces to one of four templates: breadth-first search for unweighted distance, depth-first search for structure and cycles, topological order for dependency constraints, and Dijkstra for non-negative weights. Union-find answers the connectivity questions the others answer slowly.
 
-The skill being tested is translation, not memorization. You hear "minimum number of moves" and reach for BFS; "can all courses be finished" and reach for indegrees; "minimum cost with positive weights" and reach for a heap. The code is short once the representation and the invariant are fixed, and most bugs come from choosing the wrong template or marking visited at the wrong moment.
+You pick the template from the constraint: "minimum number of moves" is BFS, "can all courses be finished" is indegrees, "minimum cost with positive weights" is a heap. Most bugs come from the wrong template or marking visited at the wrong moment.
 
-This page uses the vocabulary of hostile input where it fits: routing tables with zero-cost links, dependency graphs from a package lock, reachability in a firewall policy, and grids parsed from logs. The constraints decide the algorithm; the algorithm decides the data structure.
+This page uses the vocabulary of hostile input where it fits: routing tables with zero-cost links, dependency graphs from a package lock, reachability in a firewall policy, and grids parsed from logs.
 
 * Representations
 
-An edge list is a list of pairs, optionally weighted. An adjacency list maps each vertex to its neighbors and is the default for sparse graphs, which is almost every graph you meet. An adjacency matrix is a =V= by =V= table with a row per source; it answers "is there an edge" in =O(1)= and wastes =O(V^2)= space.
+An edge list is a list of pairs, optionally weighted. An adjacency list maps each vertex to its neighbors and is the default for sparse graphs. An adjacency matrix is a =V= by =V= table with a row per source; it answers "is there an edge" in =O(1)= and wastes =O(V^2)= space.
 
 | Representation | Space | Edge lookup | Neighbor scan | Use when |
 |----------------+-------+-------------+---------------+---------|
@@ -18,9 +18,11 @@ An edge list is a list of pairs, optionally weighted. An adjacency list maps eac
 | Adjacency matrix | O(V^2) | O(1) | O(V) | dense graph or V small |
 | Grid | O(1) extra | O(1) | 4 or 8 | maze, image, board |
 
-A grid is an implicit graph: the cell =(r, c)= is a node and its in-bounds neighbors are edges. You never materialize the adjacency list; you compute neighbors with =(r + 1, c)=, =(r - 1, c)=, =(r, c + 1)=, =(r, c - 1)=. That is why a 1000 by 1000 maze is fine: the graph is stored in the grid itself.
+The constant is what kills the matrix: ~V = 10^4~ is ~10^8~ cells and a list of lists stores one 8-byte pointer per cell, so ~800 MB~ before any integers. A matrix is practical to about ~V = 2000~ (~4 * 10^6~ cells, ~32 MB~); the adjacency dict is fine at ~10^6~ edges.
 
-The comprehension form of an adjacency list is fine for a one-off small graph, but it rescans the edge list once per vertex and is =O(V E)=. The production form is a single pass over the edges, =O(V + E)=. Both appear below; assert that they agree.
+A grid is an implicit graph: the cell =(r, c)= is a node and its in-bounds neighbors are edges. You never materialize the adjacency list, just compute neighbors with =(r + 1, c)=, =(r - 1, c)=, =(r, c + 1)=, =(r, c - 1)=. That is why a 1000 by 1000 maze is fine.
+
+The comprehension form of an adjacency list rescans the edge list once per vertex and is =O(V E)=; the production form is a single pass, =O(V + E)=. Both appear below; assert that they agree.
 
 #+BEGIN_SRC python
 edges = [('a', 'b'), ('a', 'c'), ('b', 'd'), ('c', 'd'), ('d', 'e')]
@@ -66,15 +68,25 @@ print('all 6 checks passed')
 : matrix row b: [1, 0, 0, 1, 0]
 : all 6 checks passed
 
-For a directed graph, append only =u -> v=; for a weighted graph, store =(v, weight)= tuples. Always decide whether the graph is directed before writing the builder, because the reverse edge is the difference between a correct reachability answer and a wrong one.
+For a directed graph, append only =u -> v=; for a weighted graph, store =(v, weight)= tuples. Decide the direction before writing the builder, because the reverse edge is the difference between correct and wrong reachability.
 
 * BFS and unweighted shortest paths
 
-The problem: given a source, find the minimum number of edges to every reachable vertex. BFS processes vertices in nondecreasing distance order, so the first time a vertex is discovered, its distance is final.
+The problem: given a source, find the minimum number of edges to every reachable vertex. BFS processes vertices in nondecreasing distance order, so a vertex's first discovery fixes its distance.
 
-The naive version is a DFS that records some path; it finds a path but not the shortest one. The insight is FIFO order plus marking on enqueue: the queue holds vertices at distance =d= followed by vertices at distance =d + 1=, and marking at enqueue prevents a vertex from entering twice.
+The naive version is a DFS that records some path; it finds a path but not the shortest one. FIFO order plus marking on enqueue fixes that: the queue holds vertices at distance =d= followed by those at =d + 1=, and a vertex enters once. Marking at dequeue is the classic bug: distances still come out right on an unweighted graph, but a vertex can be enqueued once per incoming edge. On the five-node graph below, early marking makes 5 queue pushes and late marking makes 6, one extra for ~d~, the only vertex with two predecessors. On a dense graph the queue can grow toward =O(E)= entries.
 
-Marking at dequeue is the classic bug. Distances still come out right on an unweighted graph, but a vertex can be enqueued once per incoming edge: on a diamond, the early-mark version makes 5 queue pushes and the late-mark version makes 6. On a dense graph the queue can grow toward =O(E)= entries, and the extra work is avoidable.
+The five nodes sit in four layers, and the counts differ by one:
+
+#+BEGIN_SRC diagram
+layer 0   a
+layer 1   b   c
+layer 2   d          reached from b and from c
+layer 3   e
+
+mark on enqueue:  a b c d e     5 pushes
+mark on dequeue:  a b c d d e   6 pushes
+#+END_SRC
 
 #+BEGIN_SRC python
 from collections import deque
@@ -153,7 +165,7 @@ print('all 5 checks passed')
 : queue pushes, mark early / late: 5 / 6
 : all 5 checks passed
 
-Path reconstruction is the second half of BFS and the half people forget. Keep ~parent[v] = u~ when you first discover =v=, then walk parent pointers backward and reverse. The parent chain is a tree of shortest paths; it has no cycles because every parent was discovered earlier.
+Path reconstruction: keep ~parent[v] = u~ when you first discover =v=, then walk parent pointers backward and reverse. The chain has no cycles because every parent was discovered earlier.
 
 *Thinking -> Python* for graph templates:
 
@@ -236,17 +248,30 @@ print('all 7 checks passed')
 : single water cell: 0 | empty grid: 0
 : all 7 checks passed
 
-The recursion depth of =sink= is the size of the island, so a one-million-cell island would blow the stack. Convert to an explicit stack when the grid size is untrusted; the BFS version already has the right shape.
+The recursion depth of =sink= is the size of the island, up to ~O(V)~. CPython's default limit is about 1000 frames, so a 32 by 32 solid block of land is 1024 cells and already raises =RecursionError=; use an explicit stack when the grid is untrusted. The BFS version already has the right shape.
 
 * Multi-source BFS and 0-1 BFS
 
-Multi-source BFS starts with every source in the queue at distance zero. It computes the distance to the nearest source in one pass, which is exactly "time until the last fresh orange rots". The alternative, running BFS from every source, multiplies the cost by the number of sources.
+Multi-source BFS starts with every source queued at distance zero. It computes the distance to the nearest source in one pass, which is "time until the last fresh orange rots"; separate BFS runs multiply the cost by the number of sources.
 
-The implementation detail is to enqueue all sources before the loop and to record the minute on the queue entry. Marking a fresh cell when it is first reached is correct because BFS reaches it at the minimum minute. If fresh cells remain after the queue empties, the grid is disconnected and the answer is =-1=.
+Enqueue all sources first and record the minute on each queue entry. Marking a fresh cell when it is first reached is correct because BFS reaches it at the minimum minute. If fresh cells remain when the queue empties, the grid is disconnected and the answer is =-1=.
 
-0-1 BFS handles edges of weight zero or one. The invariant from cp-algorithms is the useful part: the queue never contains distances that differ by more than one, because every relaxation adds either zero or one. So you do not need a heap. A weight-zero edge goes to the front of a =deque=, a weight-one edge goes to the back, and the deque maintains the same two-level order a priority queue would.
+0-1 BFS handles edges of weight zero or one. The queue never contains distances that differ by more than one, because every relaxation adds either zero or one, and those distances appear in order, so =popleft= returns a minimum, the guarantee a heap would give. A weight-zero edge goes to the front of a =deque=, a weight-one edge goes to the back.
 
-A vertex can be improved after it was already enqueued; the old copy becomes stale. That is why 0-1 BFS checks ~if d != dist[u]: continue~ on pop instead of marking a vertex visited forever. The number of successful relaxations is =O(E)=, so the total time is =O(V + E)=, but the queue may briefly hold more than =V= entries. The cp-algorithms benchmark also notes that two plain vectors are about 1.15 times faster than a deque on small graphs; use the deque for clarity, and remember that if no edge has weight zero, ordinary BFS is simpler and faster.
+The deque keeps the two distance levels in order; the front is for weight-zero relaxations:
+
+#+BEGIN_SRC diagram
+deque invariant: at most two consecutive distances, in order
+
+ front                                        back
+ +------------------------------------------+
+ |  v(d)  v(d)  v(d)  |  w(d+1)  w(d+1)     |
+ +------------------------------------------+
+    ^ weight-0 edge -> appendleft (front)
+                          weight-1 edge -> append
+#+END_SRC
+
+A vertex can be improved after it was enqueued, and the old copy becomes stale, which is why 0-1 BFS checks ~if d != dist[u]: continue~ on pop instead of marking visited forever. Each vertex enters at most twice, once at ~d~ and once more if a zero-weight edge improves it to the current ~d~, and each pop scans one adjacency list, giving ~O(V + E)~. The queue may briefly hold more than ~V~ entries; if no edge has weight zero, ordinary BFS is simpler.
 
 #+BEGIN_SRC python
 from collections import deque
@@ -328,15 +353,15 @@ print('all 7 checks passed')
 : queue pushes for 3 vertices: 4 (one stale copy skipped)
 : all 7 checks passed
 
-=rotting_time= destroys the grid it is given. That is acceptable in a puzzle and unacceptable in a service; copy at the boundary or document the mutation. The same choice appears in the islands code, where the copy makes the contract explicit.
+=rotting_time= mutates its argument; copy at the boundary or document it.
 
 * DFS, colors, cycles, components, and bipartiteness
 
-DFS is the template for structure. Color each vertex white before it is entered, gray while its subtree is active, and black when it is finished. A directed cycle exists exactly when DFS finds an edge to a gray vertex; an edge to black is a cross edge and is harmless. The self-loop is the smallest example: the vertex is gray when it sees itself. The naive cycle test removes each edge and checks reachability, which is =O(E (V + E))=; the color pass is =O(V + E)=.
+DFS is the template for structure. Color each vertex white before it is entered, gray while its subtree is active, and black when finished. A directed cycle exists exactly when DFS finds an edge to a gray vertex; an edge to black is harmless. If a cycle exists, its first vertex entered stays gray while DFS walks the rest, so closing it means seeing gray. An edge to black means that subtree finished first, which cannot happen on a cycle through the current path. The self-loop is the smallest example. The naive test removes each edge and checks reachability, =O(E (V + E))=; the color pass is =O(V + E)=.
 
-For an undirected graph, the parent edge is not a cycle, so skip the parent and report a cycle when you meet any other visited neighbor. This is the difference between "the graph has a cycle" and "the tree has a back edge to its parent", and it is the reason copy-pasting the directed version fails.
+For an undirected graph the parent edge is not a cycle, so skip the parent and report a cycle on any other visited neighbor. Copy-pasting the directed version fails exactly here.
 
-Connected components are an outer loop over unvisited vertices plus a DFS or BFS from each. Bipartiteness is a BFS with two colors: every edge must connect opposite colors. An odd cycle makes the two requirements collide, and that is the entire proof.
+Components are an outer loop over unvisited vertices plus a DFS or BFS from each. Bipartiteness is a BFS with two colors: every edge must connect opposite colors, and an odd cycle makes the two requirements collide. Conversely, with no odd cycle, color each vertex by its BFS distance parity; any edge inside one class would close an odd cycle, so every edge joins opposite classes. Color each component separately.
 
 #+BEGIN_SRC python
 from collections import deque
@@ -444,15 +469,15 @@ print('all 10 checks passed')
 : bipartite path / triangle: True False
 : all 10 checks passed
 
-DFS recursion depth is the longest path, which is =O(V)=. A chain of a million vertices is a stack overflow, not a theoretical concern; use an explicit stack when the input is untrusted. The iterative version must push an explicit "enter" and "exit" event if you need true post-order, not merely a list of nodes.
+DFS recursion depth is the longest path, ~O(V)~. CPython's default limit is about 1000 frames, so a 1000-vertex chain already raises =RecursionError= and a 32 by 32 solid grid does too; use an explicit stack when the input is untrusted. Iterative post-order needs explicit enter and exit events, not a bare node list.
 
 * Topological order
 
-The problem: order vertices so that every directed edge =u -> v= puts =u= before =v=. It exists exactly when the directed graph has no cycle. Kahn's algorithm repeatedly removes a vertex with indegree zero. The DFS version appends a vertex after its descendants are finished and reverses the result.
+The problem: order vertices so that every directed edge =u -> v= puts =u= before =v=. It exists exactly when the directed graph has no cycle. Kahn repeatedly removes a vertex with indegree zero. The DFS version appends a vertex after its descendants finish and reverses the result.
 
-Kahn with a deque is =O(V + E)=. Replacing the deque with a heap gives the lexicographically smallest order and costs =O((V + E) log V)=. That is the version to write when the interviewer says "deterministic output" or the problem compares strings. The DFS version is also =O(V + E)= and detects a cycle with a gray edge; Kahn detects it when fewer than =V= vertices come out.
+Kahn with a deque is =O(V + E)=. Replacing the deque with a heap gives the lexicographically smallest order: ~V~ pushes and pops and one inspection per edge make the exact cost ~O(V log V + E)~, and ~(V + E) log V~ is the safe bound to quote. That is the version to write when the interviewer says "deterministic output" or the problem compares strings. The DFS version is also =O(V + E)= and detects a cycle with a gray edge; Kahn detects it when fewer than =V= vertices come out.
 
-The course-schedule assertion is the one to internalize: if the output length is not =V=, a cycle blocked some vertices. Every edge must point forward in the output, which is the invariant both implementations must satisfy.
+If the output length is not =V=, a cycle blocked some vertices. Every edge must point forward in the output, which is the invariant both implementations must satisfy.
 
 #+BEGIN_SRC python
 import heapq
@@ -545,15 +570,15 @@ print('all 7 checks passed')
 : cycle rejected by both: True True
 : all 7 checks passed
 
-The two orders differ, and both are correct. Do not assert that they are equal; assert the edge invariant. This is also why a problem that accepts any valid topological order should not be tested against one hard-coded list.
+Both orders are correct: assert the edge invariant, not one hard-coded list.
 
 * Union-find
 
-Union-find maintains disjoint sets under two operations: =find= returns a representative, and =union= merges two sets. Without compression, =find= can walk a chain of =n= parents. Path compression points every node on the search path at the root; path halving is the cheaper variant that points each node at its grandparent. Union by size attaches the smaller tree under the larger one, so the depth stays logarithmic before compression.
+Union-find keeps disjoint sets under =find= (returns a representative) and =union= (merges two). Without compression, =find= can walk a chain of =n= parents. Path compression points every node on the search path at the root; path halving points each at its grandparent. Union by size attaches the smaller tree under the larger: a node's depth grows by one only when its root is attached under another root that is at least as large, so its set size doubles each time and depth stays at most ~log2 n~.
 
-The combined structure has amortized cost =O(alpha(n))=, where =alpha= is the inverse Ackermann function. cp-algorithms notes that =alpha(n)= is at most 4 for any =n= below roughly =10^600=, so for interview purposes it is constant. Union by size without compression is =O(log n)= per operation; that is the version to use if you need to explain the bound without the Ackermann caveat.
+The =O(alpha(n))= cost is amortized: one =find= can still walk ~log n~ links; halving rewires only the path it walks, so the bound is amortized over many finds. ~m~ operations cost ~O(m * alpha(n))~, where =alpha= is the inverse Ackermann function. cp-algorithms notes that =alpha(n)= is at most 4 below roughly =10^600=, so for interviews it is constant. Union by size without compression is =O(log n)= per operation, the version to use if you want the bound without the caveat.
 
-Kruskal's algorithm sorts the edges by weight and unions the endpoints of each edge that does not create a cycle. Sorting dominates: =O(E log E)=. The component count after the loop tells you whether the graph is connected. This is the clean place to assert connectivity instead of hoping.
+Kruskal's algorithm sorts the edges by weight and unions the endpoints of each edge that does not create a cycle. Sorting dominates: =O(E log E)=. The greedy choice is safe by the cut property: when the endpoints are in different components, that edge is the lightest crossing the cut between its component and the rest, because every lighter edge was processed earlier; if a lighter edge crosses this cut, its endpoints were in different components then (components only merge), so it was unioned and cannot still cross. Every MST must contain a lightest edge across every cut. The component count after the loop tells you whether the graph is connected.
 
 #+BEGIN_SRC python
 class DSU:
@@ -633,11 +658,11 @@ The bug to avoid is comparing ~parent[a] == parent[b]~ instead of ~find(a) == fi
 
 Dijkstra computes single-source shortest paths when every edge weight is non-negative. The heap stores =(distance, vertex)=; popping the smallest entry finalizes that vertex because no later path can be shorter. The stale-entry check ~if d != dist[u]: continue~ discards older heap entries after a better path was found.
 
-The correctness proof is the sentence to say in the interview: when =u= is popped, every path to =u= that leaves the settled set must cross an edge of non-negative weight, so it cannot beat =d=. Remove non-negativity and the proof collapses. A single negative edge can make an already-finalized vertex wrong; the block below shows =b= finalized at 1 when the path =a -> c -> b= costs 0.
+The proof to say in the interview: when ~u~ is popped, ~d~ is the smallest key in the heap. Any other path to ~u~ has a first vertex ~y~ outside the settled set. Because ~y~ is unsettled, its pending key ~dist[y]~ is at least ~d~; the prefix to ~y~ costs at least ~dist[y]~, and the rest adds non-negative weights, so the whole path costs at least ~d~. No shorter path exists, and ~u~ is safe to settle. This is the only place the proof uses ~w >= 0~. In the block, ~a -> b~ is 1, ~a -> c~ is 2, and ~c -> b~ is −2, so the heap pops ~a(0)~, ~b(1)~, ~c(2)~ and ~b~ stays at 1 when the true distance is 0.
 
 Reconstruct paths with a parent map, as in BFS. Time is =O((V + E) log V)= with a binary heap and =O(V + E)= space. A negative cycle makes the answer undefined; Bellman-Ford is the tool for that case.
 
-Bellman-Ford relaxes every edge =V - 1= times and detects a negative cycle if a further pass still improves a distance. It is =O(V E)= and simple to write; SPFA is a queue-based optimization with a bad worst case, so do not present it as a guaranteed improvement.
+Bellman-Ford relaxes every edge =V - 1= times and detects a negative cycle if a further pass still improves a distance. A shortest path with no negative cycle can be taken simple, since a repeated vertex encloses a cycle of weight >= 0 you can cut, so it has at most ~V - 1~ edges, and pass ~k~ leaves all shortest paths of at most ~k~ edges. It is =O(V E)=; SPFA is a queue optimization with a bad worst case, so do not present it as a guaranteed improvement.
 
 #+BEGIN_SRC python
 import heapq
@@ -705,13 +730,13 @@ print('all 5 checks passed')
 : negative edge: dijkstra b = 1 | true b = 0
 : all 5 checks passed
 
-The =done= set is what makes the negative-edge failure explicit here. Without it, a later relaxation can push a new heap entry and the old implementation may accidentally repair =b=; with it, the settled vertex is never reopened, which is the actual invariant Dijkstra relies on. If the graph has negative weights, switch algorithms instead of adding a patch.
+The =done= set makes the negative-edge failure explicit: without it, a later relaxation can push a new heap entry and accidentally repair =b=; with it, a settled vertex is never reopened. If the graph has negative weights, switch algorithms instead of patching.
 
 * Word ladder, cloning, and grids
 
-Word ladder is BFS on an implicit graph whose vertices are strings and whose edges are one-letter mutations. Generate neighbors by replacing each position with each of 26 letters, which is =O(26 * L)= candidate strings per word and avoids comparing every pair of words. The dictionary is a =set= for =O(1)= membership, and the visited set is marked at enqueue.
+Word ladder is BFS on an implicit graph whose vertices are strings and whose edges are one-letter mutations. Generate neighbors by replacing each position with each of 26 letters, =O(26 * L)= candidates per word, and keep the dictionary as a =set= for =O(1)= membership.
 
-Clone graph is DFS with a memo. The memo must be written before recursing, otherwise a cycle sends the traversal around forever. A dictionary from old node to new node is the whole algorithm; the returned copy must share no node objects with the original.
+Clone graph is DFS with a memo written before recursing, otherwise a cycle never terminates. A dictionary from old node to new node is the whole algorithm; the copy must share no node objects with the original.
 
 Grid BFS with obstacles is the same BFS as before: cells are nodes, four neighbors are edges, and ~#~ cells are removed. Mark at enqueue and return the distance when the goal is dequeued; on an unweighted graph you may also return when it is first discovered, because the first discovery is at the minimum distance.
 
@@ -844,7 +869,7 @@ print('all 5 checks passed')
 : start is goal: 0
 : all 5 checks passed
 
-Word ladder with all shortest paths is the follow-up: store the parent list per word, then DFS the parent DAG. Cloning with a queue instead of recursion is the iterative follow-up. Grid BFS with diagonal moves is the same code with eight offsets, but the distance changes from Manhattan to Chebyshev; say which metric the problem uses.
+Word ladder with all shortest paths is the follow-up: store a parent list per word, then DFS the parent DAG. Cloning with a queue is the iterative follow-up. Grid BFS with diagonal moves uses eight offsets, and the distance changes from Manhattan to Chebyshev; say which metric the problem uses.
 
 * Decision table
 
@@ -860,8 +885,6 @@ Word ladder with all shortest paths is the follow-up: store the parent list per 
 | Minimum spanning tree | Kruskal plus DSU | O(E log E) |
 | All paths, permutations, puzzles | DFS with backtracking | exponential |
 
-The decision is driven by the edge weights and the question, not by which template you practiced last. "Shortest" with no weights is BFS. "Shortest" with positive weights is Dijkstra. "Can it be ordered" is topological sort. "Are these connected, and can I merge them" is union-find. "Enumerate everything" is DFS, and the constraint is usually small enough that exponential is intended.
-
 * Drill
 
 - *Clone graph*: given a node in a connected undirected graph, return a deep copy. Example: a triangle =1-2-3-1= must produce three new nodes with the same cycle. Constraints: up to 100 nodes. Time box 10 minutes.
@@ -872,11 +895,11 @@ The decision is driven by the edge weights and the question, not by which templa
 
 * Interview notes
 
-What is actually tested: whether you pick the template from the constraints, whether you can state the invariant (FIFO distance order, gray edge, indegree zero, settled vertex), and whether your code still works on disconnected graphs, self-loops, duplicate edges, and a single vertex.
+What is tested: picking the template from the constraints, stating the invariant (FIFO distance order, gray edge, indegree zero, settled vertex), and surviving disconnected graphs, self-loops, duplicate edges, and a single vertex.
 
-The two most common self-inflicted bugs: marking visited when a vertex is dequeued instead of enqueued, and copying the directed cycle check into an undirected graph without skipping the parent. A third is forgetting that Dijkstra needs non-negative weights and trying to patch it with a =done= flag.
+The two most common self-inflicted bugs: marking visited at dequeue instead of enqueue, and copying the directed cycle check into an undirected graph without skipping the parent. A third is patching Dijkstra with a =done= flag instead of requiring non-negative weights.
 
-Follow-up you should expect after BFS: "Now the edges have weights of 0 and 1." The answer is the deque version on this page, not Dijkstra with a heap, and the reason is the two-level distance invariant. After Dijkstra, expect "What if one weight is negative?" The answer is Bellman-Ford, plus a note that a negative cycle makes the shortest path undefined.
+Follow-up after BFS: "Now the edges have weights of 0 and 1." The deque version wins on cost: the two-level invariant makes =popleft= a valid minimum in =O(V + E)=; Dijkstra also works but pays for a heap. After Dijkstra, expect "What if one weight is negative?" The answer is Bellman-Ford, and a negative cycle makes the shortest path undefined.
 
 * Sources
 

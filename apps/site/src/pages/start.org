@@ -1,19 +1,19 @@
 #+TITLE: Start Here: Turn Thinking into Python
 #+SUBTITLE: The Jane Street cybersecurity loop, from brute force to optimal
 
-This site is a rehearsal room for one hour: a Jane Street cybersecurity interview where you write Python while someone watches you think. The work is parsing hostile input, counting things under a size limit, and explaining why your answer is fast enough.
+This site rehearses one hour of a Jane Street cybersecurity interview: you write Python while someone watches you think. The work is parsing hostile input, counting under a size limit, and explaining why the answer is fast enough.
 
-The loop rewards a fixed sequence: restate the problem and its size, say the brute force and its cost, name the structure the constraint allows, then write code that survives the edge cases. This page teaches that sequence once, end to end, and then tells you how to spend fourteen days making it automatic.
+The loop rewards one sequence: restate the problem and its size, say the brute force and its cost, name the structure the constraint allows, then write code that survives the edge cases. This page teaches that sequence once and gives you fourteen days to make it automatic.
 
-Read this page first. It explains the runtime, gives you the four questions, and works one problem at three levels so you can hear what each level sounds like out loud.
+Choose a path: 14 days, follow the plan at the end; 7 days, compress: day 1 start; day 2 python-reflexes 4 to 11 and complexity; days 3 and 4 two pages from days 3 to 6; day 5 the day-7 review; day 6 the day-13 drill set; day 7 interview-playbook and the mock; 1 hour, read the worked ladder below and do drill 1.
 
 * How this site works
 
-Every Python block here runs real CPython 3.14 in your tab: the interpreter is compiled to WebAssembly by Pyodide, and the code you type is executed. Each block gets a fresh namespace, so a block never sees another block's variables and every snippet is a complete program.
+Every Python block runs real CPython 3.14 in your tab: Pyodide compiles the interpreter to WebAssembly. Each block gets a fresh namespace, so every snippet is a complete program.
 
-- The =#+RESULTS:= lines under a block are a recording from the authoring machine. They are what you predict before pressing Run; live output replaces them.
-- Timings are browser timings. They are slower than native and drift between machines, so compare ratios between two approaches, never absolute numbers.
-- Nothing is saved. Retype solutions from memory on purpose: recognition is not recall, and the interview tests recall.
+- The =#+RESULTS:= lines record the authoring machine. Predict them before pressing Run; live output replaces them.
+- Browser timings drift, so compare ratios between two approaches, never absolute numbers.
+- Nothing is saved. Retype solutions from memory: the interview tests recall.
 
 #+BEGIN_SRC python
 words = "the quick brown fox jumps over the lazy dog".split()
@@ -29,7 +29,7 @@ print("2 tests passed")
 : 1.414214
 : 2 tests passed
 
-One minute with that block tells you the environment is honest: =sorted= is stable, =len= is O(1), and the output is what CPython produced. Change a word, run it again, and watch the recording get replaced.
+One minute with that block shows the environment is honest: the three 5-letter words stay in input order (quick, brown and jumps at word positions 1, 2 and 4), and the output is what CPython produced. Change a word, run it again, and watch the recording get replaced.
 
 * The four questions before code
 
@@ -45,11 +45,11 @@ Then ask the two questions you need answered: is the alphabet ASCII or arbitrary
 
 Say: "The obvious solution checks each character and counts it with =s.count=, which is O(n) per character, so O(n^2) time and O(1) space. It is correct; it fails at the constraint."
 
-Naming the cost of the bad solution first is a signal: you know what you are optimizing away.
+O(f(n)) bounds the operation count: at most a constant times f(n) once n is large, so constants and lower terms drop. One loop is O(n); a loop inside a loop is O(n^2). Space uses the same notation, with |S| for the character-set size.
 
 ** Let the constraint pick the structure
 
-Say: "At n up to 10^6 the budget is O(n) or O(n log n). I need one pass to count and one pass to select, so a hash map keyed by character: O(n) time, O(alphabet) space."
+Say: "At n up to 10^6 the budget is O(n); n log n only fits at 2 x 10^5. I need one pass to count and one pass to select, so a hash map keyed by character: O(n) time, O(alphabet) space."
 
 If the constraint were n <= 20 the same sentence would choose a bitmask; if it were the last 100 lines, a ring buffer. Structure follows size, not taste.
 
@@ -64,6 +64,8 @@ Write them as asserts first. Each one is a test you will not forget to run, and 
 Problem: given a string s, return the first character that appears exactly once, or None if every character repeats. In the string s = "swiss" the answer is "w": s appears three times, while w and i appear once, and w comes first. Constraints: up to 10^6 characters; lowercase ASCII in the easy version, arbitrary Unicode in the follow-up; the interview version may arrive as a stream.
 
 ** Level 1: the count inside the loop
+
+Before reading, answer this: for s = "aabb", how many character comparisons does the naive loop make before it returns None? Write your number.
 
 #+BEGIN_SRC python
 def first_unique_naive(s):
@@ -84,15 +86,17 @@ print("5 tests passed")
 : w l None
 : 5 tests passed
 
-Cost: O(n^2) time, O(1) space. The repeated operation is the scan inside =s.count=: you already looked at those characters, and you look at them again for every position. At n = 200,000 that is 4 × 10^10 character comparisons; the samples pass and the hidden test does not.
+For s = "aabb" that is 16: four positions times four comparisons in =s.count=.
 
-CPython counts a single character in a tight C loop, and shipped a change that roughly halved its cost in 3.13, so this version still looks quick at n = 2,000. The constant is small; the exponent is not. Interviewers ask this problem precisely because the stopwatch lies at toy sizes.
+Cost: O(n^2) time, O(1) space. The repeated operation is the scan inside =s.count=: you look at those characters again for every position. At n = 200,000 that is 4 × 10^10 comparisons; the samples pass and the hidden test does not.
 
-Say: "This is correct but quadratic; the repeated work is the scan I already did." Name the waste instead of apologizing for it.
+CPython counts a character in a tight C loop, and 3.13 halved its cost, so this version still looks quick at n = 2,000. The constant is small; the exponent is not. Interviewers ask this problem because the stopwatch lies at toy sizes.
+
+Say: "This is correct but quadratic; the repeated work is the scan I already did."
 
 ** Level 2: count once, then scan in order
 
-The insight: the answer depends only on total counts, so compute every count once with a hash map, then walk the string in its original order and return the first character whose count is 1. Two passes, one lookup per character, no nested loop.
+The insight: compute every count once with a hash map, then walk the original order and return the first character whose count is 1. Two passes, one lookup per character.
 
 #+BEGIN_SRC python
 from collections import Counter
@@ -117,13 +121,13 @@ print("6 tests passed")
 : w b α
 : 6 tests passed
 
-Cost: O(n) time, O(alphabet) space, where alphabet is the number of distinct characters — at most 26 for lowercase ASCII, up to the whole Unicode range in the hostile case.
+Cost: O(n) time, O(alphabet) space, where alphabet is the distinct-character count: at most 26 for lowercase ASCII, up to the Unicode range in the hostile case.
 
-The second pass over the string is optional, and the reason is worth saying. A dict preserves insertion order, which is the order in which each character was first seen, so ~next(ch for ch, c in counts.items() if c == 1)~ returns the same answer without touching the string again. What =most_common()= returns is the most frequent character — a different question, and the usual wrong answer.
+The second pass is optional: a dict preserves insertion order, the order each character was first seen, so ~next(ch for ch, c in counts.items() if c == 1)~ returns the same answer. =most_common()= returns the most frequent character, a different question and the usual wrong answer.
 
 ** Level 3: the earliest live candidate
 
-The insight: you do not need counts, only a state per character — alive (seen once) or dead (seen twice) — and the answer is the earliest alive character. Keep the first index per character plus a dead set; on a stream, keep a deque of live candidates and retire from the head the moment its count exceeds one.
+The insight: you do not need counts, only a state per character, alive (seen once) or dead (seen twice), and the answer is the earliest alive character. Keep the first index per character plus a dead set; the min scan is a deliberate alternative to relying on dict order, so the invariant is visible in the code. On a stream, keep a deque of live candidates and retire from the head the moment its count exceeds one.
 
 #+BEGIN_SRC python
 from collections import deque
@@ -161,13 +165,13 @@ print("8 cases agree")
 : ['w', None, None, 'b', None, 'z', None, 'c']
 : 8 cases agree
 
-Cost: O(n) time. The index version allocates a dict and a set of distinct characters; the streaming version allocates a count dict and a deque that holds only live candidates. Both are O(alphabet) space, and the alphabet is the thing to name: 26 for ASCII, 1.1 million code points for the hostile version, which is still O(1) in n.
+Cost: O(n) time. The index version allocates a dict and a dead set; the streaming version a count dict and a deque of live candidates. Both are O(alphabet) space: 26 for ASCII, 1.1 million code points for the hostile version, still O(1) in n.
 
-The trap: on a stream you cannot answer before EOF, because any later character can kill your candidate. "Early exit" means retiring candidates eagerly, not returning early. Say that sentence; it is the difference between someone who memorized a solution and someone who understands the invariant.
+The trap: on a stream you cannot answer before EOF. Only a later copy of the candidate can kill it. Counts never decrease, so once a count exceeds one the character stays dead, which is why the deque only moves forward. "Early exit" means retiring candidates eagerly, not returning early; say that sentence.
 
 ** Measure the ratio, not the nanoseconds
 
-The block builds a 200,000-character string from a seeded generator over a two-letter alphabet — the worst case for the naive version, because no character is ever unique and it scans every position. It times the naive version on a 4,000-character prefix (the full input would take minutes) and the linear version on both sizes.
+The block builds a 200,000-character string from a seeded generator over a two-letter alphabet, the worst case for the naive version, because no character is ever unique and it scans every position. It times the naive version on a 4,000-character prefix (the full input would take minutes) and the linear version on both sizes.
 
 #+BEGIN_SRC python
 import random
@@ -217,7 +221,7 @@ print(f"fast   n=200,000  : {t_fast*1000:7.1f} ms  ({t_fast/t_fast_small:4.0f}x 
 print(f"naive at n=200,000: about {t_naive*2500:.0f} s (50x input, 2500x work)")
 #+END_SRC
 
-Read it as three claims. At equal n the linear version is two orders of magnitude faster; at 50x the input it costs about 50x the time, not 2,500x; and the naive version's projected cost explodes quadratically. Your machine will print different milliseconds; the ratios are the evidence. If the ratio is not where the complexity says it should be, your model of the code is wrong.
+Read it as three claims: at equal n the linear version is faster by about one order of magnitude on 3.14, because =s.count= is a fast C scan; at 50x the input it costs about 50x the time, not 2,500x; the naive projection grows quadratically. Your milliseconds will differ; the ratios are the evidence. If a ratio misses the model, the model of the code is wrong.
 
 ** What the interviewer hears
 
@@ -227,43 +231,41 @@ Read it as three claims. At equal n the linear version is two orders of magnitud
 | 2 | "count once with a hash map, then select in order" | you know the standard tool |
 | 3 | "earliest live candidate; retire on the second sighting" | you reason about invariants and streams |
 
-The code barely changes between levels 2 and 3. The narration changes completely, and the narration is what gets you the next question.
-
 ** Thinking to Python
 
-- "I need counts of everything before deciding" becomes =collections.Counter= — one pass, O(distinct) space.
-- "I need the earliest item that is still alive" becomes a =deque= of candidates plus a counts dict capped at two.
+- "I need counts of everything before deciding" becomes =collections.Counter=, one pass, O(distinct) space.
+- "I need the earliest item that is still alive" becomes a =deque= of live candidates plus a counts dict.
 - "I need position, not just presence" becomes a dict of first index plus a =dead= set.
 - "I may see the input only once" becomes a single loop that never indexes backwards.
 
 * Constraint to complexity
 
-Pick the algorithm from the size, then check the constant. These are the usual budgets for a one-second limit in C++; this runtime is 30–100x slower per Python-level iteration, so treat the upper rows as targets, not promises.
+Pick the algorithm from the size, then check the constant. The budget is 2 seconds at roughly 5 million simple Python operations per second, so about 10^7 operations. Python-level loops cost tens to hundreds of times more per operation than the same loop in C; C-level calls such as ~sort~, ~str.find~, and ~s.count~ are much closer to native, so check the C-level constant separately.
 
-| n up to | Budget | Technique |
-|---------+--------+-----------|
-| 10 | n! | backtracking, permutations |
-| 20 | 2^n | subset DP over bitmasks |
-| 500 | n^3 | triple loop, Floyd-Warshall |
-| 5,000 | n^2 | DP table, all pairs |
-| 10^6 | n log n | sort, heap, binary search |
-| 10^7 | n | single pass, counting sort |
+| n | cost | operations | 2 s budget | technique |
+|---+------+------------+------------+-----------|
+| 20 | n*2^n | 2.1e7 | over budget | subset DP: 2^n masks, n transitions each |
+| 500 | n^3 | 1.25e8 | C only | Floyd-Warshall, triple loops |
+| 5,000 | n^2 | 2.5e7 | over budget | DP table, all pairs |
+| 200,000 | n log n | 3.5e6 | fits | sort, heap, binary search |
+| 1,000,000 | n log n | 2.0e7 | over budget | sort, heap, binary search |
+| 2,000,000 | n | 2.0e6 | fits | one pass, counting sort |
 
-Two consequences. An O(n^2) solution at n = 5,000 is 25 million operations: fine in C, marginal in a browser tab. And the gap that decides interviews is O(n^2) to O(n log n), not O(n log n) to O(n). State the target complexity before you write the loop; if the size is unstated, ask for it.
+Two consequences. An O(n^2) solution at n = 5,000 is 25 million Python-level iterations, which is 4 to 12 s in Pyodide, so it is over budget; in C it is about 0.03 s. The exponent decides; the constant only moves the threshold. And the gap that decides interviews is O(n^2) to O(n log n), not O(n log n) to O(n). State the target complexity before you write the loop; if the size is unstated, ask for it.
 
 * A 14-day plan
 
-Two to three hours a day: 45–60 minutes reading a page and running its blocks, 45–90 minutes on drills, 15–20 minutes of recall with the page closed. The recall column is the part people skip and the part that transfers.
+Two to three hours a day: 45 to 60 minutes reading a page and running its blocks, 45 to 90 minutes on drills, 15 to 20 minutes of recall with the page closed. The recall column is the part people skip and the part that transfers. Stop reading at 60 minutes even if unfinished; finish on the review day.
 
-| Day | Read | Drill | Recall task |
-|-----+------+-------+-------------|
-| 1 | start, python-reflexes | 45 | retype the three first-unique versions from memory |
-| 2 | complexity | 60 | state the cost of ten list and dict operations, five seconds each |
+| Day | Read | Drill (min) | Recall task |
+|-----+------+-------------+-------------|
+| 1 | start, python-reflexes sections 1 to 3 | 45 | retype the three first-unique versions from memory |
+| 2 | python-reflexes sections 4 to 11, complexity | 60 | state the cost of ten list and dict operations, five seconds each |
 | 3 | strings-fundamentals, strings-patterns | 60 | re-solve first-unique on paper, then in the editor |
 | 4 | bits-bytes | 45 | explain two's complement and the xor swap aloud |
 | 5 | arrays-windows, hashing | 75 | re-derive the sliding-window invariant with no notes |
 | 6 | stacks-queues, linked-lists | 60 | reverse a list iteratively and recursively, timed |
-| 7 | review: one problem from each of days 3–6 | 90 | explain each invariant aloud, no notes |
+| 7 | review: one problem from each of days 3 to 6 | 90 | explain each invariant aloud, no notes |
 | 8 | trees-heaps | 75 | BFS and DFS from memory, then compare the orders |
 | 9 | graphs | 75 | topological sort and cycle detection, no notes |
 | 10 | sorting-binary-search | 60 | write lower_bound and rotate-by-reversal |
@@ -272,14 +274,14 @@ Two to three hours a day: 45–60 minutes reading a page and running its blocks,
 | 13 | drills | 90 | timed set of four, no notes, then review the bugs |
 | 14 | interview-playbook, all review notes | 60 | full mock: two problems, 45 minutes, out loud |
 
-The two review days are not slack. Re-solving a problem you have already seen, from memory and under a clock, is the only practice that resembles the interview.
+The review days are not slack: re-solving a seen problem from memory and under a clock is the practice that resembles the interview.
 
 * How to know you improved
 
-- Timed re-solve: the same problem is 20% faster than two weeks ago and you reach the optimal version without a hint.
-- Explanation without notes: you can state the invariant, the complexity, and the edge cases in under a minute.
+- Timed re-solve: 20% faster than two weeks ago and optimal without a hint.
+- Explanation without notes: invariant, complexity, and edge cases in under a minute.
 - Invariant in one sentence: "the deque holds only characters seen once, in first-seen order." If you cannot name it, you memorized code.
-- Bug taxonomy: you can classify a failure as an off-by-one, an aliasing bug, a mutability bug, or a complexity bug before running anything.
+- Bug taxonomy: classify a failure as off-by-one, aliasing, mutability, or complexity before running anything.
 
 | Bug | Symptom | Catch |
 |-----+---------+-------|
@@ -304,9 +306,9 @@ The two review days are not slack. Re-solving a problem you have already seen, f
 | stating complexity while coding | the difference between levels 2 and 3 |
 | edge cases without prompting | empty input, one element, all duplicates |
 
-The two self-inflicted bugs: counting inside the loop (quadratic when a single pass would do) and returning before the input is exhausted (wrong on any stream). Both are narration failures before they are coding failures.
+Two self-inflicted bugs: counting inside the loop, and returning before the input is exhausted. Both are narration failures before coding failures.
 
-One follow-up to expect: "Now the input is 10^9 bytes and you get one pass." The answer is the streaming version with a count dict bounded by the alphabet. If the alphabet is unbounded, that dict is O(distinct) and therefore O(n) in the worst case, so the honest answer adds a spill-to-disk table or a two-pass external merge.
+One follow-up: "the input is 10^9 bytes and you get one pass." Use the streaming count dict. If the alphabet is unbounded, that dict is O(distinct), so spill counts to disk, for example hash-partitioned files scanned for a count of one. A two-pass merge needs a re-readable stream; say that you know the difference.
 
 #+BEGIN_SRC text
 https://github.com/python/cpython/blob/main/Objects/stringlib/fastsearch.h

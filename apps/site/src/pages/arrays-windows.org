@@ -1,34 +1,26 @@
 #+TITLE: Arrays, Prefix Sums, and Sliding Windows
 #+SUBTITLE: turning O(n^2) scans into one pass with an invariant.
 
-Array questions are rarely about arrays. They are about the operation you
-repeat: rescanning a range, re-adding a window, or re-checking a substring.
-The interview move is to name that repetition, then buy it down with one
-precomputed structure or one moving boundary.
+Array problems are about the operation you repeat: rescanning a range,
+re-adding a window, or re-checking a substring.
 
-This page trains four reusable shapes: prefix sums (including the version
-kept in a hash map), difference arrays, two pointers on sorted data, and
-sliding windows over a stream. Each one is a small invariant you can state
-out loud before writing code.
+Four shapes recur: prefix sums (including the map version), difference arrays,
+two pointers on sorted data, and sliding windows. Each is an invariant to
+state before writing code.
 
-The security framing is deliberate. Telemetry analysis, log scanning, packet
-counter aggregation, and alert-window detection all reduce to these loops over
-untrusted input sizes. The interviewer is checking whether your solution stays
-linear when the input is hostile, not whether you memorized a trick.
+Telemetry analysis, log scanning, packet counter aggregation, and alert-window
+detection all reduce to these loops over untrusted input sizes.
 
 * Prefix sums: pay once, query forever
 
 ** The problem and the repeated work
 
-You have a fixed array =a= of n integers and q queries of the form
-=sum(a[lo..hi])=, bounds inclusive. Example: with
-~a = [4, -2, 7, 1, 0, 5]~, the query =(1, 4)= asks for
-~-2 + 7 + 1 + 0 = 6~. With n and q both at 10^5, a per-query rescan is 10^10
-additions.
+An array =a= of n integers gets q queries =sum(a[lo..hi])=, bounds inclusive.
+For ~a = [4, -2, 7, 1, 0, 5]~, query =(1, 4)= asks for
+~-2 + 7 + 1 + 0 = 6~. With n and q at 10^5, a rescan is 10^10 additions.
 
-The obvious version is correct and too slow. Its repeated work is the sum
-itself: consecutive queries overlap, and each one re-adds elements another
-query already added.
+Overlapping queries re-add the same elements, so q queries cost up to qn
+additions.
 
 #+NAME: prefix-naive
 #+BEGIN_SRC python
@@ -48,19 +40,32 @@ print("all 3 tests passed")
 #+RESULTS:
 : all 3 tests passed
 
-Complexity: O(n) per query and O(1) extra space, so O(qn) for q queries. The
-slow operation is not the loop; it is doing the loop q times over overlapping
-data.
+Complexity: O(n) per query and O(1) extra space, so O(qn) for q queries.
 
 ** The insight
 
-A prefix array stores the answer to every query that starts at zero. Define
-~P[i] = a[0] + ... + a[i-1]~ with ~P[0] = 0~. Then any range is one
-subtraction: ~sum(a[lo..hi]) = P[hi + 1] - P[lo]~.
+A prefix array answers every query that starts at zero. Define
+~P[i] = a[0] + ... + a[i-1]~ with ~P[0] = 0~, so
+~sum(a[lo..hi]) = P[hi + 1] - P[lo]~. Expand both terms:
+~P[hi + 1] = a[0] + ... + a[hi]~ and ~P[lo] = a[0] + ... + a[lo - 1]~. The
+shared head cancels, leaving ~a[lo] + ... + a[hi]~; ~P[lo]~ is the sum
+strictly before ~lo~, which is why the left index is not shifted.
+
+The stored prefix values for the example array:
+
+#+BEGIN_SRC diagram
+a:      [ 4 | -2 |  7 |  1 |  0 |  5 ]
+index:   0    1    2    3    4    5
+
+P:      [ 0 |  4 |  2 |  9 | 10 | 10 | 15 ]
+index:   0    1    2    3    4    5    6
+
+sum(a[1..4]) = P[5] - P[1] = 10 - 4 = 6
+#+END_SRC
 
 Build costs O(n); each query costs O(1). Total O(n + q) time, O(n) space.
-The off-by-one is the whole implementation risk: =P= is one longer than =a=,
-and the right bound is exclusive inside =P=.
+The off-by-one is the risk: =P= is one longer than =a=, and the right bound is
+exclusive.
 
 #+NAME: prefix-query
 #+BEGIN_SRC python
@@ -87,16 +92,12 @@ print("all 5 tests passed")
 : all 5 tests passed
 
 Edge cases: the empty array has prefix =[0]= and admits no valid query; a
-single element is =P[1] - P[0]=. Negative values change nothing. This is the
-one place where an inclusive-right query is safe, because the prefix array
-already encodes the +1.
+single element is =P[1] - P[0]=. Negative values change nothing. An inclusive
+right bound is safe: the prefix array encodes the +1.
 
 ** Benchmark it
 
-The point is the growth rate, not the constant. Run this and compare the two
-printed times; on CPython the prefix build plus 1000 queries is typically tens
-of times faster at this size, and the ratio widens as n grows. There is
-deliberately no recorded output: timing lines are machine-dependent.
+Compare the two times; only the ratio is meaningful.
 
 #+NAME: prefix-bench
 #+BEGIN_SRC python
@@ -150,18 +151,16 @@ print(f"speedup      : {t_naive / t_fast:.1f}x")
 assert naive(a, queries) == with_prefix(a, queries)
 #+END_SRC
 
-Python's =itertools.accumulate= builds the same array in one call, but a
-manual loop is easier to defend at a whiteboard and avoids the temptation to
-treat the first element as =P[0]=.
+=itertools.accumulate= builds the same array in one call; the manual loop is
+easier to defend at a whiteboard.
 
 * Prefix sums in a dict: remove the prefix
 
 ** Count subarrays summing to k
 
-Now the array is not fixed for queries; it is one input and you must count
-contiguous subarrays whose sum equals k. Example: =[1, 1, 1]= with k = 2 has
-two subarrays, positions 0-1 and 1-2. Values may be negative, so a sliding
-window is invalid: shrinking does not reliably decrease the sum.
+Here the input is one array and you count contiguous subarrays with sum k.
+Example: =[1, 1, 1]= with k = 2 has two, positions 0-1 and 1-2. Values may be
+negative, so a sliding window is invalid: shrinking may not decrease the sum.
 
 The brute force fixes both endpoints. Complexity O(n^2), O(1) space.
 
@@ -190,15 +189,13 @@ print("all 3 tests passed")
 ** The insight
 
 A subarray sum is a difference of two prefixes:
-~sum(a[i..j]) = P[j+1] - P[i]~. Setting that equal to k and solving for the
-earlier prefix gives ~P[i] = P[j+1] - k~. Walk the array once, and for each
-right endpoint ask a dictionary: how many earlier prefixes had exactly this
-value?
+~sum(a[i..j]) = P[j+1] - P[i]~. Setting that equal to k gives
+~P[i] = P[j+1] - k~. Walk the array once; for each right endpoint ask a
+dictionary how many earlier prefixes had exactly this value.
 
-That is the "remove the prefix" insight. You are not searching subarrays; you
-are counting lookups. The dictionary maps prefix value to how many times it
-has occurred, seeded with ={0: 1}= so subarrays starting at index 0 are
-counted.
+The pass counts lookups instead of searching subarrays. The dictionary maps
+each prefix value to its occurrence count, seeded with ={0: 1}= so subarrays
+starting at index 0 are counted.
 
 #+NAME: subarray-k
 #+BEGIN_SRC python
@@ -242,13 +239,17 @@ element. The edge case that breaks the naive mental model is k = 0: you must
 look up =prefix - 0= before inserting the current prefix, otherwise the empty
 subarray counts itself.
 
+Divisibility is the same identity modulo ~k~: ~P[j + 1] - P[i]~ is a multiple
+of ~k~ exactly when ~P[j + 1] % k == P[i] % k~. Store ~prefix % k~ as the key
+instead of ~prefix~, and the same loop counts. Python's ~%~ returns a value in
+~[0, k)~ for positive ~k~, so no ~((x % k) + k) % k~ adjustment is needed.
+
 ** Zero-sum variants
 
-Two questions share the same machinery. To count zero-sum subarrays, call the
-counter with k = 0. To find the longest zero-sum subarray, keep the first
-index at which each prefix appeared; when a prefix repeats, the gap between
-occurrences is a zero-sum range. Store the earliest index, never the latest,
-or you will shorten the answer.
+To count zero-sum subarrays, call the counter with k = 0. To find the longest
+zero-sum subarray, keep the first index at which each prefix appeared; when a
+prefix repeats, the gap is a zero-sum range. Store the earliest index or you
+shorten the answer.
 
 #+NAME: zero-sum
 #+BEGIN_SRC python
@@ -284,31 +285,43 @@ print("all 6 tests passed")
 #+RESULTS:
 : all 6 tests passed
 
-Both are O(n) expected, O(n) space. An interviewer will press on the hash
-assumption: adversarial keys can force collisions and degrade a dict lookup to
-O(n), making the pass O(n^2). Python randomizes string hashes so remote
-callers cannot build that collision set in advance; the same page's hashing
-lesson covers the mechanism.
+Both are O(n) expected, O(n) space. Adversarial keys can force collisions and
+degrade each lookup to O(n), making the pass O(n^2). Python randomizes string
+hashes, so remote callers cannot precompute that collision set; the hashing
+page covers the mechanism.
 
 * Difference arrays: many updates, one rebuild
 
-You have an array of n counters and q updates of the form "add v to every
-position in =[lo, hi]=. With q = 10^5 and n = 10^5, touching every position
-per update is 10^10 writes. Example: start =[1, 2, 3, 4, 5]=, apply
-=(0, 2, +5)=, =(1, 4, -3)=, =(3, 3, +10)=, then =(0, 4, +1)=.
+An array of n counters gets q updates: add v on =[lo, hi]=. With q and n at
+10^5, touching every position per update is 10^10 writes. Start
+=[1, 2, 3, 4, 5]=, apply =(0, 2, +5)=, =(1, 4, -3)=, =(3, 3, +10)=, then
+=(0, 4, +1)=.
 
 The naive version applies each update literally; it matches the definition and
 costs O(n) per update.
 
 ** The insight
 
-Only the boundaries of a range change the difference between adjacent cells.
-Represent the answer as a difference array =D= and apply each update with two
-writes: ~D[lo] += v~ and ~D[hi + 1] -= v~. After all updates, one prefix sum
-over =D= reconstructs the result. A sentinel slot at index n absorbs the
-subtraction when hi is the last index.
+Let ~E[i] = A'[i] - A[i]~ be the total delta at each position, and ~D~ its
+difference array. Adding ~v~ on ~[lo, hi]~ leaves every interior difference
+~E[i] - E[i - 1]~ unchanged, so only ~D[lo]~ (+v) and ~D[hi + 1]~ (-v) move.
+Rebuilding is the inverse: prefix-sum ~D~ into ~E~, then add ~E~ to ~A~. A
+sentinel slot at index n absorbs the subtraction when ~hi~ is the last index.
 
 Complexity: O(1) per update, O(n) rebuild, O(n + q) total, versus O(nq).
+
+Two updates on a five-element array:
+
+#+BEGIN_SRC diagram
+A   = [ 1   2   3   4   5 ]
++5 on [0..2], -3 on [1..4]
+
+index  0   1   2   3   4   5
+D   = [ 5  -3   0  -5   0 | 3 ]   sentinel at index 5
+run = [ 5   2   2  -3  -3   0 ]
+E   = [ 5   2   2  -3  -3 ]
+A'  = [ 6   4   5   1   2 ]
+#+END_SRC
 
 #+NAME: difference-array
 #+BEGIN_SRC python
@@ -345,20 +358,18 @@ print("all 4 tests passed")
 #+RESULTS:
 : all 4 tests passed
 
-Edge cases: ~hi + 1 == n~ writes the sentinel and never needs reading; an empty
-update list leaves the array unchanged. If updates and queries interleave, a
-difference array forces a rebuild each time; the next step is a Fenwick tree,
-which answers prefix sums and point updates in O(log n).
+Edge cases: ~hi + 1 == n~ writes the sentinel, never reads it; no updates
+leaves the array unchanged. Interleaved updates and queries force a rebuild
+each time; the next step is a Fenwick tree for O(log n) prefix sums and point
+updates.
 
 * 2D prefix sums: inclusion-exclusion twice
 
-Given a matrix, answer rectangle-sum queries. The naive query sums every cell
-in the rectangle, O(rows * cols) per query, which is the repeated work the
-prefix array removes. The same "pay once" idea works
-if you store the sum of every submatrix anchored at the top-left corner:
-~P[r+1][c+1] = m[r][c] + P[r][c+1] + P[r+1][c] - P[r][c]~. The subtraction
-corrects for the top-left block counted twice. A rectangle sum from
-=(r1, c1)= to =(r2, c2)= is four corner lookups:
+Rectangle-sum queries on a matrix repeat the same sums. Store the sum of every
+submatrix anchored at the top-left corner:
+~P[r+1][c+1] = m[r][c] + P[r][c+1] + P[r+1][c] - P[r][c]~; the subtraction
+corrects the top-left block counted twice. A rectangle from =(r1, c1)= to
+=(r2, c2)= is four lookups:
 ~P[r2+1][c2+1] - P[r1][c2+1] - P[r2+1][c1] + P[r1][c1]~.
 
 Worked example, the 3x4 matrix below. Its total is 28. The submatrix formed by
@@ -400,13 +411,13 @@ print("all 5 tests passed")
 : rows 1-2, cols 1-2: 11
 : all 5 tests passed
 
-Complexity: O(rows * cols) build, O(1) per query, O(rows * cols) space. The
-edge cases are an empty matrix (return early; there is no =p[0]= to query) and
-a single-cell rectangle, where all four terms must still be applied.
+Complexity: O(rows * cols) build, O(1) per query, O(rows * cols) space. Edge
+cases: an empty matrix (return early; there is no =p[0]=) and a single-cell
+rectangle, where all four terms still apply.
 
-The inverse trick is a 2D difference array: to add v to a rectangle, touch its
-four corners, then run one 2D prefix pass. The corner signs mirror the query
-formula, which is why the two are commonly confused on a whiteboard.
+The inverse is a 2D difference array: touch the rectangle's four corners, then
+run one 2D prefix pass. The corner signs mirror the query formula, so they are
+easy to confuse.
 
 * Two pointers on sorted arrays
 
@@ -433,17 +444,15 @@ print("all 3 tests passed")
 #+RESULTS:
 : all 3 tests passed
 
-The insight: for a fixed left index, the pair sum is monotone in the right
-index. Start at both ends. If the sum is too small, the only useful move is
-~lo += 1~, because every partner of the current =lo= is no larger than the
-current =hi=. If the sum is too large, the only useful move is ~hi -= 1~.
-Each step discards one candidate permanently, so the scan is O(n).
+The insight: with the array sorted, ~a[lo] + a[hi]~ is the largest sum that
+uses ~a[lo]~. If it is below the target, no partner of ~a[lo]~ can reach the
+target, so ~lo~ is safe to drop; symmetrically for ~hi~. The interval starts
+at width ~n - 1~ and shrinks by one per iteration.
 
-Three-sum reuses this: sort, fix the first index, and two-pointer the rest.
-The outer loop is O(n); the inner scan is O(n); total O(n^2), which is optimal
-enough for the usual n <= 3000 bound. Duplicate skipping is not optional:
-skip equal fixed values, and after a hit advance both pointers past equal
-values.
+Three-sum sorts, fixes the first index, and two-pointers the rest: O(n^2),
+enough for n = 3000, where n^2 is 9 million steps. Duplicate skipping is not
+optional: skip equal fixed values, and after a hit advance both pointers past
+equal values.
 
 #+NAME: two-pointers
 #+BEGIN_SRC python
@@ -497,11 +506,10 @@ print("all 7 tests passed")
 #+RESULTS:
 : all 7 tests passed
 
-Invariant: everything strictly outside =[lo, hi]= has been ruled out for the
-current =i=. The early break on =a[i] > 0= is valid only because the array is
-sorted: three positive numbers cannot sum to zero. Indices returned refer to
-the sorted order, not the original input; if the question asks for original
-indices, sort pairs =[value, index]= and return the stored indices.
+Invariant: everything outside =[lo, hi]= is ruled out for the current =i=.
+The early break on =a[i] > 0= is valid because the array is sorted: three
+positive numbers cannot sum to zero. Indices refer to sorted order; for
+original indices, sort =[value, index]= pairs and return the stored indices.
 
 ** Four more patterns, one idea
 
@@ -583,12 +591,41 @@ print("all 9 tests passed")
 #+RESULTS:
 : all 9 tests passed
 
-Why moving the shorter wall is safe: the area is bounded by the shorter wall,
-so any pair that keeps it cannot beat the current area. Discarding it loses
-nothing. For dedupe, =k= is the length of the unique prefix already written.
-For move zeroes, =k= is the next free slot for a nonzero. For the Dutch flag,
-the invariants are =[0, low)= all zeros, =[low, mid)= all ones, and
-=(high, n)= all twos; =mid= is the unexamined frontier.
+If ~h[lo] <= h[hi]~, the current area is ~h[lo] * (hi - lo)~. Any other
+partner ~k~ with ~lo < k < hi~ gives at most
+~min(h[lo], h[k]) * (k - lo) <= h[lo] * (k - lo) < h[lo] * (hi - lo)~. So
+moving ~lo~ is safe; the mirror case moves ~hi~. A taller wall further in
+cannot compensate: the shorter wall caps the height.
+
+For dedupe, =k= is the length of the unique prefix; for move zeroes, the next
+free slot. For the Dutch flag, the invariants are =[0, low)= all zeros,
+=[low, mid)= all ones, and =(high, n)= all twos; =mid= is the unexamined
+frontier. After swapping with ~nums[high]~, do not advance ~mid~: the value
+pulled in is unclassified. After swapping with ~nums[low]~, advance both:
+~nums[low]~ held a 1 (or ~low == mid~), so ~nums[mid]~ is now 1. Advancing
+~mid~ after the high swap misclassifies that value: ~[2, 2, 0, 1]~ ends as
+~[1, 0, 2, 2]~.
+
+* Interval merging
+
+Merge overlapping half-open intervals. Sort by start and keep the current end:
+the next interval overlaps when its start is at most that end, so extend;
+otherwise emit and reset. Which endpoint decides overlap? The current end,
+because the start order is already fixed by the sort. Cost: O(n log n) to sort,
+O(n) for the output pass. Drill 6 applies the same scan.
+
+Three intervals, with starts and ends aligned:
+
+#+BEGIN_SRC diagram
+interval   start  end
+[1, 4)     1      4
+[3, 6)     3      6
+[8, 10)    8      10
+
+3 <= 4 -> merge into [1, 6)
+8 > 6  -> emit [1, 6), start [8, 10)
+result:    [1, 6)  [8, 10)
+#+END_SRC
 
 * Fixed windows: subtract what leaves
 
@@ -637,24 +674,21 @@ print("all 5 tests passed")
 
 Complexity O(n) time and O(1) extra space beyond any output array. Edge
 cases: k = n is one window; k > n is invalid; all-negative input is why
-=best= starts as the first window rather than 0. Sliding averages accumulate
-float error, so compare with a tolerance and never test exact equality.
+=best= starts as the first window. Sliding averages accumulate float error,
+so compare with a tolerance.
 
 * Dynamic windows: grow, then shrink until valid again
 
 ** Longest substring without repeating characters
 
 Example: ="abcabcbb"= gives 3 for ="abc"=; ="pwwkew"= gives 3 for ="wke"=.
-The naive version tests every substring with a set, O(n^2) or O(n^3) depending
-on how it rebuilds.
+The naive version tests every substring with a set, O(n^2).
 
-Insight: keep a window that is always valid - it contains no duplicate. Extend
-=right= by one and add the character to a set. While the set already contains
-that character, remove =s[left]= and advance =left=; the window is valid again
-when the duplicate is gone. Every index enters once and leaves at most once, so
-the scan is O(n). The dict variant stores each character's last position and
-jumps =left= past it directly: same complexity, fewer iterations, more index
-bookkeeping.
+Insight: keep a window with no duplicate. Extend =right= and add the
+character to a set; while the set contains it, remove =s[left]= and advance
+=left=. Every index enters once and leaves at most once, so the scan is O(n).
+The dict variant stores each character's last position and jumps =left= past
+it: same complexity, fewer iterations, more bookkeeping.
 
 #+NAME: longest-unique
 #+BEGIN_SRC python
@@ -708,20 +742,17 @@ print("all 12 tests passed")
 #+RESULTS:
 : all 12 tests passed
 
-The set version is the one to write first: the =while= is the literal
-translation of "shrink until valid". The =last[ch] >= left= guard in the dict
-version matters; without it, a stale occurrence from before the window can
-move =left= backwards, and the "each pointer moves forward" argument
-collapses.
+Write the set version first: the =while= is the literal translation of "shrink
+until valid". The =last[ch] >= left= guard matters; a stale occurrence from
+before the window can move =left= backwards.
 
 ** Minimum window substring and at most k distinct
 
-Minimum window containing every character of a pattern: grow until the window
-is valid (~missing == 0~), then shrink while it stays valid, recording the
-best. =need= is the per-character demand, and =missing= counts how many
-required characters are still short of it; together they are the need/have
-pair. At most k distinct: grow, and while there are more than k distinct
-characters, shrink from the left. Same invariant, different validity test.
+Minimum window containing every character of a pattern: grow until
+~missing == 0~, then shrink while valid, recording the best. =need= is the
+per-character demand; =missing= counts required characters still short. At
+most k distinct: grow, then shrink while there are more than k distinct
+values. Same invariant, different validity test.
 
 #+NAME: variable-window
 #+BEGIN_SRC python
@@ -778,20 +809,26 @@ print("all 8 tests passed")
 #+RESULTS:
 : all 8 tests passed
 
-Why the total stays linear: =left= is monotone non-decreasing, and the inner
-while loop runs at most n times across the entire outer loop. One new element
-can invalidate many positions, which is why the shrink is a =while=, not an
-=if=. Negative =need= counts in =min_window= mean surplus characters; they are
-what the shrink loop consumes.
+Why the total stays linear: =left= is monotone non-decreasing. On
+~longest_at_most_k("aabbc", 2)~, when ~c~ enters there are three distinct
+values, so one outer step forces two ~left~ moves; an =if= leaves the window
+invalid. The bound is a sum: =right= advances n times and =left= at most n
+times, so the inner body runs at most n times total.
+
+Negative =need= counts in =min_window= mean surplus characters. The test is
+~> 0~ because =need= starts as the demand: a positive count is still owed, so
+=missing= drops by one. Surplus copies push the count negative and must leave
+=missing= alone. Change it to ~>= 0~ and ~min_window("ab", "a")~ raises
+~IndexError~: the surplus ~"b"~ decrements =missing= as if required, the window
+is declared valid one character early, and the shrink loop walks past the end.
 
 ** Thinking to Python
 
-- A set answers "seen?", a dict from value to last index answers "where, so I
-  can jump =left= there".
-- =Counter= for a required multiset; a negative count is surplus, a zero count
-  with ~missing == 0~ is a satisfied requirement.
-- =len(counts)= is the number of distinct keys; delete a key when its count
-  hits zero rather than leaving a zero entry behind.
+- A set answers "seen?"; a dict from value to last index says where to jump
+  =left=.
+- =Counter= for a required multiset; a negative count is surplus.
+- =len(counts)= counts distinct keys; delete a key when its count hits zero
+  rather than leaving a zero entry.
 - Shrink with =while=, grow with the outer =for=; never recompute the window
   sum from scratch.
 
@@ -844,12 +881,10 @@ print("all 7 tests passed")
 #+RESULTS:
 : all 7 tests passed
 
-Complexity O(n) time, O(1) space. The proof of the reset is a one-liner:
-if the running prefix is negative, every extension of it is smaller than the
-extension that starts fresh. Edge cases: all-negative input must return the
-least-negative single element, not 0; tracking indices requires a separate
-=cur_lo= that moves only on reset, and =best_lo= that is copied only on a new
-maximum.
+Complexity O(n) time, O(1) space. The reset proof: if the running prefix is
+negative, every extension is smaller than starting fresh. All-negative input
+returns the least-negative element, not 0; tracking indices needs =cur_lo= on
+reset and =best_lo= on a new maximum.
 
 * Matrix traversal without a visited set
 
@@ -857,14 +892,20 @@ maximum.
 
 Spiral order keeps four boundaries: =top=, =bottom=, =left=, =right=. Walk the
 top row, right column, bottom row, left column, then shrink. A visited-set
-simulation is correct but costs O(rows * cols) extra space and hides the
-boundary invariants. The two guards
+simulation costs O(rows * cols) space and hides the invariants. The guards
 (=top <= bottom=, =left <= right=) prevent walking a single row or column
-twice on non-square matrices.
+twice. On ~[[1, 2, 3]]~ the first row is the whole matrix; drop the
+~top <= bottom~ guard and, after ~top += 1~ and ~right -= 1~, the bottom-row
+walk runs over that same row and appends ~2, 1~, giving ~[1, 2, 3, 2, 1]~.
+The ~left <= right~ guard does the same for a single column. Both sit below the
+boundary update they depend on, so they see the shrunk range.
 
-Rotation by 90 degrees clockwise is transpose plus reverse each row. Doing it
-in place uses O(1) extra space; the naive =zip(*m[::-1])= allocates a new
-matrix, which is fine unless the question forbids it.
+Rotation by 90 degrees clockwise is transpose plus reverse each row. In place
+it uses O(1) extra space; =zip(*m[::-1])= allocates a new matrix, fine unless
+forbidden. Clockwise maps ~(r, c)~ to ~(c, n - 1 - r)~; transpose gives
+~(c, r)~, and reversing row ~c~ sends column ~r~ to ~n - 1 - r~, so the
+composition matches. The transpose loop visits only ~c > r~, so each pair
+swaps once.
 
 #+NAME: spiral-rotate
 #+BEGIN_SRC python
@@ -920,16 +961,23 @@ print("all 8 tests passed")
 #+RESULTS:
 : all 8 tests passed
 
-Both are O(rows * cols). For an n x n rotation, the transpose loop visits only
-the strict upper triangle, and the reverse is O(n^2); total O(n^2) time, O(1)
-extra space.
+Both are O(rows * cols). For an n x n rotation the reverse is O(n^2); total
+O(n^2) time, O(1) extra space.
 
 ** Set matrix zeroes in O(1) space
 
 Scan for zeros, then use the first row and first column as marker arrays:
 ~m[r][0] = 0~ means row r must be zeroed, ~m[0][c] = 0~ means column c must
-be. Two booleans record whether the first row or first column originally
-contained a zero, because those cells are now doing double duty as markers.
+be. Two booleans record whether row 0 or column 0 originally held a zero,
+because those cells also hold markers.
+
+~first_row_zero~ and ~first_col_zero~ must be computed before marking: an
+interior zero writes ~m[0][c] = 0~ and makes the first row look originally
+zero. On ~[[1, 1, 1], [1, 0, 1], [1, 1, 1]]~ the late check zeroes the whole
+first row. Mark and apply in separate passes: a marker written late must still
+zero cells the scan has already passed. The apply loop writes only interior
+cells, so it never overwrites row 0 or column 0. The nests start at ~(1, 1)~,
+so a zero at ~(r, 0)~ is never copied; ~first_col_zero~ handles column 0.
 
 #+NAME: set-zeroes
 #+BEGIN_SRC python
@@ -982,13 +1030,13 @@ print("all 6 tests passed")
 : all 6 tests passed
 
 Edge cases: a zero already in the first row or column; a single row, where the
-interior loops do nothing and the boolean path does all the work; a 1x1 zero
-matrix. Complexity O(rows * cols) time, O(1) space beyond the output mutation.
+interior loops do nothing and the boolean path does the work; a 1x1 zero
+matrix. Complexity O(rows * cols) time, O(1) space beyond the mutation.
 
 * Drill
 
-Do these on a timer, state the invariant before coding, and analyze the
-complexity out loud. No solutions here.
+Do these on a timer, state the invariant, and analyze the complexity
+out loud. No solutions.
 
 - *Range sum, immutable array.* Build a structure once, then answer 10^5
   inclusive range-sum queries in O(1) each. Follow-up: what changes if updates
@@ -1029,13 +1077,13 @@ The two most common self-inflicted bugs on this page:
 - Forgetting the ={0: 1}= seed in a prefix-hash counter, so every subarray
   starting at index 0 is missed, or inserting before querying so k = 0 counts
   empty ranges.
-- Letting =left= move backward in a dynamic window by using a stale last-seen
-  index without the =last[ch] >= left= guard.
+- Letting =left= move backward by using a stale last-seen index without the
+  =last[ch] >= left= guard.
 
 Follow-up they will ask: "What if the array changes between queries?" Answer
-with the structure, not a new trick: point updates plus prefix queries need a
-Fenwick tree in O(log n), and range updates plus point queries can stay O(1)
-with a difference array.
+with the structure: point updates plus prefix queries need a Fenwick tree in
+O(log n), and range updates plus point queries can stay O(1) with a difference
+array.
 
 * Sources
 

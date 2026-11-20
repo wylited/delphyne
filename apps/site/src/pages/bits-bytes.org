@@ -1,24 +1,21 @@
 #+TITLE: Bits, Bytes, and Encodings
 #+SUBTITLE: the layer below strings, where security interviews live.
 
-Strings are a view. Underneath them are bytes; underneath bytes are bits. The
-questions in a security loop live at that lower layer: why two hex blobs differ
-by one bit, why a length field must not be trusted, why ~==~ on a session token
-is the wrong comparison, and why base64 is not encryption.
+Strings are a view; underneath are bytes, and underneath bytes, bits. The
+security questions live there: why two hex blobs differ by one bit, why a length
+field must not be trusted, why ~==~ on a session token is the wrong comparison.
 
-Python hides width. ~int~ is arbitrary precision, so there is no overflow and no
-implicit two's complement; ~bytes~ is a sequence of 0..255, not a C buffer. You
-must state where a value is 8, 16, 32 or 64 bits and where it is just a Python
-integer. Every block is standalone and deterministic.
+Python hides width. ~int~ is arbitrary precision, with no overflow and no
+implicit two's complement; ~bytes~ is a sequence of 0..255, not a C buffer. State
+where a value is 8, 16, 32 or 64 bits and where it is just an integer.
 
 * Literals and conversions
 
-Python writes integers in four bases: ~0b1010~, ~0o755~, ~0xDEAD~ and plain
-decimal, with underscores allowed anywhere. ~bin~, ~hex~ and ~oct~ return strings
-that include the prefix, and a negative number keeps its minus sign. ~int(s,
-base)~ parses; base 0 means "infer from the prefix" and rejects a leading zero
-such as ~int('010', 0)~, which is why protocol parsers should pass an explicit
-base. Format specs do the padding: ~:08b~, ~:02x~, ~:#010b~.
+Python writes integers in four bases: ~0b1010~, ~0o755~, ~0xDEAD~ and decimal.
+~bin~, ~hex~ and ~oct~ include the prefix; a negative
+keeps its sign. ~int(s, base)~ parses; base 0 infers the prefix
+and rejects a leading zero such as ~int('010', 0)~, so protocol parsers pass an
+explicit base. Format specs pad: ~:08b~, ~:02x~, ~:#010b~.
 
 #+BEGIN_SRC python
 values = [0b10110101, 0o755, 0xDEAD, 0x2A]
@@ -42,15 +39,17 @@ print('literal tests passed')
 : format/negative: 0b10110101 0x00b5 -0b101 -5
 : literal tests passed
 
-The trap is assuming ~hex(-5)~ is a byte. It returns ~'-0xb5'~: Python integers
-are sign-magnitude and unbounded. Two's complement appears only when you choose a
-width, as in ~(-5).to_bytes(1, 'big', signed=True) == b'\xfb'~. Parsing a wire
-value as ~int~ without a width loses that distinction.
+~hex(-5)~ is not a byte. It returns ~'-0x5'~: the sign is separate from the
+digits, and both are unbounded. Two's complement needs a width, as in
+~(-5).to_bytes(1, 'big', signed=True) == b'\xfb'~. Parsing a wire value without a
+width loses that. ~(256).to_bytes(1, 'big')~ raises OverflowError,
+and ~(-1).to_bytes(1, 'big')~ raises because unsigned packing rejects the sign.
+Width is chosen at the packing boundary, where C truncation becomes an
+exception.
 
 * Bit operations
 
-A mask selects or changes known positions. The four primitives below are the
-whole vocabulary; everything else is a combination.
+A mask selects or changes known positions. These four primitives cover it.
 
 #+BEGIN_SRC python
 def get_bit(x, i):    return (x >> i) & 1
@@ -62,6 +61,8 @@ def lowbit(x):
     return x & -x
 
 def popcount(x):
+    if x < 0:
+        raise ValueError('popcount needs a non-negative int')
     count = 0
     while x:
         x &= x - 1          # Brian Kernighan: delete the lowest set bit
@@ -91,24 +92,25 @@ print('bit tests passed')
 : set/clear/toggle bit 2: 10110100 10110000 10110000
 : bit tests passed
 
-~x & -x~ isolates the lowest set bit because negating an integer flips the bits
-below it and the result has exactly one bit in common. Kernighan's loop deletes
-that bit each iteration, so its cost is O(popcount), not O(width); ~int.bit_count()~
-(3.10+, and what this site's 3.14 kernel has) is the built-in. Bitwise not of
-~x~ is ~-x - 1~ on unbounded integers, so "invert a byte" is ~x ^ 0xFF~, never
-bare =~x=. Masks are the usual encoding for permission and feature flags; test
-with ~flags & FLAG~, never ~flags == FLAG~.
+~x & -x~ isolates the lowest set bit. With ~2^k~ that bit,
+~x = A * 2^(k+1) + 2^k~; in infinite two's complement ~-x = ~x + 1~ sets bit k,
+clears everything below it, and flips everything above, so ~x & -x~ keeps only
+~2^k~. Kernighan's loop deletes that bit each iteration: O(popcount), not
+O(width). ~int.bit_count()~ (3.10+) is the built-in. ~popcount~ takes a
+non-negative int; mask to width with ~x & ((1 << w) - 1)~ first. Without the
+guard, ~popcount(-1)~ never returns because ~x & (x - 1)~ stays negative, and
+~bin(v).count('1')~ counts only the magnitude's bits. "Invert a byte" is
+~x ^ 0xFF~, never bare =~x=, since ~x~ is ~-x - 1~. Test flags with
+~flags & FLAG~, never ~flags == FLAG~.
 
 * XOR identities
 
 XOR is addition without carries, so it is its own inverse: ~a ^ a == 0~,
-~a ^ 0 == a~, and the operation is commutative and associative. Two consequences
-are interview staples.
+~a ^ 0 == a~, and the operation is commutative and associative.
 
-Every element appears twice except one: XOR the whole list and the pairs cancel.
-Exactly two elements appear once: XOR the list to get ~a ^ b~, take any set bit
-with ~x & -x~, and partition the list on that bit. Each partition then contains
-one unique value, so a second XOR pass recovers both.
+Every element twice except one: XOR the list and pairs cancel. Exactly two appear
+once: XOR to get ~a ^ b~, take a set bit with ~x & -x~, partition on it. Each
+partition holds one unique value; a second XOR pass recovers both.
 
 #+BEGIN_SRC python
 def single(nums):
@@ -155,17 +157,19 @@ print('xor tests passed')
 : tuple swap: [2, 1]
 : xor tests passed
 
-The XOR swap is a trap: when ~i == j~ the three assignments operate on one cell
-and zero it. Use tuple assignment, which reads both values before writing and
-has no aliasing failure. In security code, XOR is the keystream operation:
-reusing a keystream across messages lets an attacker XOR two ciphertexts and
-cancel it, recovering plaintext structure. XOR provides no integrity.
+The XOR swap is a trap: when ~i == j~ the three assignments hit one cell,
+zeroing it. Tuple assignment reads both before writing. XOR is the keystream in
+security code: reusing it lets an attacker XOR two ciphertexts and cancel it,
+recovering plaintext structure.
 
 * Subsets by bitmask
 
-A k-bit mask has 2^k submasks. Enumerating them with ~s = (s - 1) & mask~ visits
-each exactly once, in decreasing order, and includes 0; the loop must run once
-more after ~s == 0~. This is the skeleton of every bitmask DP.
+A k-bit mask has 2^k submasks. Subtracting 1 clears the lowest set bit of ~s~
+and sets every bit below it; AND with ~mask~ keeps the largest submask strictly
+below ~s~, because every integer between has a bit outside ~mask~. The sequence
+hits each submask once, decreasing, and ends at 0; run the loop once more after
+~s == 0~. Over every mask the total is the sum of ~2^popcount~, which is ~3^k~,
+the count behind subset DPs.
 
 #+BEGIN_SRC python
 mask = 0b10110
@@ -206,25 +210,41 @@ print('subset and bitmask-dp tests passed')
 : min assignment cost: 5
 : subset and bitmask-dp tests passed
 
-In the DP, ~popcount(mask)~ is the invariant: the number of jobs already
-assigned, which is also the index of the worker choosing next. Each state tries
-every unassigned job, so time is O(2^n * n) and memory O(2^n). The alternative
-~for s in range(mask + 1): if s & mask == s~ costs O(4^k) over all masks and is
-the usual reason a solution times out.
+Workers are interchangeable before assignment, so giving the next job to worker
+~popcount(m)~ loses no solution. ~cost[popcount(m)][job]~ is well defined, and
+~worker == n~ means no worker is left. Each state tries every free job: O(2^n * n)
+time, O(2^n) memory. The alternative ~for s in range(mask + 1): if s & mask == s~
+costs O(4^k) over all masks.
 
 * bytes, bytearray, memoryview
 
 ~bytes~ is immutable and indexes to ~int~; ~bytearray~ is mutable; ~memoryview~
-is a zero-copy window over either. Slicing ~bytes~ copies; slicing a
-~memoryview~ does not, which matters when a parser walks a 10 MB packet. Integers
-and bytes convert only with an explicit endianness: ~int.from_bytes~ and
-~int.to_bytes(length, byteorder, signed=False)~. ~sys.byteorder~ is the host
-order, never a wire format.
+is a zero-copy window over either. Slicing ~bytes~ copies, slicing a ~memoryview~
+does not, which matters for a 10 MB packet. Integers and bytes
+convert only with explicit endianness: ~int.from_bytes~ and
+~int.to_bytes(length, byteorder, signed=False)~. ~sys.byteorder~ is host order,
+never a wire format.
+
+~str~ and ~bytes~ meet only through an explicit codec. ~'é'.encode('utf-8')~ is
+2 bytes, ~len('é')~ is 1; ~b'\xc3'.decode('utf-8')~ raises UnicodeDecodeError
+because the sequence is truncated, and ~errors='replace'~ substitutes U+FFFD.
+~bytes(3)~ is ~b'\x00\x00\x00'~, not digits; ~b'ab'[0]~ is 97, not ~'a'~;
+~str(b'ab')~ gives ~"b'ab'"~.
 
 ~struct~ is the layout language. ~>~ and ~!~ mean big-endian/network with no
-padding, ~<~ little-endian, and ~@~ native alignment, which can insert padding.
-A header of magic (2 bytes), version (1) and length (2) is 5 bytes on the wire
-and 6 with native alignment.
+padding, ~<~ little-endian, ~@~ native alignment with padding. A header of magic
+(2 bytes), version (1) and length (2) is 5 bytes on the wire and 6 with native
+alignment.
+
+The padding:
+
+#+BEGIN_SRC diagram
+offset 0  'P' 'X'   2s
+offset 2  version    B
+offset 3  pad        H must start on an even offset
+offset 4  length     H
+total 6;   '>2sBH' packs the same fields in 5, no pad
+#+END_SRC
 
 #+BEGIN_SRC python
 import struct
@@ -263,19 +283,17 @@ print('header tests passed')
 : ints: 258 513 0102
 : header tests passed
 
-Parsing untrusted data: check the buffer length before ~unpack~, check the magic
-before trusting any field, and check the declared length against the bytes
-actually remaining. Python raises instead of overflowing, but a length field used
-to pre-allocate or loop will still exhaust memory if it is not validated.
-~memoryview~ slices keep the whole underlying buffer alive; release them or copy
-if you retain a small piece.
+Parsing untrusted data: check the buffer length before ~unpack~, the magic before
+trusting any field, the declared length against the bytes remaining. Python
+raises instead of overflowing, but a length field used to pre-allocate or loop
+still exhausts memory. ~memoryview~ slices keep the whole buffer alive; release
+or copy them.
 
 * Hexdump
 
-~data.hex()~ gives digits but no offsets, no grouping and no ASCII gutter, which
-is what you need when triaging a binary. A hexdump is a fixed-width table: 16
-bytes per row, an 8-digit offset, 47 characters of hex (16 groups of two digits
-plus 15 spaces), then printable bytes or a dot.
+~data.hex()~ gives digits but no offsets, grouping or ASCII gutter. A hexdump
+is fixed-width: 16 bytes per row, an 8-digit offset, 47 characters of
+hex, then printable bytes or a dot.
 
 #+BEGIN_SRC python
 def hexdump(data):
@@ -303,23 +321,24 @@ print('hexdump tests passed')
 : bytes: 33
 : hexdump tests passed
 
-The last row is short and must still align: ~ljust(47)~, not a fixed number of
-spaces per byte. Cost is O(n) time and O(n) output; for a stream, print each
-16-byte chunk as it arrives and keep a running offset. Never write raw bytes to a
-terminal: control sequences and escape characters can reprogram it, which is why
-the gutter shows ~.~ for everything outside 0x20..0x7E.
+The last row must still align: ~ljust(47)~, not a fixed count per byte. Cost is
+O(n); for a stream, print each 16-byte chunk with a running offset. Never write
+raw bytes to a terminal; control sequences can reprogram it, hence the ~.~ gutter
+outside 0x20..0x7E.
 
 * Base64
 
-Base64 maps 3 bytes (24 bits) to 4 characters (6 bits each) over a 64-symbol
-alphabet. One leftover byte becomes two characters plus ~==~; two leftover bytes
-become three characters plus ~=~. The output is 4/3 the input, and it is an
-encoding, not encryption or integrity protection.
+Base64 maps 3 bytes (24 bits) to 4 characters (6 bits each). One
+leftover byte becomes two characters plus ~==~; two become three plus ~=~. Output
+is ~4 * ceil(n / 3)~ characters: exactly 4/3 the input when ~n % 3 == 0~, and up
+to one padding group more otherwise (one byte encodes to four characters). It is
+an encoding, not encryption or integrity protection.
 
-The obvious implementation builds a bit string and slices it, which is slow and
-allocates per character. The direct form accumulates a 24-bit integer per
-3-byte chunk and reads four 6-bit fields. Decoding reverses it, accumulating
-6-bit groups and emitting a byte whenever 8 bits are available.
+Building a bit string allocates per character. The direct form
+accumulates a 24-bit integer per 3-byte chunk and reads four 6-bit fields.
+Decoding accumulates 6-bit groups, emits a byte whenever 8 bits are available,
+then masks the accumulator to the ~nbits~ low bits. Skipping the mask keeps every
+group read, so shifting it makes decode O(n^2) time and memory.
 
 #+BEGIN_SRC python
 import base64
@@ -338,6 +357,8 @@ def b64encode(data):
 
 def b64decode(text):
     text = text.rstrip('=')
+    if len(text) % 4 == 1:
+        raise ValueError('invalid base64 length')
     bits = nbits = 0
     out = bytearray()
     for ch in text:
@@ -346,6 +367,7 @@ def b64decode(text):
         if nbits >= 8:
             nbits -= 8
             out.append((bits >> nbits) & 0xff)
+            bits &= (1 << nbits) - 1
     return bytes(out)
 
 for raw in (b'', b'M', b'Ma', b'Man', b'hello, bits!'):
@@ -370,20 +392,23 @@ print('base64 tests passed')
 : url-safe: -_8= -_8=
 : base64 tests passed
 
-The URL-safe alphabet replaces ~+~ and ~/~ with ~-~ and ~_~ because both are
-legal in URLs; padding is often stripped there, so a decoder must accept both
-forms. A strict decoder also rejects non-zero unused trailing bits, otherwise
-the same bytes have many encodings and signature checks over the text become
-bypassable. Our ~b64decode~ raises ~ValueError~ on unknown characters through
-~ALPHABET.index~; production code should say so explicitly.
+The URL-safe alphabet swaps ~+~ and ~/~ for ~-~ and ~_~; padding is often
+stripped, so a decoder accepts both forms. A length of 1 mod 4 cannot come from
+any byte string, so ~b64decode('A')~ raises ~ValueError~. A strict decoder also
+rejects non-zero unused trailing bits, otherwise the same bytes have many
+encodings and text signatures become bypassable. Our decoder raises on unknown
+characters through ~ALPHABET.index~.
 
 * Checksums
 
-CRC-32 detects accidental corruption: a polynomial division over GF(2) with a
-fixed 32-bit remainder. ~zlib.crc32~ and ~binascii.crc32~ are the same function,
-and the standard check value for ~b'123456789'~ is 0xCBF43926. Adler-32 is two
-modular sums (low 16 bits hold the sum of bytes, high 16 the sum of prefix sums), cheaper
-but weaker.
+CRC-32 is polynomial division over GF(2) with a 32-bit remainder;
+~zlib.crc32~ and ~binascii.crc32~ agree, and the check value for
+~b'123456789'~ is 0xCBF43926. Adler-32 is two sums modulo 65521, ~A~ low and ~B~
+high: cheaper but weaker. 65521 is the largest prime below ~2^16~, so both fit
+16 bits. ~A~ is 1 plus the byte sum; ~B~ is the sum of every intermediate ~A~,
+so ~B = L + sum (L-i)*d_i~. A swap of bytes ~i~ and ~j~ changes ~B~ by
+~(j-i)*(d_j-d_i)~ and leaves ~A~ alone, so a gap of exactly 65521 is invisible:
+~data[5], data[65526] = data[65526], data[5]~ keeps ~zlib.adler32~.
 
 #+BEGIN_SRC python
 import zlib
@@ -423,28 +448,28 @@ print('rolling adler matches zlib on all windows')
 : adler32 123456789: 0x91e01de
 : rolling adler matches zlib on all windows
 
-Neither checksum authenticates. CRC is linear over GF(2), so an attacker can
-adjust a payload and its CRC without knowing a key; "CRC matches" means "no
-accidental bit flip". For integrity against an adversary use HMAC-SHA256 or an
-AEAD. The rolling property is what makes Adler attractive for delta tools: after
-removing the outgoing byte ~x~ and adding ~y~, the new sums are
-~A' = A - x + y~ and ~B' = B - L*x + A' - 1~, both modulo 65521, so a window
-slides in O(1). CRC has rolling variants but the algebra is heavier.
+Neither checksum authenticates; against an adversary use HMAC-SHA256 or AEAD.
+For equal-length messages, ~crc(m xor d) = crc(m) xor F(d)~, with
+~F(d) = crc(d) xor crc(0^L)~ linear over GF(2). Any nonzero ~d~ in the kernel
+of F keeps the CRC while changing the payload; the kernel has dimension
+~8L - 32~, so 6 bytes give ~2^16~ masks from 32 linear equations. A CRC is not
+a MAC. Adler rolls for delta tools: dropping the oldest row from all L sums
+subtracts ~L*x~, and the new row adds ~A'~ once, so
+~B' = B - L*x + (A' - 1)~, the -1 removing the 1 that the new ~A'~ carries
+(~B~'s existing 1s belong to old ~A~ values and are handled by ~-L*x~). Modulo
+65521 throughout, a window slides in O(1).
 
 * Constant-time comparison
 
-~a == b~ on bytes first compares length, then calls ~memcmp~, which may stop at
-the first differing byte. Both behaviors leak through timing: an attacker learns
-whether the guess had the right length, then the right prefix, and can extend a
-token one byte at a time. The leak is small, and Python adds noise, but the
-primitive is wrong for secrets and the fix is one call.
+~a == b~ on bytes compares length, then calls ~memcmp~, which may stop at the
+first differing byte. Timing leaks whether the guess had the right length, then
+the right prefix, so an attacker extends a token one byte at a time. Python adds
+noise, but the primitive is wrong for secrets.
 
-~hmac.compare_digest~ avoids content-based short-circuiting. The documentation
-warns that differing lengths or errors can still reveal type and length, that
-both arguments must be the same type, and that ~str~ input must be ASCII-only.
-bpo-40791 changed the implementation to use OpenSSL's ~CRYPTO_memcmp~ when
-available (backported to 3.9), because plain ~memcmp~ is not guaranteed
-constant-time.
+~hmac.compare_digest~ avoids content-based short-circuiting. Differing lengths or
+errors still reveal type and length; arguments must match type, and ~str~ input
+must be ASCII-only. bpo-40791 uses OpenSSL's ~CRYPTO_memcmp~ when available
+(backported to 3.9), because plain ~memcmp~ is not guaranteed constant-time.
 
 #+BEGIN_SRC python
 import hmac
@@ -497,25 +522,24 @@ print('constant-time compare tests passed')
 : non-ASCII str: comparing strings with non-ASCII characters is not supported
 : constant-time compare tests passed
 
-Do not "improve" this into an early return on the first mismatch: the accumulate
-then compare at the end is the point. The length check still leaks length, so
-for tokens of variable length compare fixed-size digests: hash both sides with
-SHA-256, then ~compare_digest~ the 32-byte results. That also normalizes the type,
-since digests are bytes.
+Do not add an early return on the first mismatch: accumulating then comparing
+is the point. The length check still leaks length, so for variable-length
+tokens compare fixed-size digests: SHA-256 both sides, then ~compare_digest~
+the 32-byte results, which also normalizes the type.
 
 * Thinking to Python
 
-- a bitmask → a plain ~int~ plus shifts and ~&~, never a list of booleans
+- a bitmask → an ~int~ plus shifts and ~&~, not a list of booleans
 - fixed-width wire values → ~int.from_bytes~ / ~to_bytes~ with explicit endianness, or ~struct~
-- binary buffers → ~bytes~ for immutable, ~bytearray~ to mutate, ~memoryview~ to slice without copying
+- binary buffers → ~bytes~ immutable, ~bytearray~ to mutate, ~memoryview~ to slice without copying
 - checksums and MACs → ~zlib.crc32~ for corruption, ~hmac.compare_digest~ for secrets
 
 * Drill
 
-- Hamming distance: count differing bits between two non-negative integers. Example: 0b1011 and 0b1001 → 1. Time box: 10 minutes.
-- Reverse bits: reverse the 32-bit unsigned representation. Example: 43261596 (0x02941E9C) → 964176192. State what your function does with bits above 32. Time box: 15 minutes.
-- IPv4 string to int and back: ~'192.168.1.1'~ ↔ 3232235777, rejecting malformed octets and deciding the policy on leading zeros. Time box: 12 minutes.
-- Decode a hex-encoded XOR cipher: input is a hex string, the plaintext is English, the key is one byte. Recover the key and plaintext. State why frequency scoring is a heuristic and how you would validate the result. Time box: 20 minutes.
+- Hamming distance between two non-negative integers. 0b1011, 0b1001 → 1. (10 minutes)
+- Reverse the 32-bit unsigned representation. 43261596 (0x02941E9C) → 964176192. State what happens to bits above 32. (15 minutes)
+- IPv4 string to int and back: ~'192.168.1.1'~ ↔ 3232235777, rejecting bad octets and deciding the policy on leading zeros. (12 minutes)
+- Decode a hex-encoded XOR cipher with an English plaintext and a one-byte key. Recover key and plaintext; say why frequency scoring is a heuristic and how you would validate it. (20 minutes)
 
 * Interview notes
 
@@ -529,9 +553,8 @@ since digests are bytes.
 | follow-up | given a 4-byte length prefix, how do you parse a stream without allocating 4 GB |
 
 The follow-up: read the 4-byte prefix, reject it above a configured maximum,
-compare it against the bytes remaining, and only then allocate or slice. In
-Python the integer cannot overflow, but the allocation can still be driven by
-the attacker.
+compare it against the bytes remaining, then allocate or slice. The integer
+cannot overflow; the allocation still can.
 
 * Sources
 

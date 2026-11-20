@@ -1,19 +1,17 @@
 #+TITLE: Sorting and Binary Search
-#+SUBTITLE: order is a data structure; binary search is a predicate, not a loop trick.
+#+SUBTITLE: order is a data structure; binary search shrinks an interval around a boundary.
 
-An interviewer uses sorting and searching to see whether you know what your tools already guarantee and whether your invariants survive hostile input: already sorted, all keys equal, rotated, duplicated, empty. The code is short; the judgement is in the bounds.
+Interviewers use this material to see whether you know what ~sorted~ already guarantees and whether your bounds survive sorted, all-equal, rotated, duplicate, and empty input.
 
-This page moves from comparison sorts to binary search on a monotone predicate. Every section states the naive approach, the one-sentence insight, and the implementation you would defend on a whiteboard. Examples are log- and market-data shaped: ordering untrusted events, finding the first failure, ranking by timestamp.
-
-Blocks are standalone programs. Timing blocks carry no recorded output; run them and read the relative shape, not the digits.
+Timing blocks have no recorded output; run them.
 
 * Comparison sorts
 
-*Problem.* Given n records with a total order, return a permutation in non-decreasing order. Comparison sorts cannot beat n log n comparisons in the worst case, so the interview question is which cost you accept on this input: adaptivity on nearly sorted data, a worst-case guarantee, or linear time on a bounded alphabet.
+*Problem.* Given n records with a total order, return a permutation in non-decreasing order. A comparison sort is a binary decision tree: n! possible outputs, so depth ≥ log2(n!) = n log2 n − n log2 e + O(log n), where 1.44 = log2 e. At n = 10^6 that is about 18.5 comparisons per element. The bound lapses once keys index an array directly, which is why counting sort appears below; the interview question is which cost you accept on this input.
 
 ** Insertion and merge sort
 
-Insertion sort keeps a sorted prefix and shifts each new element left until the prefix is ordered again. Worst case O(n^2) moves, best case O(n) on sorted input, O(1) space, stable. Timsort uses binary insertion on short runs, and a nearly sorted log file is close to linear. The price is data movement, and every shift here is a Python-level assignment, which is why it loses badly at n = 2000.
+Insertion sort keeps a sorted prefix and shifts each new element left until the prefix is ordered again. Stable means equal keys keep their input order, and this loop is stable only because it shifts while ~a[j] > x~; with ~>=~ an element equal to x moves right past x and the pair reverses, so payloads ~[(1, 'a'), (1, 'b')]~ come out ~[(1, 'b'), (1, 'a')]~. Worst case O(n^2) moves, best case O(n) because sorted input fails the inner test once per element, O(1) space. A nearly sorted log file is close to linear. Every shift is a Python-level assignment, which is why it loses badly at n = 2000.
 
 Merge sort splits, sorts both halves, and merges with ~left[i] <= right[j]~ so equal keys keep their original order. O(n log n) in every case, O(n) auxiliary space, stable. The merge is also an accounting device: count how many right-half elements jump ahead of a left-half element and you have the inversion count.
 
@@ -59,7 +57,7 @@ print("all 10 tests passed")
 
 ** Quicksort: the partition decides the bad case
 
-Lomuto is the textbook partition: pivot = a[hi], one pointer, swap every smaller element forward. It is short and it degrades to n(n-1)/2 comparisons when every key is equal, because each level peels exactly one element off. Hoare's two-pointer partition stops on keys equal to the pivot, so equal keys split near the middle. The counters below show 1150 comparisons instead of 8128 at n = 128. A random pivot also removes the sorted-input trap.
+Lomuto is the textbook partition: pivot = a[hi], one pointer, swap every smaller element forward. All-equal keys make every comparison false, so a call on m = hi−lo+1 elements does m−1 comparisons and parks the pivot at lo, leaving m−1 elements. The recursion is (n−1)+(n−2)+…+1 = n(n−1)/2 = 8128 at n = 128. Hoare's two-pointer partition stops on keys equal to the pivot, so equal keys split near the middle; the counters below show 1150 comparisons instead. A random pivot also removes the sorted-input trap. Lomuto is not stable: with keys ~[0, 0, 0, 0]~ carrying payloads 0..3, the final ~a[i], a[hi]~ swap sends payload 3 to the front and the result is ~[3, 0, 1, 2]~.
 
 Expected O(n log n), worst O(n^2), expected O(log n) stack, in place, not stable. Say the worst case out loud: an adversary who controls the input and knows a fixed pivot rule can force it.
 
@@ -137,7 +135,9 @@ print("all equal n=128: lomuto", cl[0], "hoare", ch[0])
 
 ** Counting sort: when the alphabet is bounded
 
-Comparison is unnecessary when keys are small integers. Count occurrences, prefix-sum to get each key's final block, then place from the right so the sort stays stable. O(n + k) time and space for alphabet size k. A 32-bit timestamp is a bad fit; a syslog severity 0 through 7, a byte, or a port number is a good one.
+Comparison is unnecessary when keys are small integers. Count occurrences and prefix-sum to get each key's final block. Then place from the right: iterate backwards, write at =counts[x] - 1=, and decrement, so later elements land at higher indices within a block and equal keys keep their order. O(n + k) time and space, where k is the largest key you will see, not the number of distinct keys. A key above k indexes past the array.
+
+A 32-bit timestamp is a bad fit: 2^32 counters is 16 GiB at four bytes each. Four stable counting passes over 256 buckets work instead, since LSD radix is O(d(n + 256)) with d = 4. Each pass must be stable or the earlier passes are destroyed, which is why counting sort is the subroutine. A syslog severity 0 through 7, a byte, or a port number fits the single-pass form.
 
 #+NAME: counting-sort
 #+BEGIN_SRC python
@@ -257,7 +257,9 @@ print("timsort   : %.1f ms" % (1000 * bench(sorted, data)))
 
 Both are stable, and both call the key function exactly once per element. The Sorting HOWTO states that guarantee explicitly, and it is why passing a key beats =cmp_to_key=: a comparator is invoked O(n log n) times, each call crossing into Python, while the key is invoked n times and the resulting keys are compared in C. Reach for =cmp_to_key= only when the order cannot be expressed as a key, such as locale-aware collation.
 
-CPython's Timsort is stable and O(n log n) worst case. It detects natural runs, so sorted or reverse-sorted input costs O(n), and it is adaptive; random data still pays n log n. Tuples compare lexicographically, so ~key=lambda r: (r["ts"], r["seq"])~ is a complete two-field order; the second field turns a partial order into a total one.
+CPython's Timsort is stable and O(n log n) worst case. It finds natural ascending runs of any length, reverses a strictly descending run, and pads only runs shorter than minrun, 32 to 64 elements, by binary insertion. It merges while ~A > B + C~ or ~B > C~ fails, restoring both invariants, which bounds the stack at O(log n) runs and keeps every merge balanced. That is where the worst-case bound comes from; the real cost is about n log2 n − n comparisons. Sorted or reverse-sorted input costs O(n) because the runs are already there, while random data still pays n log n.
+
+Tuples compare lexicographically, so ~key=lambda r: (r["ts"], r["seq"])~ is a complete two-field order; the second field turns a partial order into a total one.
 
 #+NAME: timsort
 #+BEGIN_SRC python
@@ -308,12 +310,14 @@ Write the search as an interval shrinking around a boundary. Use half-open =[lo,
 
 Two predicates cover most interviews: =a[mid] < x= gives the first index with ~a[i] >= x~ (lower bound); ~a[mid] <= x~ gives the first index with =a[i] > x= (upper bound).
 
-| Predicate | Interval | Update | Answer |
-|---+---+---+---|
-| a[mid] < x | [lo, hi) | lo = mid + 1 else hi = mid | first i with a[i] >= x |
-| a[mid] <= x | [lo, hi) | lo = mid + 1 else hi = mid | first i with a[i] > x |
-| a[mid] < x | [lo, hi] | lo = mid + 1 else hi = mid - 1 | last i with a[i] < x |
-| a[mid] <= x | [lo, hi] | lo = mid + 1 else hi = mid - 1 | last i with a[i] <= x |
+| Predicate | Interval | Update | Answer | Return |
+|---+---+---+---+---|
+| a[mid] < x | [lo, hi) | lo = mid + 1 else hi = mid | first i with a[i] >= x | lo |
+| a[mid] <= x | [lo, hi) | lo = mid + 1 else hi = mid | first i with a[i] > x | lo |
+| a[mid] < x | [lo, hi] | lo = mid + 1 else hi = mid - 1 | last i with a[i] < x | hi |
+| a[mid] <= x | [lo, hi] | lo = mid + 1 else hi = mid - 1 | last i with a[i] <= x | hi |
+
+In the closed rows the answer is =hi=, which is why they equal ~lower_bound - 1~ and ~upper_bound - 1~; only the half-open rows return =lo=.
 
 Assert the four facts you actually need: first occurrence, last occurrence, insertion point for a missing value, and insertion point past the end. In Python, =bisect_left= is lower bound, =bisect_right= is upper bound, and =insort= inserts at =bisect_right=, after equal elements. Search is O(log n); insertion is O(n) because the list shifts.
 
@@ -370,7 +374,7 @@ The off-by-one variant that sinks candidates is mixing conventions: ~while lo <=
 
 *Problem.* A sorted array was rotated at an unknown pivot: =[4, 5, 6, 7, 0, 1, 2]=. Return a target index in O(log n), or -1. A scan is O(n) and correct; the interviewer wants the bisection.
 
-*Insight.* At every =mid=, at least one side is sorted: if ~a[lo] <= a[mid]~ the left half is sorted, otherwise the right half is. Compare the target with that half's endpoints and go there only if it can lie inside; otherwise go to the other half.
+*Insight.* At every =mid=, at least one side is sorted: if ~a[lo] <= a[mid]~ the left half is sorted, otherwise the right half is. Compare the target with that half's endpoints and go there only if it can lie inside; otherwise go to the other half. This code keeps closed bounds because the test needs the sorted half's right endpoint: =a[lo..mid]= ends at =a[mid]=, =a[mid..hi]= at =a[hi]=.
 
 Duplicates break the endpoint test: when ~a[lo] == a[mid] == a[hi]~ neither half can be classified. Shrink both ends by one and accept O(n) worst case; an array of identical values contains no information to bisect on. For the minimum, compare =a[mid]= with =a[hi]=: larger means the minimum is right of mid, smaller means it is at mid or left, equal means decrement =hi=.
 
@@ -450,7 +454,7 @@ print("all 122 tests passed")
 : min with duplicates: 0
 : all 122 tests passed
 
-Interview narration: "One half must be sorted. I test membership in the sorted half using its endpoints; if the target is not there, it must be in the other half. With duplicates the endpoint test can be inconclusive, so I shrink and degrade to O(n)."
+With duplicates say plainly: the endpoint test can be inconclusive, so the loop shrinks both ends and the worst case degrades to O(n).
 
 * Binary search on the answer
 
@@ -530,7 +534,7 @@ print("all 10 tests passed")
 
 *Problem.* Return the k-th smallest element (0-indexed) without fully sorting. Sorting is O(n log n); a heap of size k is O(n log k); quickselect is O(n) expected.
 
-*Insight.* One partition places the pivot at its final rank. If that rank is k, stop; if k lies left, recurse left; otherwise recurse right. You discard one side, so expected work is n + n/2 + n/4 + ... = 2n comparisons. A random pivot makes adversarial input unlikely to hit the quadratic case; median-of-medians makes it deterministic O(n) at a large constant.
+*Insight.* One partition places the pivot at its final rank. If that rank is k, stop; if k lies left, recurse left; otherwise recurse right. The pivot's final rank is uniform over the n positions. Conditioning on the larger side gives ~E[T(n)] ≤ n + (2/n) * Σ_{j>n/2} E[T(j)] = O(n)~; the balanced path is the familiar n + n/2 + n/4 + … = 2n. Median-of-medians chooses a guaranteed pivot: each group median has two group-mates on each side, and at least half the medians sit on one side of the pivot, so each side holds ≥ 3n/10 and at most 7n/10 remains. That gives ~T(n) ≤ T(n/5) + T(7n/10) + O(n) = O(n)~.
 
 Use a heap when k is tiny and you want C speed: =heapq.nsmallest(k + 1, xs)[-1]=. Use =sorted= below a few thousand elements; CPython's sort is C and often beats a Python quickselect despite the worse asymptotics. Measure before claiming otherwise.
 
@@ -595,6 +599,19 @@ print("all 90 tests passed")
 *Problem.* Count pairs i < j with =a[i] > a[j]=. The double loop is O(n^2); at n = 100000 that is five billion comparisons.
 
 *Insight.* Merge sort already compares every cross-half pair implicitly. When the right half supplies the smaller element, that element is smaller than every element still remaining in the left half, so add =len(left) - i= at once. Take from the left on equality so equal keys are not counted.
+
+One merge of ~[2, 4]~ with ~[1, 3]~ shows where the block count comes from.
+
+#+BEGIN_SRC diagram
+ left = [2, 4]    right = [1, 3]
+ i=0              j=0: right[0]=1 < left[0]=2
+   take 1. every unmerged left element (2 and 4) is > 1
+   cross += len(left) - i = 2 - 0 = 2     pairs (2,1), (4,1)
+ i=0              j=1: 3 > 2, take 2
+ i=1              j=1: 3 < 4, take 3, cross += 2 - 1 = 1
+#+END_SRC
+
+Equality takes from the left, so ~a[i] == a[j]~ is not counted; that is where inversion count and Kendall tau with ties differ.
 
 The result is the Kendall tau distance between the input order and sorted order. In ranking it measures how far a candidate ordering is from the reference; in market data it counts how many prior prints were priced strictly above the current one.
 
@@ -694,7 +711,7 @@ Each problem names its constraints and one example. Time boxes assume you narrat
 | Partition schemes | Lomuto on all-equal keys | Why is quicksort not stable? |
 | Sort-then-scan | relying on input order for ties | What if the file does not fit in memory? |
 
-The two bugs that sink candidates here are assigning the result of =.sort()= and writing ~while lo <= hi~ while updating a half-open interval. The follow-up is almost always "now do it when the data does not fit in memory", which is external merge sort, or "now return the top k", which is a heap.
+The follow-up is almost always "now do it when the data does not fit in memory", which is external merge sort, or "now return the top k", which is a heap.
 
 * Sources
 

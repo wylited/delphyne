@@ -25,7 +25,8 @@ Supported nodes only:
 - `#+RESULTS:` followed by `: `-prefixed lines — the canned output shown
   before the reader presses Run.
 - `#+BEGIN_SRC text` (or any non-registered language) renders as a static
-  listing. Use `text` only for source lists, never for Python.
+  listing. Use `text` for source lists and `diagram` for ASCII diagrams:
+  at most 76 columns, no tabs, alignment held with spaces. Never Python.
 
 Inline markup, applied per paragraph/list item/table cell:
 
