@@ -6,8 +6,10 @@ pnpm monorepo; packages ship source TS; only `apps/site` builds.
 
 ## Repo map
 
-- `packages/core` — org parser, block runtime, panel host, textbook theme.
-- `packages/kernel-python` — Pyodide-backed `Kernel`/`Session` implementation.
+- `packages/core` — org parser, block runtime, navigator rail, panel host,
+  textbook theme, syntax modes.
+- `packages/kernel-python` — Pyodide-backed `Kernel`/`Session` implementation;
+  `toolkit.py` + `xray.ts` build the run's x-ray panel.
 - `apps/site` — the site: `src/pages/*.org` plus the kernel registry in
   `src/main.ts`.
 - `scripts/sync-vendors.mjs` — copies the five Pyodide files from
@@ -51,6 +53,12 @@ If pnpm blocks a postinstall (e.g. esbuild), run
   meaningful, and benchmark blocks must not claim exact numbers.
 - `packages/kernel-python/src/types.ts` must stay byte-identical to
   `packages/core/src/kernel.ts` (enforced by `packages/core/test/mirror.test.ts`).
+- `packages/kernel-python/src/toolkit.py` runs inside Pyodide and under a host
+  CPython in `test/toolkit.test.ts`; keep it stdlib-only and 3.9-compatible.
+  `xray.ts` is pure render logic — panels are tested without Pyodide.
+- Syntax modes: `modes.ts` owns sql/regexp/WAT/Typst; all other ids resolve in
+  `languages.ts`. A new id must be added to the kernel union mirror and
+  `languages.test.ts` pins resolution. See `docs/languages.md`.
 - The org renderer supports only the subset in `CONTENT.md`; anything else
   (links, nested lists, LaTeX, comments) silently renders wrongly.
 - No CDN: the engine is fetched same-origin from `vendor-python/`.

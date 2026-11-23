@@ -6,7 +6,11 @@ cybersecurity loop: 17 org-mode lessons, every code block run by real CPython
 runtime.
 
 The site is built on the didact literate-programming framework from
-`../literate-website` (commit `5a4bac9`), trimmed to one kernel: Python.
+`../literate-website` (commit `cbd94a8`), trimmed to one kernel: Python.
+The navigator rail carries a `Contents | Pages` switch and a side toggle
+(persisted in `localStorage`); Run on any block fills the panel rail with the
+Python x-ray — executed lines with hit counts, flow summary, frames,
+traceback, grouped variables, and declared-vs-observed types.
 
 ## Run it
 
@@ -75,9 +79,10 @@ Add a page: drop `<stem>.org` into `apps/site/src/pages/` and add `<stem>` to
 ## Layout
 
 ```
-packages/core            org parser, block runtime, theme (from didact)
-packages/kernel-python   Pyodide session + vendored engine loader
+packages/core            org parser, block runtime, navigator rail, theme (from didact)
+packages/kernel-python   Pyodide session, x-ray toolkit + vendored engine loader
 apps/site                the site: index.html, main.ts, src/pages/*.org
+docs/languages.md        syntax modes and the Python x-ray
 scripts/sync-vendors.mjs copies the engine into public/
 scripts/verify_lessons.py runs every lesson block against local CPython
 ```
