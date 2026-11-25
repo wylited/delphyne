@@ -1,843 +1,594 @@
-#+TITLE: Strings I: Two Pointers and Counting
-#+SUBTITLE: the two moves behind most string questions: counting, and index discipline.
+#+TITLE: String Fundamentals: Counting, Pointers, Encodings, and Unicode
+#+SUBTITLE: The everyday string patterns that show up in almost every Python screen
 
-String interviews rarely ask about string APIs. They ask for one of two
-moves: two indices that move toward each other or in lockstep, or one counting
-pass whose counts drive a second. The characters are just the payload: logs,
-hostnames, credentials, untrusted input.
+String questions look harmless in the first two minutes of an interview. You read the prompt, think "it is just an array of characters," and start coding. Ten minutes later you have a hidden quadratic loop from slicing, a subtle bug with uppercase German sharp-s, or a decoder that blows up memory on an eleven-byte payload.
 
-This page builds the reflexes. All indexing is half-open, so ~s[i:j]~ excludes
-~j~, and every block tests empty input, one character, duplicates, mixed case,
-and non-ASCII where the distinction matters.
+This lesson builds the mental model and the core patterns you need so string problems feel routine: why Python strings behave the way they do, character counting and anagrams, two pointers in constant space, run-length encoding with safe decoding, the string rotation trick, and the Unicode details that separate a good answer from a senior one.
 
-Python strings are immutable sequences of Unicode code points. ~s[i]~ is O(1),
-~s[i:j]~ copies ~j - i~ characters, and ~s + t~ copies both. That prices the
-loop everyone writes first: appending n characters copies
-~1 + 2 + ... + n = n(n+1)/2~, which is O(n^2). ~''.join(parts)~ measures the
-total length once and copies each part once, O(n).
+* Why Strings Trip People Up in Python
 
-* Character universe: ASCII, code points, three counters
+Before writing any algorithm, keep three facts about Python's =str= type in the front of your head. Almost every accidental performance bug on strings comes from forgetting one of these three.
 
-A Python ~str~ is a sequence of Unicode code points, not bytes. ~len(s)~ counts
-them, ~ord(c)~ returns the integer value, and ~chr(k)~ goes back. ASCII is the
-first 128 values: 65-90 are ~A~ to ~Z~, 97-122 ~a~ to ~z~, 48-57 digits, 32
-space. For ASCII-only input, ~ord(c)~ indexes a 256-slot list directly.
+- *Strings are immutable.* Every time you build a new string with =+=, Python allocates a fresh string and copies the old characters over. Doing ~out += ch~ inside a loop over =n= characters degrades to =O(n * n)= work in general. CPython has an interpreter optimization in =ceval.c= that resizes a string in place when its reference count is 1, which can hide the quadratic cost in toy microbenchmarks. Never rely on it: the optimization breaks the instant another variable holds a reference, never applies to prepending (~out = ch + out~ is always =O(n * n)=), and is not guaranteed on other runtimes such as PyPy. Collect pieces in a list and finish with ="".join(parts)= for a guaranteed =O(n)= build.
+- *Slicing copies.* Writing =s[lo:hi]= allocates a brand-new string of length ~k = hi - lo~ in =O(k)= time and space. Calling =s[1:]= inside a loop or recursive function turns a linear scan into =O(n * n)=. Pass index bounds =(lo, hi)= instead of slicing.
+- *Strings store Unicode code points, not bytes.* Calling =len(s)= counts code points. Indexing =s[i]= is =O(1)= in Python 3 because CPython uses PEP 393 (Flexible String Representation): each string stores its characters in a fixed-width array of 1 byte per code point for Latin-1 (=U+0000= to =U+00FF=), 2 bytes for the Basic Multilingual Plane (=U+0100= to =U+FFFF=), or 4 bytes if any supplementary character (=U+10000= to =U+10FFFF=, such as emoji) appears. One hidden memory cliff: appending a single emoji to a one-million-character ASCII string forces the new string to allocate 4 bytes per character (4 MB instead of 1 MB). When you serialize to UTF-8 bytes, each code point expands to 1 through 4 bytes.
 
-Three counting structures, three trade-offs:
+#+NAME: py-string-basics
+#+BEGIN_SRC python
+import sys
 
-- ~list~ of 256 zeros: O(1) per character, O(1) alphabet-sized space, fastest,
-  but raises ~IndexError~ on any code point above 255.
-- ~dict~: O(1) expected per character, O(k) space for k distinct characters,
-  works for any Unicode input.
-- ~collections.Counter~: a dict subclass with the same complexity, but the
-  intent is obvious and ~most_common~ is available.
+def build_repeated(chars: str) -> str:
+    parts = []
+    for ch in chars:
+        parts.append(ch)
+        parts.append(ch)
+    return "".join(parts)
 
-#+NAME: three-counters
+samples = [
+    ("ASCII", "abc"),
+    ("Latin-1", "caf\u00e9"),
+    ("BMP", "\u20ac10"),
+    ("Emoji", "\U0001f680"),
+]
+for kind, s in samples:
+    utf8 = s.encode("utf-8")
+    bpc = (sys.getsizeof(s * 1001) - sys.getsizeof(s)) // (1000 * len(s))
+    print(f"{kind:8} {s!r:8} code_points={len(s)} pep393_bpc={bpc} utf8_bytes={len(utf8)}")
+
+print("joined:", build_repeated("abc"))
+#+END_SRC
+
+#+RESULTS:
+: ASCII    'abc'    code_points=3 pep393_bpc=1 utf8_bytes=3
+: Latin-1  'café'   code_points=4 pep393_bpc=1 utf8_bytes=5
+: BMP      '€10'    code_points=3 pep393_bpc=2 utf8_bytes=5
+: Emoji    '🚀'      code_points=1 pep393_bpc=4 utf8_bytes=4
+: joined: aabbcc
+
+Notice that ="caf\u00e9"= uses only 1 byte per code point in memory under PEP 393 (because =U+00E9= fits in Latin-1) yet encodes to 5 UTF-8 bytes, while ="\U0001f680"= has =len= equal to 1 yet uses 4 bytes in memory and 4 UTF-8 bytes. Whenever a problem mentions byte budgets, network frames, or disk limits, ask whether the limit is in code points or UTF-8 bytes.
+
+** How to explain this out loud
+
+"Because Python strings are immutable, I will avoid concatenating inside the loop and avoid slicing on every step. Even though CPython sometimes optimizes unshared ~+=~ in place, that is an implementation detail that breaks with aliasing or prepending. I will track index bounds instead of slices and accumulate pieces in a list before calling ="".join= once at the end so the whole pass stays =O(n)=."
+
+* Character Counting and Anagrams
+
+Two strings are anagrams if they contain the exact same characters with the exact same frequencies, in any order. This is the single most common warm-up pattern in Python screens, and it is also the building block for grouping anagrams and sliding-window frequency matching.
+
+You have three standard ways to solve it, and knowing when to pick each one is what interviewers actually test.
+
+- *Approach 1: Sort and compare.* ~sorted(a) == sorted(b)~. Clean one-liner, =O(n * log n)= time and =O(n)= space. Great as a baseline, rarely the final answer when you can do linear time.
+- *Approach 2: Frequency map with Counter.* ~Counter(a) == Counter(b)~ from =collections=. Runs in =O(n)= time and =O(k)= space where =k= is the number of distinct characters. Works cleanly for any Unicode string.
+- *Approach 3: Fixed 26-slot array.* When the prompt guarantees lowercase English ASCII letters (='a'= through ='z'=), map each character to =ord(ch) - ord("a")=. Increment for =a=, decrement for =b=, and check that every slot ends at zero. Runs in =O(n)= time and =O(1)= space (always 26 integers) with zero hashing overhead.
+
+| Approach | Time | Extra Space | Alphabet | When to pick |
+|----------+------+-------------+----------+--------------|
+| Sort both strings | =O(n * log n)= | =O(n)= | Any | Quick baseline or canonical key |
+| =collections.Counter= | =O(n)= | =O(k)= | Any Unicode | Default production and interview choice |
+| Fixed 26-slot array | =O(n)= | =O(1)= | Lowercase ASCII | Strict ASCII constraint or tight constant factor |
+
+** Two subtle traps: negative index wraparound and Unicode case folding
+
+First, in Python, negative list indices silently wrap around from the end of the list instead of raising an error. If you write ~counts[ord(ch) - ord("a")]~ without validating the input range, uppercase ='Z'= gives ~90 - 97 = -7~, which silently aliases slot 19 (='t'=), making ="Z"= look like an anagram of ="t"=! Always guard the range (~"a" <= ch <= "z"~) when using a fixed 26-slot array.
+
+Second, if an anagram or equality check is supposed to be case-insensitive, reach for =casefold()= rather than =lower()=. Lowercasing only handles simple one-to-one mappings, whereas Unicode case folding handles language-specific expansions like German ="Straße"= matching ="STRASSE"=.
+
+#+NAME: py-anagrams
 #+BEGIN_SRC python
 from collections import Counter
 
-s = "The quick brown fox jumps over the lazy dog 42 times."
-
-by_list = [0] * 256
-for ch in s:
-    by_list[ord(ch)] += 1
-
-by_dict = {}
-for ch in s:
-    by_dict[ch] = by_dict.get(ch, 0) + 1
-
-by_counter = Counter(s)
-
-for ch in "Te o4.":
-    print(f"{ch!r}: list={by_list[ord(ch)]} dict={by_dict[ch]} counter={by_counter[ch]}")
-print("distinct characters:", len(by_dict))
-print("ord('A') =", ord("A"), " chr(97) =", repr(chr(97)))
-
-assert {chr(i): by_list[i] for i in range(128) if by_list[i]} == dict(by_counter)
-assert all(by_list[ord(c)] == by_dict[c] for c in s)
-assert Counter("") == Counter() == dict()
-assert Counter("a")["a"] == 1
-assert by_dict["e"] == 4 and by_list[ord("e")] == 4
-assert Counter("\u00e9\u00e9")["\u00e9"] == 2
-assert chr(ord("Z")) == "Z"
-print("all 7 tests passed")
-#+END_SRC
-#+RESULTS:
-: 'T': list=1 dict=1 counter=1
-: 'e': list=4 dict=4 counter=4
-: ' ': list=10 dict=10 counter=10
-: 'o': list=4 dict=4 counter=4
-: '4': list=1 dict=1 counter=1
-: '.': list=1 dict=1 counter=1
-: distinct characters: 31
-: ord('A') = 65  chr(97) = 'a'
-: all 7 tests passed
-
-The 256-list is the right answer only when the alphabet is guaranteed ASCII.
-For untrusted input, use ~dict~ or ~Counter~ and let the universe be whatever
-arrives. The interview sentence: "I will count in a dict keyed by character;
-if the alphabet is explicitly lowercase ASCII I can use a 26-slot list and
-call the space O(1)."
-
-* Palindrome I: reverse, two pointers, and one deletion
-
-The problem: does ~s~ read the same forwards and backwards?
-
-The naive version compares ~s~ with ~s[::-1]~: O(n) time and O(n) space,
-because the slice is a full copy. The insight is that the copy is unnecessary:
-compare ~s[i]~ with ~s[j]~, move inward, stop at the first mismatch. The
-invariant is "everything outside ~[i, j]~ has matched". O(n) time, O(1) space.
-
-For valid-palindrome variants, skip non-alphanumerics before comparing and
-compare case-insensitively with ~lower~ or ~casefold~. For "delete at most one
-character", the first mismatch forces a choice: delete the left character or
-the right. Try both with one shared "already deleted" flag; if the rest
-matches, the string is valid.
-
-Why the greedy helper is correct: at the first mismatch ~s[i] != s[j]~, any
-palindrome obtained by deletions must remove a character at one of the two
-ends of the current window; keeping both is impossible, so the two windows
-~[i+1, j]~ and ~[i, j-1]~ cover every valid deletion. Trying each of the n
-deletion positions instead costs O(n^2). Both branches together compare at most
-~(j-i)/2~ pairs each, at most n in total: O(n) time, O(n) recursion depth.
-
-#+NAME: palindromes
-#+BEGIN_SRC python
-def is_pal_naive(s):
-    return s == s[::-1]
-
-def is_pal_two_pointers(s):
-    i, j = 0, len(s) - 1
-    while i < j:
-        if s[i] != s[j]:
-            return False
-        i += 1
-        j -= 1
-    return True
-
-def is_valid_palindrome(s):
-    i, j = 0, len(s) - 1
-    while i < j:
-        while i < j and not s[i].isalnum():
-            i += 1
-        while i < j and not s[j].isalnum():
-            j -= 1
-        if s[i].lower() != s[j].lower():
-            return False
-        i += 1
-        j -= 1
-    return True
-
-def _pal_after_delete(s, i, j, used):
-    while i < j:
-        if s[i] == s[j]:
-            i += 1
-            j -= 1
-            continue
-        if used:
-            return False
-        return (_pal_after_delete(s, i + 1, j, True)
-                or _pal_after_delete(s, i, j - 1, True))
-    return True
-
-def valid_after_one_delete(s):
-    return _pal_after_delete(s, 0, len(s) - 1, False)
-
-cases = ["", "a", "ab", "aba", "abca", "abc"]
-print("naive:  ", [is_pal_naive(s) for s in cases])
-print("two ptr:", [is_pal_two_pointers(s) for s in cases])
-assert all(is_pal_naive(s) == is_pal_two_pointers(s) for s in cases)
-
-print("valid 'A man, a plan, a canal: Panama':", is_valid_palindrome("A man, a plan, a canal: Panama"))
-print("valid 'race a car':", is_valid_palindrome("race a car"))
-print("delete-one 'abca':", valid_after_one_delete("abca"))
-print("delete-one 'abc':", valid_after_one_delete("abc"))
-print("delete-one 'ab':", valid_after_one_delete("ab"))
-
-assert is_valid_palindrome("")
-assert is_valid_palindrome("a")
-assert is_valid_palindrome("\u00e9\u00e9")
-assert not is_valid_palindrome("0P")
-assert valid_after_one_delete("")
-assert valid_after_one_delete("a")
-assert valid_after_one_delete("abca")
-assert valid_after_one_delete("ab")
-assert not valid_after_one_delete("abc")
-assert not valid_after_one_delete("abcc")
-print("all 10 tests passed")
-#+END_SRC
-#+RESULTS:
-: naive:   [True, True, False, True, False, False]
-: two ptr: [True, True, False, True, False, False]
-: valid 'A man, a plan, a canal: Panama': True
-: valid 'race a car': False
-: delete-one 'abca': True
-: delete-one 'abc': False
-: delete-one 'ab': True
-: all 10 tests passed
-
-Edge cases that break the naive model: the empty string is a palindrome; a
-single character is; ~ab~ is valid after one deletion, since either deletion
-leaves one character. ~0P~ is not a palindrome: nothing is skipped and
-~'0' != 'p'~. The common bug compares ~s[i].lower()~ to ~s[j]~, which fails on
-~"aA"~. The inner skip loops also need their own ~i < j~ guard: without it,
-~".,,"~ walks ~i~ to 3 and raises IndexError.
-
-The recursive helper uses O(n) stack. The iterative form runs the same
-two-pointer check on ~s[i+1:j+1]~ and, if that fails, on ~s[i:j]~, so it holds
-two indices and no recursion: O(1) space.
-
-* Reverse words: split is clear, reverse-in-place is the answer
-
-The problem: reverse word order, collapse runs of spaces, and trim the ends.
-"The sky is blue" becomes "blue is sky the".
-
-The Pythonic version is ~" ".join(reversed(s.split()))~. ~split()~ without an
-argument splits on arbitrary whitespace and discards empty pieces, so multiple
-spaces and leading/trailing spaces disappear. It is O(n) time and O(n) space,
-and you should write it first because it is obviously correct.
-
-The interview answer reverses a ~list~ of characters in place: reverse the
-whole list, then each word, then compact spaces. Reversing the whole string
-flips word order and each word's letters; reversing each word again fixes the
-letters. The compaction pass is a stable filter with a write index, so it keeps
-order and writes one space between words. Strings are immutable, so the ~list~
-is necessary; beyond it the algorithm is O(1) extra space.
-
-The two passes on the same input:
-
-#+BEGIN_SRC diagram
-"the sky is blue"
-  reverse all   -> "eulb si yks eht"   order flipped, letters flipped
-  reverse words -> "blue is sky the"   letters fixed, order reversed (final)
-#+END_SRC
-
-#+NAME: reverse-words
-#+BEGIN_SRC python
-def reverse_words_pythonic(s):
-    return " ".join(reversed(s.split()))
-
-def _reverse(a, i, j):
-    while i < j:
-        a[i], a[j] = a[j], a[i]
-        i += 1
-        j -= 1
-
-def reverse_words_inplace(s):
-    a = list(s)
-    _reverse(a, 0, len(a) - 1)
-    i = 0
-    while i < len(a):
-        if a[i] != " ":
-            j = i
-            while j < len(a) and a[j] != " ":
-                j += 1
-            _reverse(a, i, j - 1)
-            i = j
-        else:
-            i += 1
-    write = 0
-    i = 0
-    while i < len(a):
-        while i < len(a) and a[i] == " ":
-            i += 1
-        if i == len(a):
-            break
-        if write:
-            a[write] = " "
-            write += 1
-        while i < len(a) and a[i] != " ":
-            a[write] = a[i]
-            write += 1
-            i += 1
-    del a[write:]
-    return "".join(a)
-
-cases = ["", "a", "  hello   world  ", "the sky is blue", "One TWO"]
-for s in cases:
-    want = reverse_words_pythonic(s)
-    got = reverse_words_inplace(s)
-    print(f"{s!r:24} -> {got!r}")
-    assert want == got
-assert reverse_words_inplace("  a  b ") == "b a"
-assert reverse_words_inplace("") == ""
-assert reverse_words_inplace("word") == "word"
-assert reverse_words_inplace("a b c") == "c b a"
-print("all 8 tests passed")
-#+END_SRC
-#+RESULTS:
-: ''                       -> ''
-: 'a'                      -> 'a'
-: '  hello   world  '      -> 'world hello'
-: 'the sky is blue'        -> 'blue is sky the'
-: 'One TWO'                -> 'TWO One'
-: all 8 tests passed
-
-The compaction loop is where candidates lose points: without the
-"write a separator only if ~write > 0~" rule you either leave a leading space
-or duplicate separators. Test it with leading, trailing, and doubled spaces,
-not only with a clean sentence.
-
-* Valid anagram: sort, count, or a fixed array
-
-Two strings are anagrams if they have the same multiset of characters.
-
-Ask first: what does the sort compute that counting does not? It orders the
-multiset. Anagram equality only needs multiset equality, so the ~log n~ factor
-buys an order nobody reads. A 26-slot array is the same count with O(1) space,
-once the alphabet is promised.
-
-The naive version is ~sorted(a) == sorted(b)~: O(n log n) time and O(n) space,
-correct for any Unicode. The counting insight removes the sort: anagrams have
-equal character frequencies. A ~Counter~ does that in O(n) expected time and
-O(k) space; with 26 lowercase letters promised, a 26-slot list gives O(n) time
-and O(1) space.
-
-The third version's caveat is unicode. A code point above the
-alphabet raises: ~ord("é") - ord("a")~ is 136. A code point below ~a~ wraps
-instead; Python accepts the negative index: ~"Z"~ gives ~90 - 97 = -7~,
-which reads ~counts[19]~, the slot for ~"t"~. So ~anagram_array("Z", "t")~
-returns True. ~Counter~ and ~sorted~ do not care.
-
-Both index directions:
-
-#+BEGIN_SRC diagram
-'A' 65-97 = -32  -> IndexError
-'Z' 90-97 =  -7  -> counts[19] == counts['t']
-#+END_SRC
-
-Mixed case needs ~casefold~ first; "Dormitory" and "dirtyroom" are anagrams only
-after lowercasing.
-
-#+NAME: anagrams
-#+BEGIN_SRC python
-from collections import Counter
-
-def anagram_sorted(a, b):
+def is_anagram_sort(a: str, b: str) -> bool:
+    if len(a) != len(b):
+        return False
     return sorted(a) == sorted(b)
 
-def anagram_counter(a, b):
+def is_anagram_counter(a: str, b: str) -> bool:
+    if len(a) != len(b):
+        return False
     return Counter(a) == Counter(b)
 
-def anagram_array(a, b):
+def is_anagram_ascii26(a: str, b: str) -> bool:
     if len(a) != len(b):
         return False
     counts = [0] * 26
-    for ch in a:
-        counts[ord(ch) - ord("a")] += 1
-    for ch in b:
-        counts[ord(ch) - ord("a")] -= 1
+    base = ord("a")
+    for ch_a, ch_b in zip(a, b):
+        if not ("a" <= ch_a <= "z" and "a" <= ch_b <= "z"):
+            raise ValueError("ascii26 requires lowercase ASCII 'a'..'z'")
+        counts[ord(ch_a) - base] += 1
+        counts[ord(ch_b) - base] -= 1
     return all(c == 0 for c in counts)
 
-pairs = [("listen", "silent"), ("", ""), ("a", "a"), ("aab", "abb"),
-         ("Dormitory", "dirtyroom"), ("\u00e9", "\u00e9")]
-for a, b in pairs:
-    print(f"{a!r:12} {b!r:12} sorted={anagram_sorted(a, b)} counter={anagram_counter(a, b)}")
-    assert anagram_sorted(a, b) == anagram_counter(a, b)
+for x, y in [("", ""), ("listen", "silent"), ("rat", "car"), ("aacc", "ccac")]:
+    r1 = is_anagram_sort(x, y)
+    r2 = is_anagram_counter(x, y)
+    r3 = is_anagram_ascii26(x, y)
+    print(f"{x!r} vs {y!r}: sort={r1} counter={r2} ascii26={r3}")
 
-assert anagram_sorted("Dormitory".lower(), "dirtyroom")
-assert anagram_array("listen", "silent")
-assert anagram_array("", "")
-assert not anagram_array("aab", "abb")
-assert not anagram_array("a", "")
 try:
-    anagram_array("\u00e9", "\u00e9")
-except IndexError:
-    print("26-array on non-ASCII: IndexError")
-else:
-    raise AssertionError("array version must reject non-ASCII")
-print("all 9 tests passed")
+    is_anagram_ascii26("Z", "t")
+except ValueError as exc:
+    print("ascii26 guard:", exc)
+
+s1, s2 = "Stra\u00dfe", "STRASSE"
+print("lower equal:", s1.lower() == s2.lower(), repr(s1.lower()), repr(s2.lower()))
+print("casefold equal:", s1.casefold() == s2.casefold(), repr(s1.casefold()), repr(s2.casefold()))
 #+END_SRC
+
 #+RESULTS:
-: 'listen'     'silent'     sorted=True counter=True
-: ''           ''           sorted=True counter=True
-: 'a'          'a'          sorted=True counter=True
-: 'aab'        'abb'        sorted=False counter=False
-: 'Dormitory'  'dirtyroom'  sorted=False counter=False
-: 'é'          'é'          sorted=True counter=True
-: 26-array on non-ASCII: IndexError
-: all 9 tests passed
+: '' vs '': sort=True counter=True ascii26=True
+: 'listen' vs 'silent': sort=True counter=True ascii26=True
+: 'rat' vs 'car': sort=False counter=False ascii26=False
+: 'aacc' vs 'ccac': sort=False counter=False ascii26=False
+: ascii26 guard: ascii26 requires lowercase ASCII 'a'..'z'
+: lower equal: False 'straße' 'strasse'
+: casefold equal: True 'strasse' 'strasse'
 
-The 26-array is a constant-factor optimization. Use it in a contest when the
-constraints promise lowercase input, and say the promise out loud in an
-interview. Otherwise ~Counter(a) == Counter(b)~ is the answer.
+Always add the ~len(a) != len(b)~ fast-path check first when comparing exact code points. (Wait: if you are comparing case-folded Unicode strings, check lengths *after* calling =casefold()= because ="Straße"= has length 6 while ="STRASSE"= has length 7!)
 
-* First unique character: from O(n^2) to one pass
+** How to explain this out loud
 
-The problem: return the index of the first character that appears exactly
-once, or -1.
+"First I will check ~len(a) != len(b)~ to fail fast in =O(1)=, unless we are case-folding Unicode where lengths can change. Sorting takes =O(n * log n)=, so instead I will count character frequencies in =O(n)= time. For arbitrary Unicode I will use =collections.Counter= and =casefold()= when case-insensitive; if you can guarantee lowercase ASCII ='a'= to ='z'=, a 26-element array brings extra space down to =O(1)=, and I will validate the range so uppercase characters cannot wrap around via negative indexing."
 
-The brute-force version calls ~s.count(ch)~ at every position. Each ~count~ is
-O(n), so the loop is O(n^2) with O(1) space. The second rung builds a ~Counter~
-in O(n), then scans left to right for the first count of 1: O(n) time, O(k)
-space, and it returns as soon as the answer is known.
+* Two Pointers on Strings
 
-The third rung does it in one pass with a dict of first indices plus a set of
-characters already known to repeat. On a repeat, delete the character from the
-dict. Dict insertion order preserves first-occurrence order, so the first key
-left in the dict is the answer.
+Whenever a problem compares characters from opposite ends of a string, or scans tokens in a single pass, two indices =(left, right)= let you stay in =O(n)= time and often =O(1)= extra space without allocating intermediate filtered copies.
 
-You cannot exit early during the scan: a character that looks unique at index
-3 may repeat at index 10. Early exit belongs to the two-pass version, on its
-second pass.
+** Palindrome checking with filtering in O(1) extra space
 
-#+NAME: first-unique
-#+BEGIN_SRC python
-from collections import Counter
+The naive approach builds a cleaned string first (~cleaned = "".join(ch.lower() for ch in s if ch.isalnum())~) and checks ~cleaned == cleaned[::-1]~. That is readable and =O(n)= time, but it allocates =O(n)= extra memory for both the cleaned string and its reversed copy.
 
-def first_unique_slow(s):
-    for i, ch in enumerate(s):
-        if s.count(ch) == 1:
-            return i
-    return -1
+With two pointers, you never allocate a copy. Start ~left = 0~ and ~right = len(s) - 1~. Skip non-alphanumeric characters from both sides, compare =s[left].lower()= against =s[right].lower()=, and move inward.
 
-def first_unique_counter(s):
-    counts = Counter(s)
-    for i, ch in enumerate(s):
-        if counts[ch] == 1:
-            return i
-    return -1
+Let us trace ~s = "A man, a plan, a canal: Panama"~:
 
-def first_unique_one_pass(s):
-    first = {}
-    repeated = set()
-    for i, ch in enumerate(s):
-        if ch in repeated:
-            continue
-        if ch in first:
-            repeated.add(ch)
-            del first[ch]
-        else:
-            first[ch] = i
-    return next(iter(first.values())) if first else -1
+#+BEGIN_SRC diagram
+Index:  0 1 2 3 4 5 6 ... 24 25 26 27 28 29
+Chars:  A   m a n ,   ...  P  a  n  a  m  a
+        ^                                 ^
+       left=0                           right=29  -> 'a' == 'a' (match)
 
-cases = ["leetcode", "loveleetcode", "aabb", "", "z", "aAbB"]
-for s in cases:
-    slow = first_unique_slow(s)
-    fast = first_unique_counter(s)
-    once = first_unique_one_pass(s)
-    print(f"{s!r:14} -> {slow:2} {fast:2} {once:2}")
-    assert slow == fast == once
-assert first_unique_slow("") == -1
-assert first_unique_counter("a") == 0
-assert first_unique_one_pass("aabb") == -1
-assert first_unique_counter("\u00e9\u00e9x") == 2
-print("all 7 tests passed")
+Step 2: left=1 is ' ' (skip -> left=2 'm')
+        right=28 is 'm' -> 'm' == 'm' (match)
+
+Step 3: left=3 'a', right=27 'a' -> match ... until left >= right -> True
 #+END_SRC
-#+RESULTS:
-: 'leetcode'     ->  0  0  0
-: 'loveleetcode' ->  2  2  2
-: 'aabb'         -> -1 -1 -1
-: ''             -> -1 -1 -1
-: 'z'            ->  0  0  0
-: 'aAbB'         ->  0  0  0
-: all 7 tests passed
 
-The one-pass dict is O(k) space and does a constant amount of work per
-character; the two-pass Counter is usually faster in CPython because ~Counter~
-is implemented in C. Choose the two-pass version by default. The two-pass
-version needs the whole string; the one-pass version can consume a stream and
-answer after every character. Both keep O(k) state, and neither stores the
-text.
+Notice two subtle details:
 
-* Run-length encoding: format contracts and malformed input
+- *Guard inner loops with bounds.* Always repeat =while left < right= inside each skip loop. Without it, a string of pure punctuation like =",.! "= would walk =left= past =len(s) - 1= and raise =IndexError=.
+- *Know the Unicode limit of O(1) two pointers.* Character-by-character comparison assumes 1-to-1 case mapping (such as ASCII). If the input contains full Unicode with multi-character casefold expansions, ="a\u00dfsa"= (=aßsa=) casefolds to ="asssa"= (a palindrome!), yet comparing single characters ='ß'.casefold()= (="ss"=) against ='s'.casefold()= (="s"=) returns =False=! When full Unicode case-insensitive matching is required, normalize and =casefold()= the string first in =O(n)= space before running two pointers.
 
-Run-length encoding replaces each maximal run with the character and its
-length. "aabbbcc" becomes "a2b3c2" in this page's format, which always writes
-the count, including ~1~. That choice makes decoding unambiguous and handles
-runs longer than nine without a special case: "aaaaaaaaaaaa" becomes "a12".
+** Reversing words and the split() vs split(" ") trap
 
-Encoding is one scan: extend ~j~ while the character matches, emit the
-character and ~j - i~, jump to ~j~. O(n) time and O(r) output space for r runs.
+Given ="  the   sky  is blue  "=, we want ="blue is sky the"=.
 
-Decoding is the dangerous direction because the input is untrusted. Parse a
-character, then consume one or more digits; a missing count, a leading digit, a
-zero count, or a leading-zero count such as ~'a01'~ is malformed and must raise.
-Without that last check ~decode('a01') == decode('a1') == 'a'~, and a signature
-keyed on the encoded text can be bypassed. ~encode~ never emits a leading zero,
-so the decoder enforces the canonical form. If the alphabet may contain
-digits, character-plus-count is ambiguous ("a1b" versus a literal digit):
-escape the alphabet or restrict it and enforce the restriction.
+- *Idiomatic Python:* =" ".join(s.split()[::-1])=. Calling =s.split()= with no arguments strips leading and trailing whitespace and collapses any run of Unicode whitespace (spaces, tabs, newlines, non-breaking spaces). Time is =O(n)= and space is =O(n)=.
+- *Why s.split(" ") is a classic bug:* Passing an explicit delimiter changes everything. ~"".split()~ returns =[]= while ~"".split(" ")~ returns =[""]=! Similarly, ~"  a  b  ".split(" ")~ preserves empty tokens between consecutive spaces (~['', '', 'a', '', 'b', '', '']~) and does not split on tabs or newlines. Use =split()= for word tokenization; use =split(" ")= only for strict delimited fields where empty columns are meaningful.
+- *Manual two-pointer scan (when split is off-limits):* Scan from right to left. Skip whitespace with =s[i].isspace()=, mark ~end = i~, walk =i= left until the next whitespace, and append =s[i + 1 : end + 1]= to a list of words. Join with =" "= at the end.
 
-#+NAME: rle
-#+BEGIN_SRC python
-def encode(s):
-    if any(ch.isdigit() for ch in s):
-        raise ValueError("input alphabet must not contain digits")
-    out = []
-    i = 0
-    while i < len(s):
-        j = i
-        while j < len(s) and s[j] == s[i]:
-            j += 1
-        out.append(s[i])
-        out.append(str(j - i))
-        i = j
-    return "".join(out)
+| Input | =s.split()= | =s.split(" ")= |
+|-------+-------------+----------------|
+| =""= | =[]= | =[""]= |
+| ="   "= | =[]= | =["", "", "", ""]= |
+| ="  a  b  "= | =["a", "b"]= | =["", "", "a", "", "b", "", ""]= |
+| ="a\tb\nc"= | =["a", "b", "c"]= | =["a\tb\nc"]= |
 
-def decode(s):
-    out = []
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if ch.isdigit():
-            raise ValueError(f"count {ch!r} without a character at {i}")
-        i += 1
-        start = i
-        while i < len(s) and s[i].isdigit():
-            i += 1
-        if start == i:
-            raise ValueError(f"missing count for {ch!r}")
-        if s[start] == "0":
-            raise ValueError(f"leading zero in count for {ch!r}")
-        n = int(s[start:i])
-        if n == 0:
-            raise ValueError("run length must be positive")
-        out.append(ch * n)
-    return "".join(out)
+** Valid palindrome with at most one deletion
 
-cases = ["", "a", "aaaaaaaaaaaa", "aabbbcc", "abc"]
-for s in cases:
-    enc = encode(s)
-    print(f"{s!r:16} -> {enc!r:12} -> {decode(enc)!r}")
-    assert decode(enc) == s
-assert encode("") == ""
-assert encode("aaaaaaaaaaaa") == "a12"
-assert decode("a12") == "a" * 12
-for bad in ("3", "a", "a0", "a01", "ab3c"):
-    try:
-        decode(bad)
-    except ValueError:
-        print(f"{bad!r}: ValueError")
-    else:
-        raise AssertionError(f"accepted malformed {bad!r}")
-try:
-    encode("a1b")
-except ValueError:
-    print("'a1b': encode ValueError")
-else:
-    raise AssertionError("encode accepted digits")
-print("all 11 tests passed")
+This is a favorite follow-up because it tests whether you can handle a single branch without falling into recursion or exponential backtracking.
+
+Prompt: return =True= if =s= can become a palindrome after deleting *at most one* character.
+
+Intuition: run standard two pointers from both ends. As long as ~s[left] == s[right]~, keep moving inward because matching outer characters never need to be deleted. The *first* time ~s[left] != s[right]~, one of those two characters MUST be deleted. You do not know which one yet, so you branch *once* and test both remaining subranges with a plain, zero-deletion palindrome helper:
+
+#+BEGIN_SRC diagram
+s = "a b c a"
+     ^     ^
+     0     3   'a' == 'a'  -> advance inward
+
+     a b c a
+       ^ ^
+       1 2     'b' != 'c'  -> FIRST MISMATCH (budget: 1 deletion)
+                              |
+              +---------------+---------------+
+              |                               |
+     delete left ('b')               delete right ('c')
+     check s[2..2] = "c"             check s[1..1] = "b"
+     palindrome? True                palindrome? True
+              |
+              +---> either branch True => return True
 #+END_SRC
-#+RESULTS:
-: ''               -> ''           -> ''
-: 'a'              -> 'a1'         -> 'a'
-: 'aaaaaaaaaaaa'   -> 'a12'        -> 'aaaaaaaaaaaa'
-: 'aabbbcc'        -> 'a2b3c2'     -> 'aabbbcc'
-: 'abc'            -> 'a1b1c1'     -> 'abc'
-: '3': ValueError
-: 'a': ValueError
-: 'a0': ValueError
-: 'a01': ValueError
-: 'ab3c': ValueError
-: 'a1b': encode ValueError
-: all 11 tests passed
 
-The classic bug is a decoder that treats every digit as a single-digit count,
-so "a12" becomes twelve separate ~a~ characters or one ~a~ followed by
-characters "1" and "2". The loop above consumes the whole digit run before
-converting.
+Because the helper checks a strict palindrome with no further deletions, each character is visited at most twice total. Time complexity is =O(n)= and extra space is =O(1)= (we pass index bounds to the helper instead of slicing).
 
-* Rotation check: duplicate the haystack, not the work
-
-The problem: are ~b~ and ~a~ rotations of each other? "cdeab" is a rotation of
-"abcde".
-
-The naive check builds every rotation with two slices and compares: n
-rotations times O(n) per slice is O(n^2) time. The insight is that every
-rotation of ~a~ is a substring of ~a + a~. If the lengths match and ~b~ occurs
-in ~a + a~, it is a rotation. One concatenation plus one substring search.
-
-The search is not a Python-level character loop. CPython's ~fastsearch.h~ picks
-Horspool for short inputs and two-way only with ~n >= 2500~, ~m >= 6~,
-(~m >= 100~ or ~n >= 30000~), and ~3 * (m >> 2) < (n >> 2)~ on 3.11+. So
-~b in a + a~ is near-linear for realistic sizes, but that is an implementation
-property, not a language guarantee.
-
-#+NAME: rotation
+#+NAME: py-two-pointers
 #+BEGIN_SRC python
-def is_rotation(a, b):
-    return len(a) == len(b) and b in a + a
+def is_palindrome_filtered_ascii(s: str) -> bool:
+    left, right = 0, len(s) - 1
+    while left < right:
+        while left < right and not s[left].isalnum():
+            left += 1
+        while left < right and not s[right].isalnum():
+            right -= 1
+        if s[left].lower() != s[right].lower():
+            return False
+        left += 1
+        right -= 1
+    return True
 
-cases = [("abcde", "cdeab", True), ("abcde", "abced", False),
-         ("", "", True), ("a", "a", True), ("aa", "a", False),
-         ("waterbottle", "erbottlewat", True), ("caf\u00e9", "\u00e9caf", True)]
-for a, b, want in cases:
-    got = is_rotation(a, b)
-    print(f"{a!r:14} {b!r:14} -> {got}")
-    assert got == want
+def is_palindrome_filtered_unicode(s: str) -> bool:
+    folded = s.casefold()
+    left, right = 0, len(folded) - 1
+    while left < right:
+        while left < right and not folded[left].isalnum():
+            left += 1
+        while left < right and not folded[right].isalnum():
+            right -= 1
+        if folded[left] != folded[right]:
+            return False
+        left += 1
+        right -= 1
+    return True
 
-def naive_rotation(a, b):
-    if len(a) != len(b):
-        return False
-    if not a:
+def reverse_words_manual(s: str) -> str:
+    words = []
+    i = len(s) - 1
+    while i >= 0:
+        while i >= 0 and s[i].isspace():
+            i -= 1
+        if i < 0:
+            break
+        end = i
+        while i >= 0 and not s[i].isspace():
+            i -= 1
+        words.append(s[i + 1 : end + 1])
+    return " ".join(words)
+
+def valid_palindrome_one_delete(s: str) -> bool:
+    def is_range_pal(lo: int, hi: int) -> bool:
+        while lo < hi:
+            if s[lo] != s[hi]:
+                return False
+            lo += 1
+            hi -= 1
         return True
-    return any(a[i:] + a[:i] == b for i in range(len(a)))
 
-assert all(is_rotation(a, b) == naive_rotation(a, b) for a, b, _ in cases)
-assert is_rotation("ab", "ba")
-assert not is_rotation("ab", "aba")
-print("all 9 tests passed")
+    left, right = 0, len(s) - 1
+    while left < right:
+        if s[left] != s[right]:
+            return is_range_pal(left + 1, right) or is_range_pal(left, right - 1)
+        left += 1
+        right -= 1
+    return True
+
+print("filtered 1:", is_palindrome_filtered_ascii("A man, a plan, a canal: Panama"))
+print("filtered 2:", is_palindrome_filtered_ascii("race a car"))
+print("filtered 3:", is_palindrome_filtered_ascii(".,! "), is_palindrome_filtered_ascii(""))
+print("sharp-s ascii vs unicode:", is_palindrome_filtered_ascii("a\u00dfsa"), is_palindrome_filtered_unicode("a\u00dfsa"))
+
+for raw in ["", "   ", "  the   sky  is blue  "]:
+    print(f"rev({raw!r:24}): split={' '.join(raw.split()[::-1])!r} manual={reverse_words_manual(raw)!r}")
+
+print("split vs split(' '):", "".split(), "".split(" "))
+
+for test in ["", "a", "aba", "abca", "deeee", "abc"]:
+    print(f"one_delete({test!r}): {valid_palindrome_one_delete(test)}")
 #+END_SRC
+
 #+RESULTS:
-: 'abcde'        'cdeab'        -> True
-: 'abcde'        'abced'        -> False
-: ''             ''             -> True
-: 'a'            'a'            -> True
-: 'aa'           'a'            -> False
-: 'waterbottle'  'erbottlewat'  -> True
-: 'café'         'écaf'         -> True
-: all 9 tests passed
+: filtered 1: True
+: filtered 2: False
+: filtered 3: True True
+: sharp-s ascii vs unicode: False True
+: rev(''                      ): split='' manual=''
+: rev('   '                   ): split='' manual=''
+: rev('  the   sky  is blue  '): split='blue is sky the' manual='blue is sky the'
+: split vs split(' '): [] ['']
+: one_delete(''): True
+: one_delete('a'): True
+: one_delete('aba'): True
+: one_delete('abca'): True
+: one_delete('deeee'): True
+: one_delete('abc'): False
 
-The length check is mandatory. Without it, "aba" in "ab" + "ab" is true, which
-is why the naive oracle above also checks lengths. In an interview, mention
-that a streaming or KMP implementation matters when you cannot afford the
-2n-byte concatenation or when you need every match.
+** How to explain this out loud
 
-* Longest common prefix: vertical scan versus sort the ends
+"For valid palindrome with one deletion, I match from the outside in with two pointers. As soon as I hit the first mismatch at =(left, right)=, either =s[left]= or =s[right]= has to go, and once I spend my single deletion no more mismatches are allowed. So I check =is_range_pal(left + 1, right)= or =is_range_pal(left, right - 1)= using index bounds instead of slicing, keeping the whole solution =O(n)= time and =O(1)= extra space."
 
-The problem: return the longest prefix shared by every string in a list.
+* Run-Length Encoding and Safe Decoding
 
-The vertical scan fixes a column and checks all strings: stop at the first
-string that is too short or has a different character. A comparison at column
-~i~ only happens for a string with ~len(s) > i~, so the total is at most the
-sum of the lengths: O(total input), not merely ~n * m~. Its early exit is
-excellent when the answer is short.
+Run-length encoding (RLE) compresses consecutive identical characters into a count and a character, turning ="aaabbc"= into ="3a2b1c"=. It looks trivial, which is exactly why interviewers love pairing it with a security and robustness follow-up: decoding untrusted input.
 
-The sort-first version sorts the strings, then compares only the first and the
-last. The minimum and maximum strings bracket every other string. If ~a~ and
-~b~ agree on the first k characters and ~a <= x <= b~, then ~x~ agrees there
-too: at the first position where ~x~ differed it would sort before ~a~ or after
-~b~. So the prefix of the extremes is shared by every string. The sort costs
-O(n log n) comparisons, each up to O(m), so the worst case is O(n * m * log n),
-and the comparison work runs in C. For a handful of strings the vertical scan
-wins; for a long list with shared prefixes, sorting often wins.
+** Encoding: manual loop vs itertools.groupby
 
-#+NAME: lcp
+For a whiteboard or language-agnostic interview, a single-pass manual loop with two indices =(i, j)= is rock solid and easy to trace without remembering stdlib trivia. In a Python-focused screen, =itertools.groupby= is a clean, idiomatic one-liner that groups consecutive equal items lazily in =O(n)= time.
+
+Note one important constraint of the simple =<count><char>= format: if the original input can contain digits (like ="1122"=), ="2122"= becomes ambiguous on decode. Always ask the interviewer whether the alphabet is letters only, or whether you need a delimiter or escape character.
+
+** Untrusted decoding and two subtle denial-of-service bugs
+
+Now suppose someone sends you ="1000000000a"= to decode. That input is only *11 bytes* long, yet executing ="a" * 1_000_000_000= tries to allocate *1 gigabyte* of memory in a single line. That is a classic decompression bomb (a denial-of-service attack).
+
+Two subtler bugs also bite naive Python decoders:
+
+- *Do not use str.isdigit() for ASCII counts.* In Python, superscript ="²".isdigit()= is =True= (which then crashes inside =int("²")= with a raw parse error), and Arabic-Indic ="٣".isdigit()= is =True= (silently accepting non-ASCII numerals). Check ~"0" <= ch <= "9"~ instead.
+- *Do not slice a giant digit run and call int() at the end.* On a malicious payload like ~"9" * 100_000 + "a"~, calling =int(encoded[start:i])= spends quadratic =O(d * d)= CPU time parsing a 100,000-digit integer (or triggers Python's =int_max_str_digits= guard in 3.9.14+ / 3.10.7+) before your length check ever runs. Instead, accumulate ~count = count * 10 + (ord(ch) - ord("0"))~ inside the digit loop and check ~if count > max_len - total_len:~ on *every* digit. Oversized counts abort in =O(log max_len)= steps with =O(1)= memory.
+
+A production-grade decoder validates *before* allocating:
+
+- Validate ~max_len >= 0~ and reject missing counts, zero counts, or trailing digits with no following character.
+- Accumulate =count= digit by digit using ASCII range ~"0" <= ch <= "9"~ and abort immediately as soon as ~count > max_len - total_len~.
+- Only allocate =ch * count= after the cap check passes.
+
+#+NAME: py-rle
 #+BEGIN_SRC python
-def lcp_vertical(strs):
-    if not strs:
-        return ""
-    first = strs[0]
-    for i, ch in enumerate(first):
-        for s in strs[1:]:
-            if i == len(s) or s[i] != ch:
-                return first[:i]
-    return first
+from itertools import groupby
 
-def lcp_sort(strs):
-    if not strs:
+def encode_rle_manual(s: str) -> str:
+    if not s:
         return ""
-    a = sorted(strs)[0]
-    b = sorted(strs)[-1]
+    parts = []
     i = 0
-    while i < len(a) and i < len(b) and a[i] == b[i]:
+    n = len(s)
+    while i < n:
+        j = i + 1
+        while j < n and s[j] == s[i]:
+            j += 1
+        parts.append(f"{j - i}{s[i]}")
+        i = j
+    return "".join(parts)
+
+def encode_rle_groupby(s: str) -> str:
+    return "".join(f"{sum(1 for _ in grp)}{ch}" for ch, grp in groupby(s))
+
+def decode_rle_safe(encoded: str, max_len: int = 10_000) -> str:
+    if max_len < 0:
+        raise ValueError("max_len must be non-negative")
+    parts = []
+    total_len = 0
+    i = 0
+    n = len(encoded)
+    while i < n:
+        start = i
+        count = 0
+        limit = max_len - total_len
+        while i < n and "0" <= encoded[i] <= "9":
+            count = count * 10 + (ord(encoded[i]) - ord("0"))
+            if count > limit:
+                raise ValueError(f"decoded length exceeds cap of {max_len}")
+            i += 1
+        if i == start:
+            raise ValueError(f"expected ASCII digit at index {start}")
+        if i == n:
+            raise ValueError("trailing count with no character")
+        if count == 0:
+            raise ValueError(f"zero count at index {start}")
+        parts.append(encoded[i] * count)
+        total_len += count
         i += 1
-    return a[:i]
+    return "".join(parts)
 
-cases = [[], [""], ["abc"], ["flower", "flow", "flight"],
-         ["dog", "racecar", "car"], ["same", "same"]]
-for strs in cases:
-    v = lcp_vertical(strs)
-    s = lcp_sort(strs)
-    print(f"{strs!r:34} -> {v!r}")
-    assert v == s
-assert lcp_vertical([]) == ""
-assert lcp_vertical(["", "a"]) == ""
-assert lcp_vertical(["caf\u00e9", "caff", "caf\u00e9"]) == "caf"
-print("all 8 tests passed")
+for text in ["", "a", "aaabbc", "wwwwaaadexxxxxx", "\U0001f680\U0001f680"]:
+    m = encode_rle_manual(text)
+    g = encode_rle_groupby(text)
+    back = decode_rle_safe(m)
+    print(f"{text!r:18} -> manual={m!r:14} groupby={g!r:14} roundtrip={back == text}")
+
+bad_inputs = ["1000000000a", "9" * 5000 + "a", "3a2", "abc", "0a", "\u00b2a", "\u0663a"]
+for bad in bad_inputs:
+    label = bad if len(bad) <= 14 else f"{bad[:6]}...({len(bad)})"
+    try:
+        decode_rle_safe(bad, max_len=100)
+    except ValueError as exc:
+        print(f"rejected {label!r:18} -> {exc}")
 #+END_SRC
+
 #+RESULTS:
-: []                                 -> ''
-: ['']                               -> ''
-: ['abc']                            -> 'abc'
-: ['flower', 'flow', 'flight']       -> 'fl'
-: ['dog', 'racecar', 'car']          -> ''
-: ['same', 'same']                   -> 'same'
-: all 8 tests passed
+: ''                 -> manual=''             groupby=''             roundtrip=True
+: 'a'                -> manual='1a'           groupby='1a'           roundtrip=True
+: 'aaabbc'           -> manual='3a2b1c'       groupby='3a2b1c'       roundtrip=True
+: 'wwwwaaadexxxxxx'  -> manual='4w3a1d1e6x'   groupby='4w3a1d1e6x'   roundtrip=True
+: '🚀🚀'               -> manual='2🚀'           groupby='2🚀'           roundtrip=True
+: rejected '1000000000a'      -> decoded length exceeds cap of 100
+: rejected '999999...(5001)'  -> decoded length exceeds cap of 100
+: rejected '3a2'              -> trailing count with no character
+: rejected 'abc'              -> expected ASCII digit at index 0
+: rejected '0a'               -> zero count at index 0
+: rejected '²a'               -> expected ASCII digit at index 0
+: rejected '٣a'               -> expected ASCII digit at index 0
 
-The empty list is the case that breaks the "take the first string" shortcut;
-handle it before indexing. In the sort version, ~sorted(strs)~ is called twice
-in the block for clarity; in production assign it once, or use ~min~ and ~max~
-to get the extremes in O(n) comparisons without the full sort.
+** How to explain this out loud
 
-* Character maps: translate, maketrans, and bytes
+"Encoding is a single =O(n)= pass; I can write it with two indices =(i, j)= or with =itertools.groupby=. On the decode side, untrusted input like ='1000000000a'= can exhaust memory from eleven bytes, and a huge digit run can burn CPU inside =int()=. So I parse ASCII digits ~'0'..'9'~ one at a time, check ~count > max_len - total_len~ on every digit so oversized counts fail immediately in =O(1)= space, and reject zero counts, non-ASCII digits, or trailing digits."
 
-~str.maketrans~ builds a translation table and ~str.translate~ applies it in
-one pass. Code points not in the table are copied unchanged, which is why the
-Caesar demo leaves "é" and punctuation alone. It is O(n) time and O(1) table
-space, faster and clearer than a Python loop with a dict lookup per character.
+* The String Rotation Trick
 
-ROT13 is Caesar with a shift of 13, and it is its own inverse. For bytes, use
-~bytes.maketrans~; ~bytes.translate(table, delete)~ also deletes every byte in
-the delete set, which is the right tool for stripping carriage returns from a
-wire-format log before splitting lines.
+Suppose you are given two strings =a= and =b= and asked whether =b= is a rotation (cyclic shift) of =a=. For example, ="erbottlewat"= is a rotation of ="waterbottle"=.
 
-#+NAME: translate
+The brute-force approach tries all =n= rotations and compares each one in =O(n)=, taking =O(n * n)= time. Instead, concatenate =a= with itself to form =a + a=. Every single cyclic shift of =a= now appears as a contiguous window of length =n= inside =a + a=:
+
+#+BEGIN_SRC diagram
+a     = w a t e r b o t t l e          (length 11)
+
+a + a = w a t e r b o t t l e w a t e r b o t t l e
+              |-----------------------|
+              e r b o t t l e w a t    <-- rotation by 3 sits contiguously!
+
+All 11 rotations are just the 11 windows of length 11 starting at 0..10.
+#+END_SRC
+
+That gives a crisp one-line check: ~len(a) == len(b) and b in (a + a)~.
+
+- *Why the length check is mandatory:* Without ~len(a) == len(b)~, ~b = "bottle"~ would be found inside ="waterbottlewaterbottle"= even though it is only a substring, not a rotation.
+- *Complexity across Python versions:* Building =a + a= takes =O(n)= time and =O(n)= space. Testing =b in (a + a)= calls CPython's =stringlib= substring matcher. Starting in Python 3.10, CPython pairs its fast Boyer-Moore-Horspool heuristic with Crochemore-Perrin's two-way search algorithm, guaranteeing =O(n)= worst-case time and =O(1)= extra search space even on adversarial inputs like ="aaaa...aaab"=. On Python 3.9 and earlier, =fastsearch= was =O(n)= in typical cases but =O(n * n)= worst-case on periodic strings. If an interviewer asks for guaranteed worst-case =O(n)= independent of runtime version, name KMP or the Z-algorithm as the textbook linear-time matcher.
+
+#+NAME: py-rotation
 #+BEGIN_SRC python
-LOWER = "abcdefghijklmnopqrstuvwxyz"
-UPPER = LOWER.upper()
+def is_rotation(a: str, b: str) -> bool:
+    return len(a) == len(b) and b in (a + a)
 
-def caesar(s, k):
-    k %= 26
-    table = str.maketrans(LOWER + UPPER, LOWER[k:] + LOWER[:k] + UPPER[k:] + UPPER[:k])
-    return s.translate(table)
-
-def rot13_text(s):
-    return caesar(s, 13)
-
-def caesar_naive(s, k):
-    out = []
-    for ch in s:
-        if ch in LOWER:
-            out.append(LOWER[(LOWER.index(ch) + k) % 26])
-        elif ch in UPPER:
-            out.append(UPPER[(UPPER.index(ch) + k) % 26])
-        else:
-            out.append(ch)
-    return "".join(out)
-
-raw = b"GET / HTTP/1.1\r\nHost: example\r\n\r\n"
-stripped = raw.translate(None, b"\r")
-
-print("rot13:", rot13_text("Why did the chicken?"))
-print("rot13 twice:", rot13_text(rot13_text("Why did the chicken?")))
-print("caesar 3:", caesar("Attack at dawn!", 3))
-print("bytes stripped:", stripped)
-
-assert caesar("abc", 3) == "def"
-assert caesar_naive("Attack at dawn!", 3) == caesar("Attack at dawn!", 3)
-assert caesar("abc", -3) == "xyz"
-assert caesar(caesar("Hello, World!", 7), -7) == "Hello, World!"
-assert caesar("", 3) == ""
-assert caesar("\u00e9", 3) == "\u00e9"
-assert rot13_text(rot13_text("secret")) == "secret"
-assert stripped == b"GET / HTTP/1.1\nHost: example\n\n"
-assert b"GET".translate(bytes.maketrans(b"GET", b"get")) == b"get"
-assert raw.translate(None, b"\r\n") == b"GET / HTTP/1.1Host: example"
-print("all 10 tests passed")
+cases = [
+    ("waterbottle", "erbottlewat"),
+    ("waterbottle", "bottle"),
+    ("abcde", "cdeab"),
+    ("abcde", "abced"),
+    ("aaaaab", "aaabaa"),
+    ("", ""),
+]
+for a, b in cases:
+    print(f"{a!r:14} -> {b!r:14} : {is_rotation(a, b)}")
 #+END_SRC
+
 #+RESULTS:
-: rot13: Jul qvq gur puvpxra?
-: rot13 twice: Why did the chicken?
-: caesar 3: Dwwdfn dw gdzq!
-: bytes stripped: b'GET / HTTP/1.1\nHost: example\n\n'
-: all 10 tests passed
+: 'waterbottle'  -> 'erbottlewat'  : True
+: 'waterbottle'  -> 'bottle'       : False
+: 'abcde'        -> 'cdeab'        : True
+: 'abcde'        -> 'abced'        : False
+: 'aaaaab'       -> 'aaabaa'       : True
+: ''             -> ''             : True
 
-Do not build the table inside a per-character loop. Build it once, reuse it
-for the whole input; that is the difference between one O(256) setup and n
-setups. For a protocol parser, decode bytes to text only after stripping the
-framing bytes, so the translation never has to reason about encodings.
+** How to explain this out loud
 
-* Unicode realities: code points, graphemes, normalization
+"First I check ~len(a) == len(b)~ so a shorter substring cannot sneak past as a false positive. Then every cyclic shift of =a= is a contiguous window of length =n= in =a + a=, so =b in (a + a)= decides it. Building =a + a= is =O(n)= time and space, and in CPython 3.10 and newer the two-way substring search guarantees =O(n)= worst-case time; if we need runtime-independent worst-case =O(n)= on older Pythons like 3.9, I can swap in KMP or the Z-algorithm."
 
-~len(s)~ counts code points, not user-perceived characters. An accented
-character can be one code point (NFC) or a base letter plus a combining mark
-(NFD); a family emoji can be several code points joined by zero-width joiners.
-Compare raw strings from different sources and "é" differs from "e" plus a
-combining acute, though they render identically.
+* Unicode Reality Check
 
-Normalize before comparing: NFC composes, NFD decomposes, and NFKC applies
-compatibility mappings such as the ligature "fi" to two letters. ~casefold~ is
-the caseless comparison operation; ~lower~ is not enough for German "ß", which
-casefolds to "ss" but lowercases to "ß". For identifiers or allowlists,
-normalize to NFKC and casefold, then compare.
+Most coding screens stay inside ASCII, but senior-level screens and system-design follow-ups love asking: "What breaks in your code if users submit international text or emoji?" Knowing three layers of Unicode makes you sound genuinely battle-tested.
 
-A grapheme cluster is what a human calls one character. The standard library
-does not segment grapheme clusters; ~len("👨‍👩‍👧")~ is 5 code points, not 1.
-Say that out loud instead of pretending ~len~ counts glyphs.
+- *Code points:* Abstract numbers like =U+00E9= (LATIN SMALL LETTER E WITH ACUTE). Python's =len(s)= and =s[i]= operate on code points.
+- *UTF-8 bytes:* How code points are serialized on the wire or on disk (1 to 4 bytes per code point).
+- *Grapheme clusters:* What a human perceives as one visual character on screen. A single grapheme cluster can span *multiple* code points: for example, ='e'= (=U+0065=) followed by combining acute accent (=U+0301=), or a family emoji joined with zero-width joiners (=U+200D=).
 
-#+NAME: unicode
+** The four Unicode normalization forms (NFC, NFD, NFKC, NFKD)
+
+The letter =é= can be represented in two canonically equivalent ways: precomposed ="\u00e9"= (1 code point) or decomposed ="e\u0301"= (2 code points). They render identically on screen, yet ~"\u00e9" == "e\u0301"~ evaluates to =False=, and their =len()= values disagree!
+
+Unicode defines four normalization forms in =unicodedata.normalize(form, s)=:
+
+| Form | Name | What it does | Example |
+|------+------+--------------+---------|
+| =NFC= | Canonical Composition | Decomposes then recomposes canonical equivalents | ="e\u0301"= -> ="\u00e9"= |
+| =NFD= | Canonical Decomposition | Splits precomposed chars into base plus combining marks | ="\u00e9"= -> ="e\u0301"= |
+| =NFKC= | Compatibility Composition | Also folds visually similar compatibility chars (lossy) | ="\ufb01"= -> ="fi"=, ="²"= -> ="2"= |
+| =NFKD= | Compatibility Decomposition | Compatibility decomposition without recomposing | ="\ufb01"= -> ="fi"=, ="\u00e9"= -> ="e\u0301"= |
+
+Use =NFC= for lossless storage, equality, and hashing. Use =NFKC= only when you intentionally want compatibility folding (such as search indexing or identifier anti-spoofing), because =NFKC= is lossy (="2²"= becomes ="22"=!).
+
+One subtle rule for case-insensitive canonical matching: *normalize again after case folding*. Calling =unicodedata.normalize("NFC", s).casefold()= can leave the result un-normalized (for instance, Greek ="\u0390"= casefolds to a decomposed 3-code-point sequence). For canonical caseless comparison, use ~unicodedata.normalize("NFC", unicodedata.normalize("NFD", s).casefold())~.
+
+** Why string reversal breaks combining marks and ZWJ emoji
+
+Reversing a Python string with =s[::-1]= reverses *code points*, not grapheme clusters. Look at what happens when you reverse decomposed ="cafe\u0301"=:
+
+#+BEGIN_SRC diagram
+Original code points:  ['c', 'a', 'f', 'e', '\u0301']
+                                        \_____/
+                                     accent attaches to 'e'
+
+After s[::-1]:         ['\u0301', 'e', 'f', 'a', 'c']
+                         ^^^^^^
+                         combining mark now floats at index 0
+                         (or attaches to the wrong neighbor!)
+#+END_SRC
+
+If you reverse a string containing combining marks or multi-code-point ZWJ emoji, =s[::-1]= detaches the accent from its base letter and scrambles ZWJ sequences. Normalizing to NFC fixes simple precomposable accents like =é=, but general user-perceived text reversal or truncation requires grapheme-cluster segmentation (Unicode UAX 29).
+
+#+NAME: py-unicode
 #+BEGIN_SRC python
 import unicodedata
 
-composed = "\u00e9"
-decomposed = "e\u0301"
-family = "\U0001F468\u200D\U0001F469\u200D\U0001F47C"
+def canonical_casefold(s: str) -> str:
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", s).casefold())
 
-print("len composed:", len(composed), " len decomposed:", len(decomposed))
-print("equal before NFC:", composed == decomposed)
-print("equal after NFC: ", unicodedata.normalize("NFC", decomposed) == composed)
-print("NFD(composed):", [hex(ord(c)) for c in unicodedata.normalize("NFD", composed)])
-print("NFKC('\ufb01'):", unicodedata.normalize("NFKC", "\ufb01"))
-print("casefold('Stra\u00dfe'):", "Stra\u00dfe".casefold())
-print("lower('Stra\u00dfe'):   ", "Stra\u00dfe".lower())
-print("len family emoji:", len(family), "code points")
+precomposed = "caf\u00e9"
+decomposed = "cafe\u0301"
 
-assert len(composed) == 1 and len(decomposed) == 2
-assert unicodedata.normalize("NFC", decomposed) == composed
-assert unicodedata.normalize("NFD", composed) == decomposed
-assert "Stra\u00dfe".casefold() == "STRASSE".casefold() == "strasse"
-assert "Stra\u00dfe".lower() != "strasse"
-assert unicodedata.normalize("NFKC", "\ufb01") == "fi"
-assert len(family) == 5
-print("all 8 tests passed")
+print("raw equal     :", precomposed == decomposed)
+print("lengths       :", len(precomposed), len(decomposed))
+print("utf8 lengths  :", len(precomposed.encode("utf-8")), len(decomposed.encode("utf-8")))
+
+norm_a = unicodedata.normalize("NFC", precomposed)
+norm_b = unicodedata.normalize("NFC", decomposed)
+print("NFC equal     :", norm_a == norm_b, "len:", len(norm_b))
+
+print("NFKC ligature :", repr(unicodedata.normalize("NFKC", "\ufb01")), repr(unicodedata.normalize("NFKC", "2\u00b2")))
+
+greek_pre, greek_dec = "\u0390", "\u03b9\u0308\u0301"
+print("casefold NFC? :", unicodedata.is_normalized("NFC", unicodedata.normalize("NFC", greek_pre).casefold()))
+print("canon fold eq :", canonical_casefold(greek_pre) == canonical_casefold(greek_dec))
+
+family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+print("ZWJ emoji     :", "code_points=", len(family), "utf8_bytes=", len(family.encode("utf-8")))
+
+rev_pre = precomposed[::-1]
+rev_dec = decomposed[::-1]
+print("rev NFC points:", [f"U+{ord(c):04X}" for c in rev_pre])
+print("rev NFD points:", [f"U+{ord(c):04X}" for c in rev_dec])
 #+END_SRC
+
 #+RESULTS:
-: len composed: 1  len decomposed: 2
-: equal before NFC: False
-: equal after NFC:  True
-: NFD(composed): ['0x65', '0x301']
-: NFKC('ﬁ'): fi
-: casefold('Straße'): strasse
-: lower('Straße'):    straße
-: len family emoji: 5 code points
-: all 8 tests passed
+: raw equal     : False
+: lengths       : 4 5
+: utf8 lengths  : 5 6
+: NFC equal     : True len: 4
+: NFKC ligature : 'fi' '22'
+: casefold NFC? : False
+: canon fold eq : True
+: ZWJ emoji     : code_points= 5 utf8_bytes= 18
+: rev NFC points: ['U+00E9', 'U+0066', 'U+0061', 'U+0063']
+: rev NFD points: ['U+0301', 'U+0065', 'U+0066', 'U+0061', 'U+0063']
 
-Normalization is O(n) time and may allocate a new string. Do it once at the
-trust boundary, when input enters your system, not inside a comparison loop.
-If the interviewer asks for "number of characters", ask whether they mean code
-points, code units, or grapheme clusters; the three answers differ and the
-question is the point.
+Look at the last two demonstrations: the single visual family emoji spans 5 code points and 18 UTF-8 bytes, and in =rev_dec=, =U+0301= (the combining acute accent) ended up at index 0 with no base character before it!
 
-** Thinking to Python
+** How to explain this out loud
 
-- Two pointers → ~i, j = 0, len(s) - 1~ with ~while i < j~; move the side that
-  violates the invariant, never both blindly.
-- Counting → ~dict.get(ch, 0) + 1~ or ~Counter~; a 26- or 256-slot list only
-  after you state the alphabet contract.
-- First occurrence/duplicate → dict of first index plus a repeated set; dict
-  insertion order is the order you saw them.
-- Character mapping → ~str.maketrans~ + ~translate~; bytes pipelines use
-  ~bytes.maketrans~ and ~translate(table, delete)~.
+"If the input can contain arbitrary Unicode, two visually identical strings like precomposed and decomposed =é= can have different lengths and fail ~==~. I would normalize with =NFC= for lossless equality or =NFKC= when compatibility folding is desired, normalize after =casefold()= for canonical caseless comparison, and note that =s[::-1]= reverses code points rather than grapheme clusters, so combining marks and ZWJ emoji need UAX 29 grapheme segmentation."
+
+* Thinking to Python Mapping
+
+Use this cheat sheet to translate your mental model straight into clean Python during a screen.
+
+| Interview thought | Python pattern | Complexity |
+|-------------------+----------------+------------|
+| Build a string piece by piece | =parts.append(x)= then ="".join(parts)= | =O(n)= time, =O(n)= space |
+| Compare subranges without copying | Pass =(lo, hi)= indices instead of =s[lo:hi]= | =O(1)= extra space |
+| Count arbitrary characters | =collections.Counter(s)= | =O(n)= time, =O(k)= space |
+| Count lowercase ASCII letters | =[0] * 26= with ~"a" <= ch <= "z"~ guard | =O(n)= time, =O(1)= space |
+| Case-insensitive Unicode compare | =normalize("NFC", normalize("NFD", s).casefold())= | =O(n)= time and space |
+| Skip noise while matching ends | Two pointers =(left, right)= with inner =left < right= | =O(n)= time, =O(1)= space |
+| Collapse whitespace and reverse words | =" ".join(s.split()[::-1])= | =O(n)= time and space |
+| Group consecutive identical chars | =itertools.groupby(s)= or two-index =(i, j)= scan | =O(n)= time |
+| Guard against decompression bombs | Accumulate ASCII digits, check =count > max_len - total_len= | =O(1)= guard per digit |
+| Test cyclic string rotation | ~len(a) == len(b) and b in (a + a)~ | =O(n)= in 3.10+ (KMP for 3.9) |
 
 * Drill
 
-- *Valid palindrome with junk.* Ignore case and non-alphanumerics; O(1) extra
-  space. Test "", "a", "0P", and a string of only punctuation. Time box:
-  8 minutes.
-- *Reverse words in place.* Collapse multiple spaces and trim; then do it on a
-  list of characters without ~split~. Time box: 12 minutes.
-- *First unique in a stream.* You see characters one at a time and must answer
-  "current first unique" after each arrival. Use an ordered dict plus a
-  repeated set; state the update cost. Time box: 15 minutes.
-- *Rotation with a length guard.* Decide whether b is a rotation of a without
-  building every rotation. Explain the ~a + a~ proof and the unequal-length
-  trap. Time box: 8 minutes.
-- *Normalize an allowlist.* Given Unicode identifiers, compare them caselessly
-  and canonically. Name the normalization form and the casefold call. Time
-  box: 10 minutes.
+Set a timer and code each of these from scratch without looking back at the lesson. Say your complexity and edge cases out loud before typing.
+
+- *Problem 1 (10 min): Group Anagrams.* Given a list of strings =words=, group words that are anagrams of each other and return the groups in any order. Implement two key strategies: a sorted-tuple key and a 26-count tuple key for lowercase ASCII (with range validation). State the exact time complexity of both in terms of =N= (number of words) and =L= (max word length).
+- *Problem 2 (12 min): Valid Palindrome with K Deletions (follow-up to 1 deletion).* First code the ~k = 1~ two-pointer solution from memory in =O(n)= time and =O(1)= space. Then discuss why arbitrary =k= cannot use a simple two-branch check and what changes if =k= is small versus unbounded.
+- *Problem 3 (12 min): Safe Run-Length Codec with Escaping.* Extend RLE so the input string can contain arbitrary characters including digits and backslashes (for example ="111a\\22"=). Implement =encode= and =decode(encoded, max_len)= so every valid string round-trips cleanly and any malformed, non-ASCII-digit, or oversized input raises =ValueError= without allocating past =max_len=.
+- *Problem 4 (10 min): Minimum Rotations to Match.* Given two strings =a= and =b= of equal length, return the smallest number of left rotations needed to turn =a= into =b=, or =-1= if impossible. Solve it in =O(n)= time using the doubled-string trick and =str.find=, then trace an example with repeated patterns like ~a = "abab"~, ~b = "baba"~.
 
 * Interview notes
 
-| what is tested | your move |
-| index discipline | draw the half-open window before coding |
-| empty and single input | assert both before the main loop |
-| counting vs sorting | say the complexity of each, then choose |
-| Unicode | ask about the alphabet; normalize at the boundary |
-| hidden copies | one slice or one join, not one per iteration |
-
-Two self-inflicted bugs: an inner pointer that runs past the outer one
-(~while i <= j~ where the invariant needs ~i < j~), and a skip loop that
-advances one side then compares the same junk character. Expect the follow-up
-"What if the string is 10^7 characters and you cannot copy it?" Answer with
-indices, streaming, and the one unavoidable output allocation.
+- *Always clarify the alphabet in the first 30 seconds.* Ask: "Is this lowercase ASCII only, full printable ASCII, or arbitrary Unicode? Is comparison case-sensitive?" That single question tells you whether =[0] * 26= is legal or whether you need =Counter=, =casefold()=, and =unicodedata.normalize=.
+- *Never hide a slice inside a loop.* Expressions like ~s = s[1:]~ or =helper(s[lo:hi])= look innocent in Python and silently turn =O(n)= algorithms into =O(n * n)=. Pass index bounds.
+- *Guard every pointer loop with left < right.* Whenever you have an inner =while= loop skipping spaces or punctuation, repeat =left < right= inside the inner loop so all-punctuation or empty strings never throw =IndexError=.
+- *Watch out for split(" ") vs split().* Remember that ~"".split()~ is =[]= while ~"".split(" ")~ is =[""]=, and =split(" ")= keeps empty tokens between consecutive spaces while ignoring tabs and newlines.
+- *Treat len(s) as code points, not bytes or glyphs.* If the prompt involves storage limits, wire protocols, or user-visible character limits, call out the distinction between PEP 393 code-point storage, UTF-8 bytes, and grapheme clusters.
+- *Validate untrusted counts digit by digit before multiplying.* Any time you parse an integer from untrusted input and multiply a string or list by it (=ch * count=), accept only ASCII digits ~'0'..'9'~ and enforce an explicit output cap on every digit so neither memory nor =int()= CPU time can be exhausted.
 
 * Sources
 
 #+BEGIN_SRC text
-https://github.com/python/cpython/blob/main/Objects/stringlib/fastsearch.h
-https://github.com/python/cpython/blob/main/Objects/stringlib/stringlib_find_two_way_notes.txt
+https://docs.python.org/3/library/stdtypes.html
+https://docs.python.org/3/library/collections.html
+https://docs.python.org/3/library/itertools.html
 https://docs.python.org/3/library/unicodedata.html
-https://docs.python.org/3/library/stdtypes.html#str.translate
+https://peps.python.org/pep-0393/
+https://github.com/python/cpython/blob/main/Objects/stringlib/stringlib_find_two_way_notes.txt
+https://unicode.org/reports/tr15/
+https://www.unicode.org/reports/tr29/
 #+END_SRC

@@ -1,729 +1,628 @@
-#+TITLE: Strings II: KMP, Rolling Hashes, Tries, Regex Traps
-#+SUBTITLE: from 'needle in haystack' to streaming signature matching at line rate.
+#+TITLE: String Pattern Matching: KMP, Z, Rabin-Karp, Tries, and Aho-Corasick
+#+SUBTITLE: Never re-scan what you already matched, and know when Python's str.find is enough
 
-A security interview rarely asks you to recite KMP. It asks you to find every
-occurrence of a token in a 2 GB log without holding it in memory, or to explain
-why a regex fed attacker-controlled input pinned a worker. This page derives the
-matchers: prefix arrays, Z arrays, rolling hashes, tries, Aho-Corasick.
+* Why string pattern matching trips people up
 
-The code is written over =str=, but the same loops run over =bytes=, where the
-alphabet is 0..255. Each block stands alone.
+Most engineers hear "KMP" or "Aho-Corasick" and immediately think of a wall of cryptic index arithmetic. That reputation is undeserved. Every algorithm in this lesson is built on one simple refusal: *stop throwing away work you already did*.
 
-* What Python already gives you
+When you match characters left to right and hit a mismatch, the naive loop throws away everything it just learned, backs up in the text, and starts over from the next character. KMP, the Z-algorithm, Rabin-Karp, and Aho-Corasick are just four different ways to keep that information alive so your pointer moves forward instead of rewinding.
 
-=needle in haystack=, =find= and =startswith= route through CPython's C-level
-=fastsearch=, not a Python loop. Since bpo-41972 (3.10) long forward searches
-use Crochemore and Perrin's two-way algorithm, cutting the worst case from the
-product of the two lengths to linear time. The commit covers forward operations
-such as =find=, =index= and =replace=, adds a 64-slot bad-character shift table
-to the preprocessed pattern that skips alignments without comparing, and leaves
-reverse searches such as =rfind= unchanged. The authoring machine runs 3.9,
-where the two-way path is absent, and the browser kernel is 3.14; never infer a
-complexity guarantee from the platform you are on.
+Before writing any of them, though, we need to know when Python has already solved the problem for us.
 
-You still write a matcher when the built-in interface does not fit:
+* Naive substring search and why str.find matters
 
-- you need every occurrence, overlaps included; each =find= from =i + 1= re-preprocesses the needle and compares up to m characters, so n-m+1 calls cost O(n * m), quadratic only when m is proportional to n (='a' * n= against ='a' * (n // 2)= is n^2/4)
-- the text is a stream and must not be materialized; the built-in has no streaming entry point
-- many patterns must be matched in one pass, where =re= alternation means k passes or a backtracking engine with no linear guarantee
-- equality is custom: casefold, homoglyph folding, masked or XORed bytes
-- positions are needed over =bytes= with wildcards, outside =str= semantics
+The naive search tries every starting index =i= in =text= (length =n=) and compares character by character against =pattern= (length =m=). On random English text, mismatches happen on the first character, so naive search feels like =O(n)=.
 
-* KMP: fall back without re-reading
+The trap is repetitive text. Search for ="aaaab"= inside ="aaaa...aaab"=. At every starting position, you match =m - 1= copies of ='a'=, fail on the last character, slide right by 1, and repeat the exact same =m - 1= comparisons. That degrades to =O(n * m)=.
 
-Problem: return every starting index where =pat= occurs in =text=, overlaps
-included. For ~pat = 'abab'~ in ~'abababcabababc'~ the answer is 0, 2, 7, 9; the
-match at 2 starts inside the match at 0.
+In CPython, =pattern in text= and =text.find(pattern)= do not use the naive loop. Modern CPython (3.10+) pairs a Bloom-filter-style skip table in =stringlib/fastsearch.h= with Crochemore and Perrin's *two-way* algorithm for guaranteed =O(n + m)= worst-case time in compiled C. Earlier CPython releases (including 3.9) used a Boyer-Moore-Horspool and Sunday hybrid that was still fast on typical text, though =O(n * m)= on adversarial inputs.
 
-** Naive: restart after every mismatch
+So in a Python interview, reach for =text.find(pattern)= or =pattern in text= first for standard single-pattern search. Write KMP, Z, Rabin-Karp, a Trie, or Aho-Corasick when:
 
-Compare the pattern at every alignment. On a mismatch the loop discards what it
-learned and shifts by one, re-reading characters. Time O(n * m), space O(1). The
-run below uses ='a' * 40 + 'b'= with ='a' * 20 + 'b'= and counts 441 character
-comparisons for a 41-character text.
+- You are reading a character stream and cannot buffer or rewind the text.
+- You need overlapping matches or prefix-suffix structure (periodicity, shortest palindrome, longest happy prefix).
+- You need to find duplicate substrings of length =L= or match a 2D pattern.
+- You need to match thousands of patterns in a single pass over the text.
+- The interviewer explicitly asks you to implement the algorithm from scratch.
 
 #+BEGIN_SRC python
-def strstr_naive(text, pat):
-    n, m = len(text), len(pat)
+def naive_search(text, pattern):
+    n, m = len(text), len(pattern)
+    if m == 0:
+        return list(range(n + 1)), 0
+    matches = []
+    comparisons = 0
     for i in range(n - m + 1):
         j = 0
-        while j < m and text[i + j] == pat[j]:
+        while j < m:
+            comparisons += 1
+            if text[i + j] != pattern[j]:
+                break
             j += 1
         if j == m:
-            return i
-    return -1
+            matches.append(i)
+    return matches, comparisons
 
-text, pat = 'a' * 40 + 'b', 'a' * 20 + 'b'
-comparisons = 0
-for i in range(len(text) - len(pat) + 1):
-    j = 0
-    while j < len(pat):
-        comparisons += 1
-        if text[i + j] != pat[j]:
-            break
-        j += 1
-
-print('found at', strstr_naive(text, pat))
-print('character comparisons', comparisons)
-assert comparisons == 441
-assert strstr_naive('abababcabababc', 'abab') == 0
-assert strstr_naive('abababcabababc', 'nope') == -1
-assert strstr_naive('abc', 'abcd') == -1
-assert strstr_naive('', 'a') == -1
-print('naive tests passed')
+text = "a" * 50 + "b"
+pattern = "a" * 10 + "b"
+matches, comps = naive_search(text, pattern)
+print("naive matches:", matches, "comparisons:", comps)
+print("str.find index:", text.find(pattern))
 #+END_SRC
 
 #+RESULTS:
-: found at 20
-: character comparisons 441
-: naive tests passed
+: naive matches: [40] comparisons: 451
+: str.find index: 40
 
-** The insight: a mismatch still proves a prefix matched
+Forty-one starting positions times eleven comparisons each gives 451 comparisons on a 51-character string. Scale that to ~n = 100_000~ and ~m = 50_000~ and naive search does 2.5 billion comparisons.
 
-When =pat[j]= fails against =text[i]=, the last =j= characters of the text equal
-=pat[:j]=. A border of =pat[:j]= (a proper prefix that is also a suffix) of
-length =k= means the text already matches =pat[:k]=, so the next alignment
-starts there. =pi[i]= stores the longest proper border of =pat[:i+1]=. On a
-mismatch set ~j = pi[j - 1]~ and leave the text pointer alone.
+* KMP (Knuth-Morris-Pratt)
 
-** Optimal: build pi, then scan
+** The intuition behind LPS
 
-The build loop is the scan loop on the pattern. Hand-check =aabaabaaa=.
-At ~i = 8~, ~pi[7] = 5~ (border =aabaa=), but ~s[8] = 'a' != s[5] = 'b'~, so it
-cannot extend. Fall back to length 2: ~s[8] != s[2] = 'b'~. Fall back to
-length 1: ~s[8] == s[1] = 'a'~, so ~pi[8] = 2~.
+Suppose you are matching =pattern= against =text=. You just matched 5 characters, and the 6th character fails:
 
-Fallbacks:
+- You *already know* what the last 5 characters of =text= were: they were =pattern[0:5]=.
+- So you never need to move your text pointer =i= backward.
+- Instead, ask: what is the longest *proper* prefix of =pattern= that is *also* a suffix of those 5 matched characters?
+
+If the last 2 characters of what you matched equal the first 2 characters of =pattern=, you can slide =pattern= forward so those 2 characters line up, keep =i= right where it is, and immediately compare =text[i]= against =pattern[2]=.
+
+That precomputed lookup table is called the *LPS* array (Longest Proper Prefix which is also a Suffix), also known as the *prefix function*. Formally, =lps[k]= is the length of the longest proper prefix of =pattern[:k + 1]= that is also a suffix of =pattern[:k + 1]=. ("Proper" means strictly shorter than the whole slice, so =lps[0]= is always =0=.)
+
+** Walking through "ababaca"
+
+Let's trace =lps= on ~pattern = "ababaca"~ character by character, and then see how a mismatch slides the pattern without rewinding the text.
 
 #+BEGIN_SRC diagram
-i=8  j=5  a vs b  X  j=pi[4]=2
-     j=2  a vs b  X  j=pi[1]=1
-     j=1  a vs a  OK pi[8]=2
+k   pattern[k]  slice     LPS[k]  matched proper prefix == suffix
+0   a           a         0       ""
+1   b           ab        0       ""
+2   a           aba       1       "a"
+3   b           abab      2       "ab"
+4   a           ababa     3       "aba"
+5   c           ababac    0       ""
+6   a           ababaca   1       "a"
+
+Now watch a mismatch at i = 5, j = 5 ("b" != "c") in text = "abababaca":
+  index:   0 1 2 3 4 5 6 7 8
+  text:    a b a b a b a c a
+  pattern: a b a b a c a
+                     ^ mismatch at i=5, j=5
+  We matched "ababa" (len 5). lps[4] = 3, so "aba" is already aligned:
+  index:   0 1 2 3 4 5 6 7 8
+  text:    a b a b a b a c a
+  pattern:     a b a b a c a
+                     ^ resume at i=5, j=3 ("b" == "b", no rewind!)
 #+END_SRC
 
-#+BEGIN_SRC python
-def prefix_function(p):
-    pi = [0] * len(p)
-    j = 0
-    for i in range(1, len(p)):
-        while j and p[i] != p[j]:
-            j = pi[j - 1]
-        if p[i] == p[j]:
-            j += 1
-        pi[i] = j
-    return pi
+Notice what happened at ~k = 5~ when building =lps= for ="ababac"=: =length= was =3= (matching ="aba"=), and we checked whether =pattern[3]= (='b'=) equaled =pattern[5]= (='c'=). It did not. Instead of jumping straight to =0=, we fall back to ~length = lps[length - 1]~ (~lps[2] = 1~, trying ="a"=), check ~'b' == 'c'~ (still fails), fall back to ~lps[0] = 0~, check ~'a' == 'c'~ (fails), and record ~lps[5] = 0~.
 
-def kmp_search(text, pat):
-    if not pat:
-        raise ValueError('empty pattern')
-    pi = prefix_function(pat)
-    hits, j = [], 0
+That fallback chain is the exact same idea as KMP search itself: =build_lps= is literally matching =pattern= against itself.
+
+** Clean Python implementation
+
+#+BEGIN_SRC python
+def build_lps(pattern):
+    m = len(pattern)
+    lps = [0] * m
+    length = 0  # length of current matching prefix-suffix
+    for i in range(1, m):
+        while length > 0 and pattern[i] != pattern[length]:
+            length = lps[length - 1]
+        if pattern[i] == pattern[length]:
+            length += 1
+            lps[i] = length
+    return lps
+
+def kmp_search(text, pattern):
+    if not pattern:
+        return list(range(len(text) + 1))
+    if len(pattern) > len(text):
+        return []
+    lps = build_lps(pattern)
+    matches = []
+    j = 0  # chars matched in pattern so far
     for i, ch in enumerate(text):
-        while j and ch != pat[j]:
-            j = pi[j - 1]
-        if ch == pat[j]:
+        while j > 0 and ch != pattern[j]:
+            j = lps[j - 1]
+        if ch == pattern[j]:
             j += 1
-            if j == len(pat):
-                hits.append(i - len(pat) + 1)
-                j = pi[j - 1]          # keep the border: overlaps count
-    return hits
+            if j == len(pattern):
+                matches.append(i - len(pattern) + 1)
+                j = lps[j - 1]  # keep overlapping matches!
+    return matches
 
-def strstr(text, pat):
-    hits = kmp_search(text, pat)
-    return hits[0] if hits else -1
-
-for pat in ('ababaca', 'aabaabaaa'):
-    print(pat)
-    print('  p :', ' '.join(pat))
-    print('  pi:', ' '.join(map(str, prefix_function(pat))))
-
-print('hits:', kmp_search('abababcabababc', 'abab'))
-print('strstr:', strstr('abababcabababc', 'abab'), strstr('abc', 'z'))
-print('overlap count:', len(kmp_search('aaaaa', 'aa')))
-print('no match:', kmp_search('aaaa', 'aaab'), kmp_search('ab', 'abcdef'))
-
-assert prefix_function('ababaca') == [0, 0, 1, 2, 3, 0, 1]
-assert prefix_function('aabaabaaa') == [0, 1, 0, 1, 2, 3, 4, 5, 2]
-assert prefix_function('') == []
-assert strstr('abababcabababc', 'abab') == 0 and strstr('abc', 'z') == -1
-assert kmp_search('abababcabababc', 'abab') == [0, 2, 7, 9]
-assert kmp_search('aaaa', 'aaab') == []
-assert kmp_search('ab', 'abcdef') == []
-assert kmp_search('abcabcabc', 'abc') == [0, 3, 6]
-try:
-    kmp_search('abc', '')
-except ValueError:
-    pass
-else:
-    raise AssertionError('empty pattern must be rejected')
-print('pi and kmp tests passed')
+print("lps('ababaca'):", build_lps("ababaca"))
+print("matches in 'abababaca':", kmp_search("abababaca", "ababaca"))
+print("overlapping 'aba' in 'ababa':", kmp_search("ababa", "aba"))
+print("overlapping 'aaaaa' in 'aaaaaaaa':", kmp_search("aaaaaaaa", "aaaaa"))
 #+END_SRC
 
 #+RESULTS:
-: ababaca
-:   p : a b a b a c a
-:   pi: 0 0 1 2 3 0 1
-: aabaabaaa
-:   p : a a b a a b a a a
-:   pi: 0 1 0 1 2 3 4 5 2
-: hits: [0, 2, 7, 9]
-: strstr: 0 -1
-: overlap count: 4
-: no match: [] []
-: pi and kmp tests passed
+: lps('ababaca'): [0, 0, 1, 2, 3, 0, 1]
+: matches in 'abababaca': [2]
+: overlapping 'aba' in 'ababa': [0, 2]
+: overlapping 'aaaaa' in 'aaaaaaaa': [0, 1, 2, 3]
 
-The amortized argument: =j= grows by at most one per text character, so it grows
-at most n times; every failure assigns a strictly smaller value, so total
-shrinking is bounded by total growth. Time O(n + m), space O(m).
+Look at that line after finding a match: ~j = lps[j - 1]~. That single line is why KMP handles overlapping matches (like ="aba"= at indices =0= and =2= in ="ababa"=, or ="aaaaa"= in ="aaaaaaaa"=) effortlessly.
 
-The trap is the line after a full match: ~j = 0~ there reports only
-non-overlapping hits. The empty pattern is rejected explicitly because "every
-position" and "no position" are both defensible. KMP compares code points, not
-bytes; encode first for a byte protocol.
+** Why the while loop is amortized O(n + m)
 
-* Z-function: the same idea looking forward
+People see a =while= inside a =for= loop and worry it is =O(n * m)=. Here is the two-sentence proof that puts that worry to rest:
 
-Problem: for every suffix =s[i:]=, how long is its common prefix with =s=? The
-array answers "where does the pattern occur" when the pattern is prepended.
+- In =kmp_search=, =j= can increase by at most =1= on each step of the =for= loop, so =j= increases at most =n= times in total.
+- Every iteration of the =while= loop (as well as every full-match reset ~j = lps[j - 1]~) strictly decreases =j= because =lps[j - 1] < j=, and =j= never drops below =0=. Therefore the =while= loop can run at most =n= times *across the entire search*.
 
-Naive comparison is O(n^2) on ='aaaa...'=. The window =[l, r)= is known to
-equal =s[0:r-l]=. Inside it ~s[i+t] = s[t]~ for =t < r - i=, so
-=z[i] >= min(z[i - l], r - i)=. If =z[i - l] < r - i= the bound is exact: a
-longer match at =i= would make ~s[i - l + z[i - l]] = s[z[i - l]]~,
-contradicting the definition of =z[i - l]=. If =z[i - l] >= r - i=, reuse
-proves only =r - i= characters and the loop compares from =r=.
+The exact same potential argument applies to =length= in =build_lps= (at most =m - 1= increments, so at most =m - 1= decrements). Total time is strictly =O(n + m)= and extra space is =O(m)=.
 
-At one position:
+* Z-Algorithm
+
+If KMP looks *backward* (longest prefix ending at =i=), the Z-algorithm looks *forward*. For a string =s=, define =Z[i]= as the length of the longest common prefix of =s= and the suffix =s[i:]=. By convention we set ~Z[0] = 0~ because comparing =s= with itself is trivial.
+
+For example, on ~s = "aabxaabxcaab"~, ~Z[4] = 4~ because =s[0:4]= (="aabx"=) matches =s[4:8]= (="aabx"=), and the 5th characters ='a'= and ='c'= differ.
+
+** The [L, R] Z-box reuse trick
+
+Computing =Z[i]= naively from scratch at every =i= would take =O(n^2)=. The Z-algorithm makes it =O(n)= by keeping track of a single window =[L, R]=: the rightmost substring we have *already proven* equals the prefix =s[0 : R - L + 1]=.
+
+When we arrive at a new index =i=:
+
+- If =i > R=, we are outside the known box. Compare character by character starting from =0= and =i=, and update =[L, R]=.
+- If ~i <= R~, then =i= sits inside a known copy of the prefix. Its mirror position inside the prefix is ~k = i - L~.
+- We already computed =Z[k]=! So =s[i:]= must agree with =s[0:]= for at least =min(R - i + 1, Z[k])= characters without doing a single comparison.
+- We only compare characters *past* =R= to see if the match extends further. Whenever a comparison succeeds, =R= advances by 1.
 
 #+BEGIN_SRC diagram
-s = abacaba        l = 4, i = 5, r = 7
-s[l:r] = s[4:7] = "aba" == s[0:r-l] = s[0:3]
-z[5] = min(r - i, z[i - l]) = min(2, z[1]) = min(2, 0) = 0
+s:       [====== prefix ======] ... [====== Z-box ======]
+index:   0        k                 L        i          R
+                  |<-- Z[k] -->|             |<-- R-i+1 ->|
+
+Because s[L..R] == s[0..R-L], the slice starting at i matches
+the slice starting at k = i - L all the way up to R.
+
+Case 1: Z[k] < R - i + 1  -> match stops inside the box, Z[i] = Z[k].
+Case 2: Z[k] >= R - i + 1 -> start comparing at R + 1 and push R right.
 #+END_SRC
 
-That is KMP's border reuse as an interval invariant.
+Since =R= starts at =0= and only ever moves right (at most =n= times), the total number of character comparisons across the entire array is =O(n)=.
+
+** Pattern matching with pattern + "$" + text
+
+In an interview on lowercase or printable text, the classic trick is to glue =pattern= and =text= together with a sentinel character that cannot appear in either string: ~combined = pattern + "$" + text~. Because ="$"= blocks any match from crossing the boundary, =Z[i]= equals =len(pattern)= if and only if =text= has a full match of =pattern= starting at =i - len(pattern) - 1=.
+
+There is one subtle production trap: if your chosen character sentinel (even ="\x00"=) ever appears in =pattern= or =text=, matches can bleed across the boundary and =z[i] == m= will silently miss hits. In Python, =z_array= works on any sequence, so building ~list(pattern) + [None] + list(text)~ gives a sentinel (=None=) that can never equal any =str= character.
 
 #+BEGIN_SRC python
-def z_function(s):
+def z_array(s):
     n = len(s)
     z = [0] * n
-    l = r = 0                     # invariant: s[l:r] == s[0:r-l], maximal
+    left = right = 0
     for i in range(1, n):
-        if i < r:
-            z[i] = min(r - i, z[i - l])
+        if i <= right:
+            z[i] = min(right - i + 1, z[i - left])
         while i + z[i] < n and s[z[i]] == s[i + z[i]]:
             z[i] += 1
-        if i + z[i] > r:
-            l, r = i, i + z[i]
+        if i + z[i] - 1 > right:
+            left, right = i, i + z[i] - 1
     return z
 
-def z_search(text, pat):
-    if not pat:
-        raise ValueError('empty pattern')
-    assert '\x00' not in pat and '\x00' not in text
-    z = z_function(pat + '\x00' + text)
-    m = len(pat)
-    return [i - m - 1 for i in range(m + 1, len(z)) if z[i] >= m]
+def z_search(text, pattern):
+    if not pattern:
+        return list(range(len(text) + 1))
+    if len(pattern) > len(text):
+        return []
+    combined = list(pattern) + [None] + list(text)
+    z = z_array(combined)
+    m = len(pattern)
+    return [i - m - 1 for i in range(m + 1, len(combined)) if z[i] == m]
 
-print('z(abacaba):', z_function('abacaba'))
-print('aba in abacabaababa:', z_search('abacabaababa', 'aba'))
-assert z_function('abacaba') == [0, 0, 1, 0, 3, 0, 1]
-assert z_function('aabxaabx') == [0, 1, 0, 0, 4, 1, 0, 0]
-assert z_search('abacabaababa', 'aba') == [0, 4, 7, 9]
-assert z_search('aaaa', 'aa') == [0, 1, 2]
-assert z_search('ab', 'abc') == []
-print('z tests passed')
+print("Z('aabxaabx'):", z_array("aabxaabx"))
+print("z_search('ababa', 'aba'):", z_search("ababa", "aba"))
+print("z_search('abababaca', 'ababaca'):", z_search("abababaca", "ababaca"))
+print("z_search with null byte:", z_search("a\x00b\x00a", "a\x00b"))
 #+END_SRC
 
 #+RESULTS:
-: z(abacaba): [0, 0, 1, 0, 3, 0, 1]
-: aba in abacabaababa: [0, 4, 7, 9]
-: z tests passed
+: Z('aabxaabx'): [0, 1, 0, 0, 4, 1, 0, 0]
+: z_search('ababa', 'aba'): [0, 2]
+: z_search('abababaca', 'ababaca'): [2]
+: z_search with null byte: [0]
 
-The sentinel must not occur in either string; over =bytes= pick an excluded byte
-or run two passes. ~r~ never moves left and every successful comparison
-increases ~i + z[i]~, so the loop does at most n successful comparisons plus one
-failure per index: O(n). Z-matching costs O(n + m) time and space, versus KMP's
-O(m) extra space. It teaches better, streams worse.
+Notice how short =z_array= is: 11 lines of Python, zero tricky state transitions. Many competitive programmers prefer Z over KMP whenever they can afford =O(n + m)= extra memory for the concatenated sequence.
 
-* Rabin-Karp: turn equality into arithmetic
+* Rabin-Karp rolling hash
 
-Comparing m characters per alignment costs O(n * m). Give each window a
-polynomial hash, ~h = c0 * B^(m-1) + ... + c_{m-1}~ modulo =M=; shifting removes
-=c0 * B^(m-1)=, multiplies by =B= and adds the new character in O(1). Python's
-big integers make the multiply-add exact before the reduction; the hash is still
-modulo M and still collides.
+** Sliding a base-B number
 
-A hash is a filter, never a proof. Equal hashes must be confirmed with
-~text[i:i+m] == pat~; the block uses modulus 97 and reports 86.
-For random input a non-matching window hits with probability about 1/M, so the
-run's 17,813 windows at M = 97 give on the order of a hundred false candidates
-(86 observed, none from the length-3 patterns), against none at ~2^61 - 1~. An
-attacker who knows =B= and =M= can construct collisions offline, so verify every
-candidate or use two independent moduli. Total cost is O(n + m) expected;
-against input that forces collisions it degrades to O(n * m).
+Suppose you have the decimal digits ="31425"= and a window of length 3. The first window is the number =314=. To slide the window one step right to ="142"=, you do not re-read all three digits from scratch:
+
+- Subtract the outgoing leftmost digit times its place value: ~314 - 3 * 100 = 14~.
+- Shift left by multiplying by the base: ~14 * 10 = 140~.
+- Add the incoming rightmost digit: ~140 + 2 = 142~.
+
+Rabin-Karp does the exact same arithmetic on characters, using a prime base =B= larger than the alphabet size (such as =257= for ASCII, or UTF-8 bytes for arbitrary Unicode so every code unit stays below =B=) and taking every operation modulo a large prime =P= (such as =1_000_000_007=) so the numbers stay small.
+
+#+BEGIN_SRC diagram
+Window len m = 3, base B, high_pow = B^(m-1) mod P
+
+  text:   [ c0  c1  c2 ] c3
+  hash:     c0*B^2 + c1*B + c2   (mod P)
+
+Slide right by 1:
+  1) drop c0:   h = (h - c0 * high_pow) % P     -> c1*B + c2
+  2) shift:     h = (h * B) % P                 -> c1*B^2 + c2*B
+  3) add c3:    h = (h + c3) % P                -> c1*B^2 + c2*B + c3
+#+END_SRC
+
+One nice Python perk: in C, C++, and Java, =%= on a negative number can produce a negative remainder, so you have to write ~((h - c0 * high_pow) % P + P) % P~. In Python, =(-5) % P= is always in =[0, P - 1]=.
+
+** Collisions, birthday paradox, and double hashing
+
+Because we reduce modulo =P=, two different strings can land on the same hash (a collision). Therefore, a hash match is only a *candidate* match. You MUST verify ~text[i : i + m] == pattern~ before recording a hit.
+
+Watch out for the birthday paradox when storing hashes of many substrings (such as finding duplicate substrings). With a single prime ~P = 1_000_000_007~, you hit a roughly 36 percent chance of at least one collision after only =30_000= distinct substrings (since =sqrt(P)= is about =31_600=). Two defenses solve this cleanly:
+
+- Always verify the exact substring on a hash match (making Rabin-Karp 100 percent exact, with =O(n + m)= expected time and =O(n * m)= worst-case time on adversarial inputs).
+- Use *double hashing* (compute a pair of rolling hashes modulo two independent primes, such as =1_000_000_007= and =1_000_000_009=, or pick a randomized base per run) to expand the hash space to roughly =10^18= and cut collision checks to near zero.
+
+** Where Rabin-Karp shines
+
+For single-pattern search, KMP and Z have guaranteed =O(n + m)= worst-case time. Rabin-Karp earns its spot in your toolkit for three problems where KMP and Z do not fit naturally:
+
+- Finding duplicate substrings of a fixed length =L= (combine Rabin-Karp with binary search on =L= to find the longest duplicate substring in =O(n * log n)=).
+- Multi-pattern search when all patterns share the same length =m= (store all pattern hashes in a =dict= or =set=, then roll one window across the text).
+- 2D pattern matching (roll hashes across every row of width =w=, then roll vertically down columns of height =h=).
 
 #+BEGIN_SRC python
-import random
+def rabin_karp_search(text, pattern, base=257, mod=1_000_000_007):
+    n, m = len(text), len(pattern)
+    if m == 0:
+        return list(range(n + 1))
+    if m > n:
+        return []
 
-BASE = 1_000_003
-MOD = (1 << 61) - 1
+    high_pow = pow(base, m - 1, mod)
+    pat_hash = 0
+    win_hash = 0
+    for i in range(m):
+        pat_hash = (pat_hash * base + ord(pattern[i])) % mod
+        win_hash = (win_hash * base + ord(text[i])) % mod
 
-def rabin_karp(text, pat, mod=MOD):
-    n, m = len(text), len(pat)
-    if m == 0 or m > n:
-        return [], 0
-    high = pow(BASE, m - 1, mod)
-    hp = 0
-    for ch in pat:
-        hp = (hp * BASE + ord(ch)) % mod
-    ht = 0
-    for ch in text[:m]:
-        ht = (ht * BASE + ord(ch)) % mod
-    hits, candidates = [], 0
+    matches = []
     for i in range(n - m + 1):
-        if ht == hp:
-            candidates += 1
-            if text[i:i + m] == pat:   # verify: a hash is only a filter
-                hits.append(i)
-        if i < n - m:
-            ht = ((ht - ord(text[i]) * high) * BASE + ord(text[i + m])) % mod
-    return hits, candidates
+        if win_hash == pat_hash and text[i : i + m] == pattern:
+            matches.append(i)
+        if i + m < n:
+            win_hash = (win_hash - ord(text[i]) * high_pow) % mod
+            win_hash = (win_hash * base + ord(text[i + m])) % mod
+    return matches
 
-def brute(text, pat):
-    return [i for i in range(len(text) - len(pat) + 1)
-            if text[i:i + len(pat)] == pat]
+def find_duplicate_of_length(s, length, base=257, mod=1_000_000_007):
+    if length <= 0 or length >= len(s):
+        return ""
+    high_pow = pow(base, length - 1, mod)
+    h = 0
+    for i in range(length):
+        h = (h * base + ord(s[i])) % mod
+    seen = {h: [0]}
+    for i in range(1, len(s) - length + 1):
+        h = (h - ord(s[i - 1]) * high_pow) % mod
+        h = (h * base + ord(s[i + length - 1])) % mod
+        if h in seen:
+            cand = s[i : i + length]
+            for prev in seen[h]:
+                if s[prev : prev + length] == cand:
+                    return cand
+            seen[h].append(i)
+        else:
+            seen[h] = [i]
+    return ""
 
-text = 'abracadabra abracadabra'
-print('hits:', rabin_karp(text, 'abra')[0])
-
-rng = random.Random(0)
-def randint(lo, hi):                # hi exclusive; random() is version-stable
-    return lo + int(rng.random() * (hi - lo))
-def randtext(n):
-    return ''.join('abc'[int(rng.random() * 3)] for _ in range(n))
-
-spurious = 0
-for _ in range(500):
-    n, m = randint(0, 80), randint(1, 8)
-    s, p = randtext(n), randtext(m)
-    hits, cand = rabin_karp(s, p, mod=97)
-    assert hits == brute(s, p), (s, p)
-    spurious += cand - len(hits)
-print('spurious candidates caught by ==:', spurious)
-
-assert rabin_karp('aaaa', 'aa')[0] == [0, 1, 2]
-assert rabin_karp('ab', 'abc')[0] == []
-assert rabin_karp('', 'a')[0] == []
-assert rabin_karp('abc', 'c')[0] == [2]
-assert rabin_karp(text, 'abra')[0] == brute(text, 'abra')
-print('rabin-karp tests passed')
+print("rabin_karp matches:", rabin_karp_search("abracadabra", "abra"))
+print("overlapping 'aaaaa':", rabin_karp_search("aaaaaaaa", "aaaaa"))
+print("forced collision (mod=7):", rabin_karp_search("abcdefgh", "ef", mod=7))
+print("dup len 3 in 'banana':", find_duplicate_of_length("banana", 3))
 #+END_SRC
 
 #+RESULTS:
-: hits: [0, 7, 12, 19]
-: spurious candidates caught by ==: 86
-: rabin-karp tests passed
+: rabin_karp matches: [0, 7]
+: overlapping 'aaaaa': [0, 1, 2, 3]
+: forced collision (mod=7): [4]
+: dup len 3 in 'banana': ana
 
-The base must exceed the alphabet, and 1_000_003 < 0x10FFFF = 1_114_111: raw
-code points break uniqueness, UTF-8 bytes (all below 256) do not. The rolling
-update is the part people get wrong: removing the outgoing character needs
-=B^(m-1) mod M=, not =B=, and the subtraction happens before multiplying by =B=.
+* Trie (Prefix Tree)
 
-* Tries: a dictionary for prefixes
+A Trie stores a dictionary of words by sharing their common prefixes along paths from a single root. Each edge is labeled with one character, and each node marks whether a complete word ends there.
 
-Problem: hold a set of strings (IOC domains, commands, paths) and answer exact
-membership, prefix membership and single-character wildcard queries. A hash set
-gives O(1) membership and nothing for prefixes. A sorted list finds the prefix
-range with ~bisect_left(lst, prefix)~ in O(L log n) comparisons, then walks the
-matches, O(k). A trie does both queries in O(L) without binary search and shares
-prefixes physically. A one-child dict node is 232 bytes on 3.9 and 184 on
-3.11+: 50k domains averaging 20 characters is about 1M nodes, 230 MB there and
-184 MB today, where parallel ~array('i')~ transitions are 4 bytes per edge.
+#+BEGIN_SRC diagram
+Words: {"cat", "car", "cart", "dog"}
 
-Parallel transition arrays indexed by integer node ids stay compact for millions
-of nodes; a dict-of-dicts is simpler and used below. Each node maps characters
-to nodes plus a sentinel ='$'= for word ends, outside the alphabet.
+          (root)
+          /    \
+         c      d
+         |      |
+         a      o
+        / \     |
+       t*  r*   g*
+           |
+           t*     (* marks is_end = True)
+#+END_SRC
+
+In Python, using ~__slots__ = ("children", "is_end")~ on =TrieNode= avoids allocating a per-instance =__dict__=, cutting memory per node significantly when you insert tens of thousands of words.
 
 #+BEGIN_SRC python
-class Trie:
-    """Dict-of-dicts trie; '$' marks the end of a word."""
+class TrieNode:
+    __slots__ = ("children", "is_end")
 
     def __init__(self):
-        self.root, self.words = {}, 0
+        self.children = {}
+        self.is_end = False
+
+class Trie:
+    def __init__(self):
+        self.root = TrieNode()
 
     def insert(self, word):
         node = self.root
         for ch in word:
-            node = node.setdefault(ch, {})
-        if '$' not in node:
-            node['$'] = None
-            self.words += 1
+            if ch not in node.children:
+                node.children[ch] = TrieNode()
+            node = node.children[ch]
+        node.is_end = True
 
     def _walk(self, prefix):
         node = self.root
         for ch in prefix:
-            if ch not in node:
+            if ch not in node.children:
                 return None
-            node = node[ch]
+            node = node.children[ch]
         return node
 
     def search(self, word):
         node = self._walk(word)
-        return node is not None and '$' in node
+        return node is not None and node.is_end
 
     def starts_with(self, prefix):
         return self._walk(prefix) is not None
 
-    def wildcard(self, pattern):
-        """'.' matches one character; every other character is literal."""
-        found = []
-        def dfs(node, i, acc):
-            if i == len(pattern):
-                if '$' in node:
-                    found.append(''.join(acc))
-                return
-            ch = pattern[i]
-            for c in ([k for k in node if k != '$'] if ch == '.' else [ch]):
-                if c in node:
-                    dfs(node[c], i + 1, acc + [c])
-        dfs(self.root, 0, [])
-        return sorted(found)
+trie = Trie()
+for w in ("cat", "car", "cart", "dog"):
+    trie.insert(w)
 
-t = Trie()
-for d in ('evil.example.com', 'login.evil.example.com',
-          'cdn.evil-example.net', 'mail.example.org', 'admin.internal'):
-    t.insert(d)
-
-print('words:', t.words)
-print('exact/prefix:', t.search('evil.example.com'), t.search('evil.example'),
-      t.starts_with('login.'), t.starts_with('nope.'))
-print('wildcard 1:', t.wildcard('.....example.com'))
-print('wildcard 2:', t.wildcard('......evil.example.com'))
-
-ambiguous = Trie()
-ambiguous.insert('evilXexampleYcom')
-print('dot is a wildcard:', ambiguous.wildcard('evil.example.com'))
-
-assert t.search('cdn.evil-example.net') and not t.search('cd.evil-example.net')
-assert t.starts_with('evil.') and not t.starts_with('evilx')
-assert t.wildcard('.....example.com') == ['evil.example.com']
-assert t.wildcard('......evil.example.com') == ['login.evil.example.com']
-assert t.wildcard('....example...') == []
-t.insert('evil.example.com')
-assert t.words == 5
-print('trie tests passed')
+print("search('car'):", trie.search("car"))
+print("search('ca'):", trie.search("ca"))
+print("starts_with('ca'):", trie.starts_with("ca"))
+print("starts_with('doz'):", trie.starts_with("doz"))
 #+END_SRC
 
 #+RESULTS:
-: words: 5
-: exact/prefix: True False True False
-: wildcard 1: ['evil.example.com']
-: wildcard 2: ['login.evil.example.com']
-: dot is a wildcard: ['evilXexampleYcom']
-: trie tests passed
+: search('car'): True
+: search('ca'): False
+: starts_with('ca'): True
+: starts_with('doz'): False
 
-Dot is the conventional wildcard, and a dot is legal inside a domain, so
-='evil.example.com'= matches ='evilXexampleYcom'= too; the block proves it on a
-second trie. Real IOC matchers escape literal dots, match label by label, or
-use a wildcard outside the domain alphabet. Insert, exact search and prefix
-search are O(L). Wildcard search is O(live nodes at each depth), the whole
-dictionary in the worst case, so cap wildcards in an untrusted pattern.
-Normalize case and the trailing dot before the trie sees a domain.
+** Trie vs hash set: memory and speed trade-offs
 
-* Aho-Corasick: KMP for a whole dictionary
+Candidates often build a Trie when a plain Python =set= would have been faster and simpler. Here is the honest comparison for =N= words of average length =L=:
 
-Problem: find all occurrences of k patterns in one pass. Running KMP once per
-pattern costs ~O(k*n + sum(m_i))~: every text character is compared once per
-pattern. With k = 5·10^4 and a 2 GB log that is 10^14 comparisons;
-Aho-Corasick scans the log once, ~O(n + sum(m_i) + matches)~, using one trie of
-all patterns with failure links that generalize =pi=. At a node for string
-=w=, =fail[w]= is the longest proper suffix of =w= that is also a trie node.
+| Operation or concern | Hash set (=set=) | Trie |
+|----------------------+------------------+------|
+| Exact lookup (=search=) | =O(L)= in C, very fast | =O(L)= in Python, more pointer chasing |
+| Prefix check (=starts_with=) | =O(N * L)= scan all words | =O(L)= single walk from root |
+| Autocomplete top-k | Needs extra index | Walk to prefix, DFS subtree |
+| Grid DFS pruning (Word Search II) | Must hash partial strings | Advance one node per grid step |
+| Memory in Python | Low (contiguous string objects) | High (one =TrieNode= + =dict= per char) |
 
-cp-algorithms states construction as O(m * sigma) with array transitions, or
-O(m * log sigma) with a map per vertex (m is total pattern length, sigma the
-alphabet size); scanning is O(len + matches).
+Rule of thumb: if you only ever ask "is this exact word in the dictionary?", use a =set=. Reach for a Trie when you need prefix queries, autocomplete, wildcard matching (like ="c.t"=), or step-by-step pruning during backtracking.
+
+* Aho-Corasick (multi-pattern matching)
+
+** Intuition: Trie plus KMP
+
+Suppose you need to scan a 1 GB log stream for 10,000 malicious signatures in *one pass*.
+
+- Running KMP 10,000 times costs =O(k * n)=, where ~k = 10_000~. Too slow.
+- Putting all 10,000 patterns into a Trie lets you check them simultaneously, *until* a character mismatches. Without help, you would have to back up in the text and restart from the root—back to =O(n * max_len)=.
+
+Aho-Corasick adds KMP's exact idea to a Trie. Every Trie node gets a *failure link* pointing to the deepest node in the Trie whose string is a *proper suffix* of the current node's string. When the next character in the text has no outgoing Trie edge, you follow failure links until you find one (or hit the root) without ever backing up in the text.
+
+** Building failure links with BFS
+
+Why BFS (breadth-first search)? Because to compute the failure link for a node at depth =d=, you need the failure links of all shallower nodes (=depth < d=) to be ready first.
+
+- Depth 1 (direct children of =root=): their only proper suffix is the empty string, so ~child.fail = root~.
+- Deeper node =v= reached from parent =u= via character =ch=: start at ~f = u.fail~. While =f= is not =root= and =ch= is not in =f.children=, follow ~f = f.fail~. Then ~v.fail = f.children[ch]~ if =ch in f.children= else =root=.
+- *Output propagation (do not skip this!)*: append =v.fail.outputs= onto =v.outputs=. Why? Suppose your patterns are ="she"= and ="he"=. When the text reads ="she"=, you land on the node for ="she"=, whose failure link points to ="he"=. Without propagating outputs along failure links, you would report ="she"= and silently miss ="he"=.
+
+#+BEGIN_SRC diagram
+Patterns: {"he", "she", "his", "hers"}
+Solid lines = Trie edges.  Dashed arrows (--fail-->) = non-root fail links.
+
+            (root)
+           /      \
+          h        s
+          |        |
+         (h)      (s)
+         / \       |
+        e   i      h
+        |   |      |
+      (he*) (hi)  (sh) --fail--> (h)
+       |     |     |
+       r     s     e
+       |     |     |
+     (her) (his*) (she*) --fail--> (he*)   [inherits "he" output!]
+       |     |
+       s     +--fail--> (s)
+       |
+    (hers*) --fail--> (s)
+#+END_SRC
+
+** Clean Python implementation
 
 #+BEGIN_SRC python
 from collections import deque
 
-def build(patterns):
-    goto, fail, out = [{}], [0], [[]]
-    for w in patterns:
-        v = 0
-        for ch in w:
-            u = goto[v].get(ch)
-            if u is None:
-                u = len(goto)
-                goto[v][ch] = u
-                goto.append({})
-                fail.append(0)
-                out.append([])
-            v = u
-        out[v].append(w)
-    q = deque(goto[0].values())        # depth 1 fails to the root
-    while q:
-        v = q.popleft()
-        for ch, u in goto[v].items():
-            f = fail[v]
-            while f and ch not in goto[f]:
-                f = fail[f]
-            cand = goto[f].get(ch, 0)
-            fail[u] = cand
-            out[u].extend(out[fail[u]])   # inherit suffix matches
-            q.append(u)
-    return goto, fail, out
+class ACNode:
+    __slots__ = ("children", "fail", "outputs")
 
-def scan(text, patterns):
-    goto, fail, out = build(patterns)
-    v, hits = 0, []
-    for i, ch in enumerate(text):
-        while v and ch not in goto[v]:
-            v = fail[v]
-        v = goto[v].get(ch, 0)
-        for w in out[v]:
-            hits.append((i - len(w) + 1, w))
-    return hits
+    def __init__(self):
+        self.children = {}
+        self.fail = None
+        self.outputs = []
 
-patterns = ['union select', '../etc/passwd', 'powershell -enc']
-log = (
-    '10:01:02 GET /index.html 200\n'
-    '10:01:07 GET /../../etc/passwd 403\n'
-    '10:02:11 POST /login id=1 union select password from users 500\n'
-    '10:03:00 POST /search q=union select 1 200\n'
-    '10:04:44 GET /shell?c=powershell -enc SQBFAFgA 200\n'
-)
+class AhoCorasick:
+    def __init__(self, patterns):
+        self.root = ACNode()
+        seen = set()
+        for pat in patterns:
+            if pat and pat not in seen:  # ignore empty & duplicate patterns
+                seen.add(pat)
+                self._add(pat)
+        self._build_links()
 
-hits = scan(log, patterns)
-for pos, sig in hits:
-    print(f'{pos:4d}  {sig}')
+    def _add(self, pattern):
+        node = self.root
+        for ch in pattern:
+            if ch not in node.children:
+                node.children[ch] = ACNode()
+            node = node.children[ch]
+        node.outputs.append(pattern)
 
-expected = []
-for sig in patterns:
-    start = 0
-    while (i := log.find(sig, start)) >= 0:
-        expected.append((i, sig))
-        start = i + 1
-assert sorted(hits) == sorted(expected) and len(hits) == 4
-assert scan('nothing to see here', patterns) == []
-print('all', len(hits), 'signature hits match str.find')
+    def _build_links(self):
+        self.root.fail = self.root
+        queue = deque()
+        for child in self.root.children.values():
+            child.fail = self.root
+            queue.append(child)
+
+        while queue:
+            curr = queue.popleft()
+            for ch, nxt in curr.children.items():
+                f = curr.fail
+                while f is not self.root and ch not in f.children:
+                    f = f.fail
+                nxt.fail = f.children[ch] if ch in f.children else self.root
+                nxt.outputs.extend(nxt.fail.outputs)
+                queue.append(nxt)
+
+    def search(self, text):
+        results = []
+        node = self.root
+        for i, ch in enumerate(text):
+            while node is not self.root and ch not in node.children:
+                node = node.fail
+            if ch in node.children:
+                node = node.children[ch]
+            for pat in node.outputs:
+                results.append((i - len(pat) + 1, pat))
+        return results
+
+ac = AhoCorasick(["he", "she", "his", "hers", "he"])
+print("ushers:", ac.search("ushers"))
+print("nested:", AhoCorasick(["a", "aa", "aaa"]).search("aaa"))
 #+END_SRC
 
 #+RESULTS:
-:   46  ../etc/passwd
-:   90  union select
-:  151  union select
-:  192  powershell -enc
-: all 4 signature hits match str.find
+: ushers: [(1, 'she'), (2, 'he'), (2, 'hers')]
+: nested: [(0, 'a'), (0, 'aa'), (1, 'a'), (0, 'aaa'), (1, 'aa'), (2, 'a')]
 
-Failure links are KMP's =pi= lifted to a set. Two traps. Root children must fail
-to the root. ~fail[v]~ is strictly shallower than ~v~, so ~goto[fail[v]][ch]~
-never reaches ~u~, and no self-pointer check is needed. Outputs must be
-inherited at build time, or you miss patterns that are suffixes of longer ones
-("select" inside "union select"). The structure streams: build once, O(1)
-amortized per byte, never store the text.
+Look at the output on ="ushers"=: one single pass caught ="she"= at index 1, ="he"= at index 2, and ="hers"= at index 2, while deduplicating the repeated ="he"= pattern. Scanning time is =O(n + matches)=, completely independent of the number of patterns. For production workloads with thousands of heavily nested suffix patterns, replace =nxt.outputs.extend(nxt.fail.outputs)= with a *dictionary suffix link* (=out_link=) pointing to the nearest ancestor on the failure chain that ends a pattern so build time and memory stay strictly =O(sum(len(p)))=.
 
-Inheritance on two patterns:
+* Regex catastrophic backtracking (ReDoS)
 
-#+BEGIN_SRC diagram
-trie: root - "union " - "select"   word A
-      root - "select"              word B
-fail(A) = "select" node, out(A) = ['union select'] + out(B)
-#+END_SRC
+Python's standard =re= module uses a *backtracking NFA* engine. Most of the time it is fast, because it finds a match quickly and stops. The danger is when a pattern has *nested quantifiers* over overlapping characters—like =(a+)+b=—and the input almost matches before failing at the end.
 
-* Regex: know which engine you are calling
+Consider matching =(a+)+b= against ="aaaaaaaaaaaaaaaaaaaaac"=:
 
-Python's =re= is a backtracking engine: convenient, not linear, and not a parser
-for hostile input.
+- There are =2^(n - 1)= ways to partition =n= copies of ='a'= into one or more non-empty groups of =a+=.
+- The engine greedily takes all ='a'= characters in one group, sees ='c'= instead of ='b'=, and backtracks.
+- Then it tries =(n-1, 1)=, fails on ='c'=, tries =(n-2, 2)=, tries =(n-2, 1, 1)=, and exhaustively tests every single partition before finally returning =None=.
 
-| call | returns | trap |
-|------+---------+------|
-| =search= | first match anywhere | not anchored |
-| =match= | match at position 0 | still not the whole string |
-| =fullmatch= | match covering the whole string | what validators want |
-| =findall= | strings, or tuples for 2+ groups | shape changes with groups |
-| =finditer= | match objects | use for spans and named groups |
-
-=re.escape= is mandatory whenever a literal is interpolated into a pattern;
-without it a dot matches anything and a plus becomes a quantifier. Named groups
-survive refactors better than numeric ones, and =span('name')= gives the offsets
-needed to redact a log line.
+Each extra ='a'= *doubles* the work. That is how a 30-character string can hang a web server for minutes—a vulnerability called *ReDoS* (Regular Expression Denial of Service).
 
 #+BEGIN_SRC python
 import re
+import time
 
-line = '2026-11-19T03:14:07Z user=alice@example.com action=login status=200'
-pat = re.compile(r'user=(?P<user>[A-Za-z0-9._%+-]+)@(?P<host>[A-Za-z0-9.-]+)')
-m = pat.search(line)
-print(m.group('user'), m.group('host'), m.span('host'))
-print(re.findall(r'\d{4}-\d{2}-\d{2}', '2026-11-19 and 2026-12-01'))
-print(re.findall(r'(\w+)=(\w+)', line))
-print(re.escape('a+b.c'))
+evil = re.compile(r"(a+)+b")
+safe = re.compile(r"a+b")
 
-print('fullmatch:', bool(re.fullmatch(r'\d{4}-\d{2}-\d{2}', '2026-11-19')))
-print('match is not fullmatch:', bool(re.match(r'\d{4}', '2026-11-19')),
-      bool(re.fullmatch(r'\d{4}', '2026-11-19')))
-# Short adversarial input: instant, but the step count is already exponential.
-print('nested:', bool(re.fullmatch(r'(a+)+$', 'a' * 12 + '!')),
-      'flat:', bool(re.fullmatch(r'a+$', 'a' * 12 + '!')))
-
-assert m.group('host') == 'example.com' and m.span('host') == (32, 43)
-assert re.findall(r'\d{4}-\d{2}-\d{2}', '2026-11-19 and 2026-12-01') == ['2026-11-19', '2026-12-01']
-assert re.findall(r'(\w+)=(\w+)', line) == [('user', 'alice'), ('action', 'login'), ('status', '200')]
-assert re.escape('a+b.c') == 'a\\+b\\.c'
-assert re.fullmatch(r'\d{4}-\d{2}-\d{2}', '2026-11-19')
-assert re.fullmatch(r'\d{4}-\d{2}-\d{2}', '2026-11-19 ') is None
-print('regex tests passed')
+for n in (14, 16, 18, 20):
+    s = "a" * n + "c"
+    t0 = time.perf_counter()
+    evil.match(s)
+    t_evil = (time.perf_counter() - t0) * 1000
+    t0 = time.perf_counter()
+    safe.match(s)
+    t_safe = (time.perf_counter() - t0) * 1000
+    print(f"n={n:2d}  evil={t_evil:7.3f} ms   safe={t_safe:6.4f} ms")
 #+END_SRC
 
-#+RESULTS:
-: alice example.com (32, 43)
-: ['2026-11-19', '2026-12-01']
-: [('user', 'alice'), ('action', 'login'), ('status', '200')]
-: a\+b\.c
-: fullmatch: True
-: match is not fullmatch: True False
-: nested: False flat: False
-: regex tests passed
+Every increase of 2 characters roughly quadruples =t_evil=, while =safe= stays flat in microseconds.
 
-The failure mode: =(a+)+$= against ='a' * n + '!'= can split the run into groups
-in 2^(n-1) ways before admitting =!= cannot match. Each extra two characters
-multiplies the time by roughly 4, while the flat =a+$= stays at zero measurable
-cost. Python 3.9 has no match timeout and no atomic groups; 3.11+ adds (?>...)
-and possessive quantifiers such as a++, which change the semantics but do not
-make unbounded input safe.
+** How to defend against ReDoS
 
-#+BEGIN_SRC python
-import re
-from time import perf_counter
+- Eliminate nested or ambiguous quantifiers like =(a+)+=, =(a*)*=, or =(a|aa)+=. Rewrite them to a single flat quantifier like =a+=.
+- Replace greedy wildcards like =.*= with specific negated character classes such as =[^,\n]+= so the engine cannot split the same characters in multiple ways.
+- Anchor patterns with =^= and =$= when you mean a full-string match, and prefer =str.find=, =in=, =startswith=, or =split= whenever regex is overkill.
+- Never compile untrusted user regexes with Python's =re=. If you must run complex regexes on untrusted input, enforce strict input length caps or use a linear-time Thompson-NFA engine such as Google's =re2= (=google-re2=).
 
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s. Grow the batch until a sample is visible, then report seconds
-    # per call; the exponential pattern is unaffected by repetition.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
+* Thinking to Python mapping
 
-nested, flat = re.compile(r'(a+)+$'), re.compile(r'a+$')
-for n in (14, 16, 18):
-    bad = 'a' * n + '!'
-    print(n, f'nested {bench(nested.fullmatch, bad):.3f}s',
-          f'flat {bench(flat.fullmatch, bad):.3f}s')
-#+END_SRC
+| Problem signal | Algorithm to reach for | Python idiom or structure |
+|----------------+------------------------+---------------------------|
+| Single substring lookup in memory | Built-in fastsearch | =pattern in text= or =text.find(pattern)= |
+| Streaming single pattern or prefix-suffix structure | KMP | =lps= array with =while j > 0= fallback |
+| Prefix matches at every index or quick =O(n + m)= search | Z-algorithm | =z_array(list(pattern) + [None] + list(text))= |
+| Longest duplicate substring or 2D pattern | Rabin-Karp rolling hash | =pow(base, m - 1, mod)= plus verification |
+| Prefix queries, autocomplete, grid word search | Trie | =TrieNode= with =__slots__= and =dict= children |
+| Many patterns scanned in one pass | Aho-Corasick | Trie + BFS =fail= links + =outputs= propagation |
+| User-supplied text matched with regex | ReDoS defense | Flat quantifiers, negated classes, or =re2= |
 
-Mitigation, in order of reliability:
+* How to explain these algorithms out loud
 
-- bound input length before matching; reject over-long tokens at the parser
-- anchor validators with =fullmatch= and a declared alphabet, never =search=
-- avoid nested quantifiers and overlapping alternations such as =(a|aa)+=
-- prefer =str.split=, =str.startswith= or a hand parser for untrusted data
-- run untrusted regexes in a killable worker or subprocess with a time cap
+Interviewers love when you can explain the core idea in 30 seconds before touching the keyboard. Here are natural scripts you can adapt in your own words.
 
-Anchoring alone is not a fix: =^(a+)+$= is still exponential because the anchor
-does not constrain how many ways the group can partition the run.
+** Explaining KMP out loud
 
-* Unicode and matching identity
+"When a character mismatches after I have matched =j= characters, I already know those =j= characters of the text match the first =j= characters of the pattern. So I never move the text pointer backward. I precompute an LPS array where =lps[k]= is the longest proper prefix of =pattern[:k + 1]= that is also a suffix. On a mismatch, I jump =j= to =lps[j - 1]= to keep the longest valid prefix aligned. Because =j= increases at most =n= times and every fallback strictly decreases it, the whole search is amortized =O(n + m)=."
 
-Matching "the same" string is a policy decision. =lower()= is not =casefold()=:
-casefold implements Unicode full folding, so ~'Straße'.casefold() == 'strasse'~
-and the ligature ='ﬁ'= folds to ='fi'=. Normalization and casefolding are
-separate, and Strings I derives both; the point here is what survives them.
-Compare normalized forms, never raw input.
+** Explaining a Trie out loud
 
-Homoglyphs survive all of that. Cyrillic =а= (U+0430) and Latin =a= (U+0061) are
-different characters with nearly identical glyphs; NFKC does not merge them.
-Name policy needs a confusables table (Unicode UTS #39) or an allowlist. When
-identity is defined at the wire level, compare =bytes=; never casefold a
-credential.
+"A Trie is a tree where each edge is a character and shared prefixes share the same path from the root. Inserting, searching, or checking a prefix all take =O(L)= time where =L= is the word length, independent of how many words are stored. Compared to a hash set, a Trie uses more memory per character in Python, so I only choose it when I need prefix lookups, autocomplete, or early pruning during DFS."
 
-#+BEGIN_SRC python
-import unicodedata
+** Explaining Aho-Corasick out loud
 
-print('casefold:', 'Straße'.casefold() == 'STRASSE'.casefold())
-print('ligature:', 'ﬁle'.casefold(), 'ﬁle'.casefold() == 'file')
-print('NFKC:', unicodedata.normalize('NFKC', 'ﬁle') == 'file')
-
-nfc = unicodedata.normalize('NFC', 'cafe\u0301')
-nfd = unicodedata.normalize('NFD', 'café')
-print('form lengths:', len('café'), len(nfc), len(nfd), nfc == 'café', nfd == 'café')
-
-homoglyph = 'аdmin'          # U+0430 CYRILLIC SMALL LETTER A
-print('homoglyph:', homoglyph == 'admin', hex(ord(homoglyph[0])),
-      unicodedata.name(homoglyph[0]))
-print('kelvin:', '\u212a'.casefold() == 'k')
-print('utf-8 bytes:', len('café'), len('café'.encode('utf-8')))
-
-assert 'Straße'.casefold() == 'strasse'
-assert 'ﬁle'.casefold() == 'file'
-assert unicodedata.normalize('NFKC', 'ﬁle') == 'file'
-assert nfc == 'café' and nfd != 'café'
-assert unicodedata.normalize('NFC', nfd) == 'café'
-assert homoglyph != 'admin'
-assert unicodedata.normalize('NFKC', homoglyph) != 'admin'
-assert len('café') == 4 and len('café'.encode('utf-8')) == 5
-assert 'café'.encode('utf-8') == b'caf\xc3\xa9'
-print('unicode tests passed')
-#+END_SRC
-
-#+RESULTS:
-: casefold: True
-: ligature: file True
-: NFKC: True
-: form lengths: 4 4 5 True False
-: homoglyph: False 0x430 CYRILLIC SMALL LETTER A
-: kelvin: True
-: utf-8 bytes: 4 5
-: unicode tests passed
-
-Byte length and character count diverge under UTF-8, so length checks, buffer
-sizes and truncation must say which they mean. Truncating =str= changes the byte
-length; truncating encoded bytes can split a multi-byte sequence and produce
-invalid UTF-8.
-
-* Thinking to Python
-
-- prefix function → a =list= of ints plus one =while= that moves backward
-- rolling hash → =pow(base, m - 1, mod)= once, then one multiply-add per shift
-- trie → =dict= of =dict= with a sentinel key for word ends
-- multi-pattern automaton → =collections.deque= for the failure-link BFS
-- character policy → =str.casefold=, =unicodedata.normalize=, =str.encode=
+"Aho-Corasick is a Trie with KMP failure links glued onto it. I first insert all patterns into a Trie, then run a BFS from the root to give every node a failure link pointing to the longest proper suffix of that node that still exists in the Trie, and I inherit any completed pattern outputs along that link. During the scan, I stream the text character by character, following failure links on a miss without ever rewinding, which finds every match of every pattern in =O(n + total pattern length + matches)=."
 
 * Drill
 
-- =strStr(haystack, needle)=: first index or -1, O(n + m) worst case. Example: ='abababcabababc'=, ='abab'= → 0. (10 minutes)
-- Repeated substring: is =s= a whole number of copies of a shorter string? ='abab'= → True, ='aba'= → False; one prefix-function value decides it. (12 minutes)
-- Longest duplicate substring: any longest substring occurring twice, overlaps allowed, n up to 10,000. ='banana'= → ='ana'=. Binary search the length, test with a rolling hash and a set, verify collisions. (25 minutes)
-- Wildcard trie: =add(word)=, =search(pattern)= with =.= matching one character. With =login.evil.example.com= stored, =search('......evil.example.com')= → True, =search('.....evil.example.com')= → False. Give the worst-case cost. (20 minutes)
+Set a timer for each problem. Write clean, bug-free Python 3.9 without looking back at the code above, and test edge cases (empty string, single character, all identical characters, overlapping matches).
+
+- *Drill 1 (15 min) — Shortest Palindrome*: Given a string =s=, find the shortest palindrome you can form by adding characters only to the *front* of =s=. Example: ="aacecaaa"= -> ="aaacecaaa"=; ="abcd"= -> ="dcbabcd"=. Target =O(n)= time using KMP's =lps= array or the Z-algorithm on =s + "#" + s[::-1]=.
+- *Drill 2 (20 min) — Repeated Substring Pattern*: Given a non-empty string =s=, return =True= if =s= can be constructed by taking a substring of it and appending multiple copies together. Example: ="abab"= -> =True=, ="aba"= -> =False=. Solve it in =O(n)= using =lps[-1]= and prove why the divisibility condition works.
+- *Drill 3 (25 min) — Longest Duplicate Substring*: Given a lowercase string =s= of length up to =30_000=, return any substring that appears at least twice (possibly overlapping) with maximum length, or =""= if none exists. Combine binary search on length with a Rabin-Karp rolling hash and collision verification.
+- *Drill 4 (25 min) — Stream of Characters*: Design a class =StreamChecker(words)= with a method =query(letter)= that appends =letter= to a stream and returns =True= if any suffix of the stream so far matches a word in =words=. Implement it two ways: first with a reversed Trie, then think through how Aho-Corasick handles it in =O(1)= amortized time per query.
 
 * Interview notes
 
-| what is tested | detail |
-|----------------+--------|
-| failure reasoning | can you state the invariant that keeps the text pointer from moving backward |
-| cost model | O(n + m) KMP and Aho-Corasick versus O(n * m) naive, and hashing as average case only |
-| policy | casefold, normalization and byte comparison are decisions, not defaults |
-| self-inflicted bug 1 | resetting =j= to 0 after a match, losing overlaps |
-| self-inflicted bug 2 | trusting a hash match without verifying, or using a base smaller than the alphabet |
-| follow-up | scan a 10 GB stream with 1 MB of RAM: which matcher survives, and what state do you keep |
-
-The follow-up: KMP keeps O(m) state plus the match start, Aho-Corasick keeps the
-automaton plus one node index, and Rabin-Karp keeps a ring buffer of the last m
-bytes. Anything that stores the text or calls =re.findall= does not.
+- Always ask whether overlapping matches should be returned. In KMP, resetting ~j = lps[j - 1]~ instead of ~j = 0~ handles overlaps cleanly.
+- In Z-algorithm pattern matching, avoid character sentinels that might appear in =pattern= or =text=; using =list(pattern) + [None] + list(text)= guarantees zero sentinel collisions on arbitrary strings.
+- In Rabin-Karp, never skip the exact substring check after a hash match unless the problem explicitly accepts Monte Carlo probability. Mentioning the birthday paradox on 32-bit primes and double hashing shows practical systems awareness.
+- In Python, a =TrieNode= storing a 26-element =list= is faster than a =dict= only for dense lowercase ASCII tries; for Unicode or sparse alphabets, a =dict= with =__slots__= is cleaner and saves memory.
+- In Aho-Corasick, forgetting =nxt.outputs.extend(nxt.fail.outputs)= is the number one bug, and deduplicating patterns prevents duplicate match reports. Mention dictionary suffix links (=out_link=) if asked about worst-case build memory on nested suffix patterns.
+- In CPython, =re= is backtracking NFA, so never assume regex matching is =O(n)=. Call out ReDoS proactively if an interviewer asks you to validate untrusted input with regex.
 
 * Sources
 
 #+BEGIN_SRC text
-https://github.com/python/cpython/commit/73a85c4e1da42db28e3de57c868d24a089b8d277
+https://docs.python.org/3/library/stdtypes.html
+https://github.com/python/cpython/blob/main/Objects/stringlib/fastsearch.h
+https://cp-algorithms.com/string/prefix-function.html
+https://cp-algorithms.com/string/z-function.html
+https://cp-algorithms.com/string/string-hashing.html
 https://cp-algorithms.com/string/aho_corasick.html
 https://docs.python.org/3/library/re.html
-https://stackoverflow.com/questions/681649/how-is-string-find-implemented-in-cpython
+https://github.com/google/re2
 #+END_SRC

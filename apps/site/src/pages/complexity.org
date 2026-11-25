@@ -1,504 +1,533 @@
-#+TITLE: Cost Models: Count Before You Code
-#+SUBTITLE: the arithmetic that stops you from writing the wrong solution.
+#+TITLE: Complexity Analysis: Sizing Code Before You Write It
+#+SUBTITLE: Operation counting, amortization, hidden Python costs, and constraint budgets
 
-An interviewer gives you n = 200,000 and a two-second budget. Before you type, you need to know whether your idea costs 2e5 operations or 4e10. A stopwatch measures this machine and this cache state; counting does not.
+* Why interviewers obsess over complexity
 
-This page trains one habit: replace "is this fast enough?" with "how many primitive operations does this perform as a function of n?". You will count comparisons, character visits, and copied bytes, measure only to confirm the model, and find where CPython changes the constant.
+When you test a solution on a five-element example on a whiteboard, almost any algorithm feels instant. An =O(n^2)= nested loop does 25 steps; an =O(n log n)= sort does about 12. On toy inputs, bad algorithms hide behind fast CPUs.
 
-The running example is security-flavoured: checking tokens against an allowlist, building log lines, and storing a graph of hosts. Every section names the repeated operation that dominates, the sentence an interviewer remembers.
+Now change =n= from 5 to =100,000=. The =O(n log n)= approach does roughly 1.7 million operations and finishes in a fraction of a second. The =O(n^2)= approach does 10 billion operations and times out for minutes. Interviewers ask about complexity because production systems rarely stay at ~n = 5~, and they want to know if you can spot a scaling cliff /before/ you spend twenty minutes coding into it.
 
-* Primitive-operation counting
+Stating complexity cleanly does not require sounding like a textbook. Tie your time and space bounds directly to the input variables in one plain sentence: "This runs in =O(n)= time because we touch each element once, and =O(n)= extra space for the hash map."
 
-The task: given 2,000 tokens and a 21-entry allowlist, decide for each token
-whether it is allowed. Three implementations differ only in the inner test.
+* Operation counting in plain English
 
-- Linear scan. For each token, compare against allowlist entries until a match
-  or exhaustion. Worst case is 21 comparisons per token; misses always pay 21.
-- Sort plus binary search. Sort the allowlist once, then use about
-  log2(21) ≈ 4.4 comparisons per token.
-- Hash set. Build a set once, then one expected-constant probe per token.
+Complexity analysis is just counting how the number of basic steps grows as the input gets larger. You do not need calculus to do it well.
 
-The block instruments the first two, counting one probe per element examined
-or comparison made. The set path counts one probe per lookup, which understates
-the hashing work but captures the shape: no scan over the allowlist.
+** Big-O, Big-Omega, and Big-Theta
 
-Before running, predict the two totals. A miss costs 21 comparisons in the
-linear scan and about 5 in binary search, so with 2,000 tokens the counts should
-be about 42,000 and 10,000. Write both numbers, then press Run and explain any
-gap.
+- *Big-O* (=O=) is an upper bound, like a ceiling: the algorithm will not grow faster than this rate for large inputs.
+- *Big-Omega* (=Omega=) is a lower bound, like a floor: the algorithm needs at least this much work.
+- *Big-Theta* (=Theta=) is a tight bound, meaning the upper and lower bounds match.
 
-#+NAME: probe-counts
+Do not confuse /asymptotic notation/ (=O=, =Omega=, =Theta=) with /input cases/ (best, average, worst). Notation describes how tight a bound is; input case describes which inputs you are analyzing. For example, quicksort runs in =Theta(n log n)= on average, yet its worst case is =Theta(n^2)= (so we often quote =O(n^2)= worst-case time). In interviews, when someone asks for "the Big-O," they almost always mean the /tightest upper bound/ in the worst case. Technically, linear search is =O(n^2)= because ~n <= n^2~, but saying =O(n^2)= when =O(n)= is true will immediately cost you points. Give the tightest bound you can justify.
+
+** Why constants and lower-order terms drop (and when they still matter)
+
+Suppose a function does =3 * n^2 + 100 * n + 50= basic steps. At ~n = 10~, the =100 * n= term dominates. At ~n = 10,000~, =3 * n^2= is 300 million while =100 * n= is just 1 million. As =n= grows, the highest-order term dwarfs everything else, so we drop lower-order terms and constant multipliers and write =O(n^2)=.
+
+That said, constants /do/ matter in real Python code. CPython executes your =for= loops as interpreted bytecode, boxing and unboxing Python objects on every iteration. Builtins like =sum=, =min=, =max=, =sorted=, =set= lookups, and ="".join= execute tight loops written in C. Two =O(n)= Python solutions can easily differ by 5x to 15x in wall-clock time depending on whether the hot loop runs in C or in Python bytecode. Asymptotics pick the right algorithm family; Python idioms keep the constant factor small.
+
+** Seeing the growth curves side by side
+
+Running a small operation counter makes the gap between complexity classes concrete. Notice how =O(n^2)= (counting ~n * (n - 1) / 2~ pairs) pulls away as soon as =n= hits 1,000.
+
+#+NAME: op-counter-demo
 #+BEGIN_SRC python
-def linear_probes(tokens, allow):
-    probes = 0
-    for t in tokens:
-        for a in allow:
-            probes += 1
-            if a == t:
-                break
-    return probes
+def count_constant(n):
+    return 1
 
-def binary_probes(tokens, allow_sorted):
-    probes = 0
-    for t in tokens:
-        lo, hi = 0, len(allow_sorted) - 1
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            probes += 1
-            if allow_sorted[mid] == t:
-                break
-            if allow_sorted[mid] < t:
-                lo = mid + 1
-            else:
-                hi = mid - 1
-    return probes
 
-tokens = [(i * 2654435761) % 100000 for i in range(2000)]
-allow = sorted(set(tokens[::97]))
-linear = linear_probes(tokens, allow)
-binary = binary_probes(tokens, allow)
-hashed = len(tokens)
-print("tokens:", len(tokens), " allowlist:", len(allow))
-print("linear probes:", linear)
-print("binary probes:", binary)
-print("set probes:   ", hashed)
-print("ratio linear/set: {:.1f}x".format(linear / hashed))
-print(f"{'n':>9} {'n log2 n':>14} {'n^2':>16} {'n^2/2':>16}")
-for n in (10, 100, 1000, 10_000, 100_000, 1_000_000):
-    lg = n * (n.bit_length() - 1)
-    print(f"{n:>9,} {lg:>14,} {n * n:>16,} {n * n // 2:>16,}")
-assert linear > binary > hashed
-#+END_SRC
-#+RESULTS:
-: tokens: 2000  allowlist: 21
-: linear probes: 41790
-: binary probes: 8992
-: set probes:    2000
-: ratio linear/set: 20.9x
-:         n       n log2 n              n^2            n^2/2
-:        10             30              100               50
-:       100            600           10,000            5,000
-:     1,000          9,000        1,000,000          500,000
-:    10,000        130,000      100,000,000       50,000,000
-:   100,000      1,600,000   10,000,000,000    5,000,000,000
-: 1,000,000     19,000,000 1,000,000,000,000  500,000,000,000
+def count_log(n):
+    steps = 0
+    x = n
+    while x > 1:
+        x //= 2
+        steps += 1
+    return steps
 
-With n = 2,000 tokens and m = 21 entries, a miss costs 21 comparisons in the
-linear scan and ceil(log2(22)) = 5 in binary search, so the totals are about
-42,000 and 10,000 (8,992 measured). The block's n log2 n column is really
-n * floor(log2 n), which uses n as the input size and is a separate growth
-reference. Its last column is the number of unordered pairs: that is what a
-nested loop over all pairs actually costs.
 
-Counts are machine-independent and composable. If a loop body costs 3 probes and runs n times inside another n-iteration loop, the count is 3n²; compare 3n² with 10n before writing either. Interviewers use this to check that n = 10^5 rules out the quadratic pair loop by arithmetic alone.
-
-A count is a model: two short strings and two 4 KB strings both count as one probe, and cache misses are invisible. Big-O is about growth, so constants move the threshold, not the shape. Measure after the shape is right.
-
-Write the count as a function of n, keep the fastest-growing term, and drop its constant: 3n^2 + 5n + 7 becomes O(n^2). O(f) means at most c*f(n) for a constant c and all large n. It is an upper bound, so an O(n) algorithm is also O(n^2).
-
-* Measuring without lying to yourself
-
-When you measure, use =time.perf_counter=, repeat, and keep the minimum: it is the run least polluted by the scheduler and garbage collection. The mean includes those outliers. Warm up once so imports are not charged to the first call. In Pyodide the same loop is 5 to 20x slower than CPython, so compare two implementations inside one run and trust the ratio.
-
-#+NAME: membership-bench
-#+BEGIN_SRC python
-from time import perf_counter
-import random
-
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
-    # until a sample is visible, then report seconds per call.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
-
-rng = random.Random(0)
-words = [f"tok{rng.randrange(10**6):06d}" for _ in range(50_000)]
-probes = words[::8000][:6] + [f"miss{i}" for i in range(6)]
-big_list = list(words)
-big_set = set(words)
-big_str = "\n".join(words)
-
-def probe_list():
-    return sum(1 for p in probes if p in big_list)
-
-def probe_set():
-    return sum(1 for p in probes if p in big_set)
-
-def probe_str():
-    return sum(1 for p in probes if p in big_str)
-
-for name, fn in (("list", probe_list), ("set", probe_set), ("str", probe_str)):
-    t = bench(fn, repeat=3)
-    print(f"{name:>5}: {t * 1e6 / len(probes):8.1f} us/lookup")
-
-tl = bench(probe_list, repeat=3)
-ts = bench(probe_set, repeat=3)
-tg = bench(probe_str, repeat=3)
-print(f"list/set {tl/ts:7.0f}x   list/str {tl/tg:6.1f}x")
-print("build ms: list {:.2f}  set {:.2f}  str {:.2f}".format(
-    bench(lambda: list(words)) * 1000,
-    bench(lambda: set(words)) * 1000,
-    bench(lambda: "\n".join(words)) * 1000))
-#+END_SRC
-
-On the authoring machine the set is roughly four orders of magnitude faster
-per lookup, and the string is not: ~p in big_str~ is a *substring search* over
-hundreds of kilobytes, not a token lookup. It can also match across line
-boundaries, so ~"tok001" in big_str~ may be true because of a longer token that
-contains it. This is the kind of semantic bug the benchmark exposes after the
-interview has already gone wrong.
-
-The build cost is the other half. A set pays O(n) hashing up front, then O(1) expected per lookup. One lookup favours the list; n lookups repay the set's build. Say both sides: "build once, query many" is a different problem from "query once".
-
-* Amortized cost: the doublings are why append is cheap
-
-~list.append~ is O(1) amortized. The list keeps spare capacity; when it fills, CPython copies the pointers into a larger buffer. Growth is geometric: dict tables roughly double, lists add about 1/8. With capacity ratio r, the total copied over n appends is at most n*r/(r-1): 2n for r = 2, about 9n for r = 9/8. Both are O(n); the constant is not always 2.
-
-The block times four sizes. Linear growth keeps ns/append flat; a quadratic append would grow with n. Dict insertion and set.add follow the same argument: CPython resizes at roughly 6, 11, 22, 43, 86, ... keys, rehashing every live entry. The byte counts differ by build; the shape does not.
-
-#+NAME: amortized-bench
-#+BEGIN_SRC python
-from time import perf_counter
-
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
-    # until a sample is visible, then report seconds per call.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
-
-def build_list(n):
-    out = []
-    add = out.append
-    for i in range(n):
-        add(i)
-    return out
-
-print("n appends   best ms   ns/append")
-for n in (25_000, 50_000, 100_000, 200_000):
-    t = bench(build_list, n)
-    print(f"{n:>9,}   {t*1000:7.2f}   {t/n*1e9:9.1f}")
-#+END_SRC
-
-An interviewer tests whether you know why the average is constant.
-
-* The quadratic string builders
-
-Strings are immutable: ~s += piece~ copies the old characters. Copying length k costs k visits, so n appends of an m-character piece cost m(1 + 2 + ... + n) character copies, quadratic; at n = 40,000 with the 26-byte piece below that is 2 x 10^10 characters if every append reallocates.
-
-CPython resizes the buffer in place when the left operand has refcount one and the result is stored back into the same local. The block shows the plain loop close to ~join~ at n = 40,000. At the same n = 4,000, the in-place path writes about 104,000 characters and the shared-reference path copies 2.1 x 10^8, a 2,000x difference; the measured ratio is smaller because allocation dominates.
-
-#+NAME: builders-bench
-#+BEGIN_SRC python
-from time import perf_counter
-
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
-    # until a sample is visible, then report seconds per call.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
-
-N = 40_000
-piece = "log-line-0042: user=alice\n"
-raw = piece.encode()
-
-def via_plus(n):
-    s = ""
+def count_linear(n):
+    steps = 0
     for _ in range(n):
-        s += piece
-    return s
+        steps += 1
+    return steps
 
-def via_join(n):
+
+def count_n_log_n(n):
+    steps = 0
+    size = 1
+    while size < n:
+        steps += n
+        size *= 2
+    return steps
+
+
+def count_quadratic(n):
+    steps = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            steps += 1
+    return steps
+
+
+print(f"{'n':>6} {'O(1)':>6} {'O(log n)':>10} {'O(n)':>8} {'O(n log n)':>12} {'O(n^2)':>10}")
+for n in (10, 100, 1000):
+    print(
+        f"{n:>6} {count_constant(n):>6} {count_log(n):>10} "
+        f"{count_linear(n):>8} {count_n_log_n(n):>12} {count_quadratic(n):>10}"
+    )
+#+END_SRC
+
+#+RESULTS:
+:      n   O(1)   O(log n)     O(n)   O(n log n)     O(n^2)
+:     10      1          3       10           40         45
+:    100      1          6      100          700       4950
+:   1000      1          9     1000        10000     499500
+
+At ~n = 1,000~, the =O(log n)= loop takes 9 steps while the quadratic loop takes nearly half a million. Every time you double =n=, =O(log n)= adds just one step, =O(n)= doubles, and =O(n^2)= quadruples.
+
+* Hidden O(n) operations in Python
+
+In C or Java, expensive loops usually look like loops. In Python, a single innocent-looking method call or operator can hide an =O(n)= scan or copy. Put that one line inside a =for= loop, and your clean =O(n)= algorithm silently degrades to =O(n^2)=.
+
+** String concatenation (~+=~) and aliasing
+
+Python strings are immutable. When you write ~s += chunk~ inside a loop, Python cannot normally append bytes in place; it allocates a brand-new string of length =len(s) + len(chunk)= and copies every previous character into it. Across =n= single-character appends, you copy ~1 + 2 + 3 + ... + n = n * (n + 1) / 2~ characters, which is =O(n^2)=.
+
+Here is a subtle CPython trap: if you benchmark ~s += chunk~ in isolation, it sometimes looks suspiciously fast! CPython includes a special optimization: when a string has a reference count of 1 (no other variable points to it), CPython tries to resize it in place with =realloc=. The moment another reference exists, even a single alias like ~prev = s~, CPython /cannot/ mutate it in place and falls back to full copying on every step.
+
+Never gamble on CPython's refcount optimization in an interview. Collect pieces in a list and call ="".join(parts)= once at the end for guaranteed =O(n)= time. The benchmark below holds only one alias (~prev = s~) so peak memory stays =O(n)=, cleanly isolating the quadratic copy cost:
+
+#+NAME: string-concat-bench
+#+BEGIN_SRC python
+import time
+
+
+def build_with_join(n):
     parts = []
     for _ in range(n):
-        parts.append(piece)
+        parts.append("a")
     return "".join(parts)
 
-def via_bytearray(n):
-    buf = bytearray()
-    for _ in range(n):
-        buf.extend(raw)
-    return buf.decode("ascii")
 
-for name, fn in (("+=", via_plus), ("join", via_join), ("bytearray", via_bytearray)):
-    t = bench(fn, N, repeat=3)
-    print(f"{name:>10}: {t*1000:7.2f} ms  ({(t/N)*1e9:5.0f} ns/append)")
-
-def plus_aliased(n):
+def build_with_aliased_plus(n):
     s = ""
+    prev = ""
     for _ in range(n):
-        keep = s
-        s = s + piece
-    return s
+        prev = s
+        s += "a"
+    return s, len(prev)
 
-M = 4000
-t1 = bench(via_plus, M, repeat=3)
-t2 = bench(plus_aliased, M, repeat=3)
-print(f"n={M}: refcount-1 += {t1*1000:.2f} ms, shared-reference += {t2*1000:.2f} ms, {t2/t1:.0f}x")
-assert via_plus(5) == via_join(5) == via_bytearray(5)
+
+for n in (10000, 20000, 40000):
+    t0 = time.perf_counter()
+    build_with_join(n)
+    t_join = (time.perf_counter() - t0) * 1000
+
+    t0 = time.perf_counter()
+    build_with_aliased_plus(n)
+    t_plus = (time.perf_counter() - t0) * 1000
+
+    print(f"n={n:>5} | join: {t_join:6.2f} ms | aliased +=: {t_plus:7.2f} ms")
 #+END_SRC
 
-The optimization is a CPython detail, documented in ~unicode_concatenate~. It is fragile: a debugger, a closure, a traceback, or another interpreter can hold the second reference. The language semantics remain O(n²). Prefer ~parts = []; append; "".join(parts)~, or ~bytearray~ for bytes, and use ~+=~ only for a handful of pieces.
+** More hidden Python costs to watch for
 
-* Slicing and hidden copies
+- =list.pop(0)= and =list.insert(0, x)=: Python lists are backed by contiguous C arrays. Removing or inserting at index 0 shifts every remaining element one slot left or right, taking =O(n)= time. Use =collections.deque= with =popleft()= and =appendleft(x)= for true =O(1)= queue operations.
+- =x in list=: Checking membership in a list scans element by element from left to right in =O(n)= time. Inside a loop over =n= items, that becomes =O(n^2)=. Convert the collection to a =set= or =dict= first for =O(1)= average lookups.
+- *Slicing inside recursion* (=arr[1:]= or =arr[:mid]=): Every list slice allocates a new list and copies the sliced elements. Recursing =n= levels deep while slicing =arr[1:]= copies ~n - 1 + n - 2 + ... + 1 = O(n^2)~ elements. Pass integer indices =(arr, lo, hi)= instead so each recursive call does =O(1)= work.
+- =sum(list_of_lists, [])=: This clever one-liner is a classic Python performance bug. With =m= sublists of average size =k= (total elements ~N = m * k~), it evaluates =(([] + list_1) + list_2) + list_3=, copying the growing prefix on every sublist for =O(m^2 * k)= time (which is =O(m * N)=). Use =[x for sub in lists for x in sub]= or =out.extend(sub)= for =O(N)= time.
+- =dict= *and* =set= *resizing:* Insertions and lookups are =O(1)= on average, not =O(1)= on every single call. When a Python hash table exceeds roughly two-thirds full, CPython allocates a larger table and rehashes all existing keys in =O(n)= time (which amortizes to =O(1)= per insert), and pathological hash collisions still degrade lookups to =O(n)= worst case.
+- ~list.sort(key=fn)~ *and* ~sorted(..., key=fn)~: Python evaluates =fn= /once per element/ (=n= calls total, via Decorate-Sort-Undecorate with Timsort), not =O(n log n)= times. Still, if =fn= does =O(k)= work (such as transforming strings of length =k=), computing keys takes =O(n * k)= and comparing those keys takes up to =O(k * n log n)=.
 
-A slice is a copy. ~s[k:]~ allocates a new string of length n-k, so one slice
-costs O(n-k) time and space. ~s[::-1]~ copies all n characters. A loop that
-takes a slice on every iteration therefore costs n + (n-1) + ... + 1 =
-O(n²), even though each line looks like a cheap operation.
+The counter below measures explicit concatenation copies when flattening ~m = 40~ sublists of size ~k = 5~ (ignoring the =O(N)= amortized array resizes of =extend=) and slice copies when recursing over 100 items:
 
-#+NAME: slice-copies
+#+NAME: hidden-cost-counter
 #+BEGIN_SRC python
-def copied_by_slicing(n):
-    s = "a" * n
-    total = 0
-    for i in range(n):
-        total += len(s[i:])
-    return total
+def flatten_bad_copies(groups):
+    acc = []
+    copies = 0
+    for g in groups:
+        copies += len(acc) + len(g)
+        acc = acc + g
+    return len(acc), copies
 
-def visited_by_indexing(n):
-    s = "a" * n
-    total = 0
-    for i in range(n):
-        total += 1 if s[i] == "a" else 0
-    return total
 
-for n in (10, 100, 1000, 4000):
-    print(f"n={n:>5}: slicing copies {copied_by_slicing(n):>12,} chars, indexing visits {visited_by_indexing(n):>8,}")
-assert copied_by_slicing(10) == 55
-assert copied_by_slicing(4000) == 4000 * 4001 // 2
-assert visited_by_indexing(4000) == 4000
-print("single slice s[1:]:", len("abcdef"[1:]), "chars copied")
-print("reverse s[::-1]:", len("abcdef"[::-1]), "chars copied")
-print("all 3 tests passed")
+def flatten_good_writes(groups):
+    acc = []
+    writes = 0
+    for g in groups:
+        writes += len(g)
+        acc.extend(g)
+    return len(acc), writes
+
+
+def sum_with_slicing(arr):
+    if not arr:
+        return 0, 0
+    rest_sum, rest_copies = sum_with_slicing(arr[1:])
+    return arr[0] + rest_sum, rest_copies + (len(arr) - 1)
+
+
+def sum_with_index(arr, i=0):
+    if i == len(arr):
+        return 0, 0
+    rest_sum, rest_copies = sum_with_index(arr, i + 1)
+    return arr[i] + rest_sum, rest_copies
+
+
+groups = [[i] * 5 for i in range(40)]
+_, bad_flat = flatten_bad_copies(groups)
+_, good_flat = flatten_good_writes(groups)
+print(f"Flatten 40 groups of 5: bad copies={bad_flat}, extend writes={good_flat}")
+
+data = list(range(100))
+_, slice_copies = sum_with_slicing(data)
+_, idx_copies = sum_with_index(data)
+print(f"Recurse on 100 items:   slice copies={slice_copies}, index copies={idx_copies}")
 #+END_SRC
+
 #+RESULTS:
-: n=   10: slicing copies           55 chars, indexing visits       10
-: n=  100: slicing copies        5,050 chars, indexing visits      100
-: n= 1000: slicing copies      500,500 chars, indexing visits    1,000
-: n= 4000: slicing copies    8,002,000 chars, indexing visits    4,000
-: single slice s[1:]: 5 chars copied
-: reverse s[::-1]: 6 chars copied
-: all 3 tests passed
+: Flatten 40 groups of 5: bad copies=4100, extend writes=200
+: Recurse on 100 items:   slice copies=4950, index copies=0
 
-Slice once: reverse with one slice, then walk indices; rotate with ~a[k:] + a[:k]~ once, not in a loop. For a shrinking view, pass ~(lo, hi)~ instead of materializing a sequence.
+* Amortized analysis demystified
 
-* Space complexity: the structure decides the bytes
+Sometimes an operation is cheap 99% of the time and expensive 1% of the time. If you only looked at the single worst call, you would overestimate the total cost of a whole sequence. Amortized analysis measures the /guaranteed average cost per operation over any worst-case sequence/. It is not "random average case" — there is no luck or probability involved.
 
-Space is the other half. At n = 100,000 vertices and m = 300,000 edges, the representation changes the answer from gigabytes to megabytes. The model: 8 bytes per pointer, 4 per packed C integer, 56 per empty list or tuple header, 28 per Python int. The 28 holds only for |v| < 2^30; above that a PyLong adds 4 bytes per 30 bits, so node ids up to 10^5 fit and 64-bit packet ids do not. The 56 is ~sys.getsizeof~, including the GC header.
+** The savings-account analogy
 
-#+NAME: space-model
-#+BEGIN_SRC python
-n = 100_000
-m = 300_000
+Imagine a bank account dedicated to paying for CPU operations, where 1 coin buys 1 elementary step. Every time you call =list.append(x)=, you pay 3 coins:
 
-matrix = n * n * 8
-adj_list = n * 56 + 2 * m * 8
-adj_ints = adj_list + 2 * m * 28
-csr = (n + 1) * 4 + m * 4
-edge_arrays = 2 * m * 4
-edge_tuples = m * 56 + 2 * m * 8 + 2 * m * 28
-frames = 10_000 * 1_000
+- 1 coin pays immediately to write =x= into the next open slot.
+- 2 coins go into your savings account.
 
-def human(b):
-    if b >= 1 << 30:
-        return f"{b / (1 << 30):,.1f} GB"
-    return f"{b / (1 << 20):,.1f} MB"
+Most appends are cheap and leave 2 coins in savings. Eventually the underlying array fills up at capacity =k= and must double to =2 * k=. Copying all =k= existing elements costs =k= coins. Can your savings account afford it? Yes! Since the last resize at capacity =k / 2=, you performed =k / 2= appends, banking ~2 * (k / 2) = k~ coins. You pay for the entire resize out of savings without ever going into debt. Because you never paid more than 3 coins per append, =append= is =O(1)= amortized.
 
-print(f"n={n:,} m={m:,}")
-for name, b in (("adjacency matrix", matrix), ("adjacency list", adj_ints),
-                ("CSR arrays", csr), ("edge list, two arrays", edge_arrays),
-                ("edge list, tuples", edge_tuples), ("10k frames, 1 KB each", frames)):
-    print(f"{name:>24}: {human(b)}")
-print(f"matrix / CSR = {matrix / csr:,.0f}x")
-assert matrix > 1000 * csr
-assert adj_ints > csr
-#+END_SRC
-#+RESULTS:
-: n=100,000 m=300,000
-:         adjacency matrix: 74.5 GB
-:           adjacency list: 25.9 MB
-:               CSR arrays: 1.5 MB
-:    edge list, two arrays: 2.3 MB
-:        edge list, tuples: 36.6 MB
-:    10k frames, 1 KB each: 9.5 MB
-: matrix / CSR = 50,000x
+** Dynamic array resizing (list.append)
 
-| structure | bytes | at n = 10^5, m = 3 * 10^5 (binary units) |
-| adjacency matrix | 8 n^2 | 74.5 GiB, and allocation fails |
-| adjacency list of ints | 56 + 8d + 28d per vertex | 25.9 MiB |
-| CSR (offsets + targets) | 4(n+1) + 4m | 1.5 MiB |
-| edge list as two arrays | 8m | 2.3 MiB |
-| edge list as tuples | 56m + 16m + 56m | 36.6 MiB |
-
-The block prints MB and GB but divides by 2^20 and 2^30, so every printed MB
-is a MiB and every printed GB is a GiB: the matrix's 8e10 bytes prints as
-74.5 GB, meaning 74.5 GiB, or 80 decimal GB. Read the table in the same binary
-units.
-
-Recursion costs stack too: each frame is about a kilobyte, so 10,000 frames is 10 MB, and CPython's default limit (1,000) stops you first. At n = 10^5, recursive DFS should become an explicit list.
-
-Count allocations per loop, not just iterations.
-
-* Cache behaviour: the constant factor you can see
-
-A Python list stores pointers. A flat ~list[int]~ is an array of pointers to int objects; a list of two-element lists adds a container and one dereference per record, a constant-factor penalty even though both are O(n). A cache line is 64 B, or 8 pointers: a flat list costs one line per eight records, while the nested form costs a 72-byte inner list (two lines) plus two ints per record.
+When a dynamic array doubles its capacity on overflow, resizes get exponentially rarer as the array grows (CPython's real =list= uses a smaller geometric factor of about 1.125x rather than literal 2x doubling, which trades slightly more frequent resizes for lower memory waste while keeping =O(1)= amortized appends):
 
 #+BEGIN_SRC diagram
-flat:   [p0][p1][p2][p3][p4][p5][p6][p7]   1 line
-nested: [p0]->[hdr|p|p]  [p1]->[hdr|p|p]
-        record = 3 objects, 2-3 lines
+append # :  1   2   3   4   5   6   7   8   9
+capacity : [1] [2] [4] [4] [8] [8] [8] [8] [16]
+copies   :  0   1   2   0   4   0   0   0   8
+
+Total copies after 9 appends = 1 + 2 + 4 + 8 = 15 (< 2 * 9)
 #+END_SRC
 
-#+NAME: locality-bench
+Let's verify this in Python by simulating a doubling array, including ~n = 513~ right after a resize triggers:
+
+#+NAME: dynamic-array-copies
 #+BEGIN_SRC python
-from time import perf_counter
-import random
+def simulate_appends(n):
+    cap = 1
+    size = 0
+    writes = 0
+    copies = 0
+    for _ in range(n):
+        if size == cap:
+            copies += size
+            cap *= 2
+        size += 1
+        writes += 1
+    return writes, copies, (writes + copies) / n
 
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
-    # until a sample is visible, then report seconds per call.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
 
-rng = random.Random(0)
-N = 60_000
-flat = [rng.randrange(1000) for _ in range(N)]
-rows = [[x, x + 1] for x in flat]
-ys = [x + 1 for x in flat]
-
-def sum_flat(a):
-    total = 0
-    for x in a:
-        total += x
-    return total
-
-def sum_rows(rs):
-    total = 0
-    for a, b in rs:
-        total += a + b
-    return total
-
-def sum_zip(a, b):
-    total = 0
-    for x, y in zip(a, b):
-        total += x + y
-    return total
-
-base = bench(sum_flat, flat)
-print(f"{'flat list':>14}: {base*1000:6.2f} ms  ({base/N*1e9:5.0f} ns/element)  1.0x")
-for name, fn, args in (("list of lists", sum_rows, (rows,)),
-                       ("two lists, zip", sum_zip, (flat, ys))):
-    t = bench(fn, *args)
-    print(f"{name:>14}: {t*1000:6.2f} ms  ({t/N*1e9:5.0f} ns/element)  {t/base:.1f}x")
+for n in (16, 100, 513, 1000):
+    w, c, avg = simulate_appends(n)
+    print(f"n={n:>4} | writes={w:>4} | resize_copies={c:>4} | total/n={avg:.2f}")
 #+END_SRC
 
-The Codeforces packing trick (pack (a, b) into one word and unpack with division or shifts) improves locality in C++. In Python every packed value is still a PyLong and unpacking adds bytecode, so it usually loses; use it only when a memory limit binds, and say why you would not by default.
+#+RESULTS:
+: n=  16 | writes=  16 | resize_copies=  15 | total/n=1.94
+: n= 100 | writes= 100 | resize_copies= 127 | total/n=2.27
+: n= 513 | writes= 513 | resize_copies=1023 | total/n=2.99
+: n=1000 | writes=1000 | resize_copies=1023 | total/n=2.02
 
-* Constraint budgeting
+Even at ~n = 513~, immediately after copying 512 elements, the average work per append peaks at 2.99 — strictly under the 3-coin bound from our savings-account proof.
 
-The arithmetic you do before coding: estimate the operation count, compare it
-with the budget, and choose the complexity class. The plausible rate is 1.5M to 6M ops/s, which is 3M to 12M operations in 2 s; plan on 10^7 and measure whenever your count lands between 3M and 10^7. Fewer if the body slices or allocates.
+** Two-stack queue (enqueue and dequeue)
 
-| n | cost | operations | 2 s budget | technique |
-|---+------+------------+------------+-----------|
-| 20 | n*2^n | 2.1e7 | over budget | subset DP: 2^n masks, n transitions each |
-| 500 | n^3 | 1.25e8 | C only | Floyd-Warshall, triple loops |
-| 5,000 | n^2 | 2.5e7 | over budget | DP table, all pairs |
-| 200,000 | n log n | 3.5e6 | fits | sort, heap, binary search |
-| 1,000,000 | n log n | 2.0e7 | over budget | sort, heap, binary search |
-| 2,000,000 | n | 2.0e6 | fits | one pass, counting sort |
+A classic interview problem asks you to build a FIFO queue using two stacks, =in_stack= and =out_stack=. On =enqueue(x)=, you push =x= onto =in_stack=. On =dequeue()=, if =out_stack= is empty, you pop every element from =in_stack= and push it onto =out_stack=, then pop from =out_stack=.
 
-10^8 iterations of anything does not fit a 2 s browser budget; use C or a
-better algorithm. Say it in the interview like this: "n is 2 * 10^5, so n^2 is 4 * 10^10 and will
-not finish; I need O(n log n) or better. I will build a dict for O(1) expected
-lookups, then make one pass." Then code. If the interviewer raises n to 10^7,
-the same arithmetic says the dict still fits but the input construction and the
-output copy now matter.
+A single =dequeue()= can move =n= elements at once, so its single-call worst case is =O(n)=. Yet every element follows a strict lifetime budget:
 
-** Thinking to Python
+- Pushed onto =in_stack= once (1 op).
+- Moved from =in_stack= to =out_stack= at most once (2 ops: one pop, one push).
+- Popped from =out_stack= once (1 op).
 
-- Cost model → an integer counter incremented inside the loop, printed as a
-  table; never infer complexity from a single timing.
-- Membership → ~set~ or ~dict~ for expected O(1); ~bisect~ on a sorted list when
-  you need order or a predecessor.
-- Bulk construction → ~list.append~ then ~"".join(parts)~, or ~bytearray~ when
-  the bytes are not text yet.
-- Copies → one slice or one sort, then indices; pass ~(lo, hi)~ rather than
-  materializing a shrinking view.
+No element ever goes backward from =out_stack= to =in_stack=. Four stack operations per element across two queue calls (one =enqueue= and one =dequeue=) means at most 2 stack operations per queue call on average, giving =O(1)= amortized time.
+
+#+NAME: two-stack-queue-demo
+#+BEGIN_SRC python
+class TwoStackQueue:
+    def __init__(self):
+        self.in_stack = []
+        self.out_stack = []
+        self.stack_ops = 0
+
+    def enqueue(self, x):
+        self.in_stack.append(x)
+        self.stack_ops += 1
+
+    def dequeue(self):
+        if not self.out_stack:
+            while self.in_stack:
+                self.out_stack.append(self.in_stack.pop())
+                self.stack_ops += 2
+        self.stack_ops += 1
+        return self.out_stack.pop()
+
+
+q = TwoStackQueue()
+total_calls = 0
+for i in range(50):
+    q.enqueue(i)
+    total_calls += 1
+for _ in range(25):
+    q.dequeue()
+    total_calls += 1
+for i in range(50, 100):
+    q.enqueue(i)
+    total_calls += 1
+for _ in range(75):
+    q.dequeue()
+    total_calls += 1
+
+print(f"Queue ops={total_calls}, stack ops={q.stack_ops}, stack ops per call={q.stack_ops / total_calls:.2f}")
+#+END_SRC
+
+#+RESULTS:
+: Queue ops=200, stack ops=400, stack ops per call=2.00
+
+Two hundred queue calls (100 enqueues and 100 dequeues) took exactly 400 stack operations — 2.00 stack operations per call.
+
+** Sliding window and monotonic stack: a while inside a for
+
+Many candidates see a =while= loop nested inside a =for= loop and instinctively say "=O(n^2)=". Pause and check the lifetime of each element before jumping to that conclusion.
+
+In a sliding window, the =right= pointer moves from =0= to =n - 1=, and the inner =while= only advances =left= forward. Because =left= never moves backward, the inner =while= can execute at most =n= times across the /entire/ run of the outer =for= loop.
+
+The same argument applies to a monotonic stack (used for "next greater element" or "daily temperatures"). Each index is pushed onto the stack once and popped at most once. Even if one iteration pops 50 items, those 50 items can never be popped again. Each item enters once and leaves once, giving =O(n)= total time.
+
+#+NAME: monotonic-stack-demo
+#+BEGIN_SRC python
+def next_greater_with_counts(nums):
+    res = [-1] * len(nums)
+    stack = []
+    pushes = 0
+    pops = 0
+    for i, val in enumerate(nums):
+        while stack and nums[stack[-1]] < val:
+            idx = stack.pop()
+            res[idx] = val
+            pops += 1
+        stack.append(i)
+        pushes += 1
+    return res, pushes, pops
+
+
+nums = [7, 6, 5, 4, 3, 2, 1, 10, 8, 9]
+res, pushes, pops = next_greater_with_counts(nums)
+print(f"n={len(nums)} | pushes={pushes} | pops={pops} | total={pushes + pops}")
+print(f"next greater: {res}")
+#+END_SRC
+
+#+RESULTS:
+: n=10 | pushes=10 | pops=8 | total=18
+: next greater: [10, 10, 10, 10, 10, 10, 10, -1, 9, -1]
+
+Even when index 7 (=10=) triggers 7 pops in a single step, the total pushes plus pops across the entire array is 18, strictly under =2 * n=.
+
+* Recursion and space complexity
+
+Recursive functions feel mysterious until you draw the call tree. Once you see the tree, time complexity is the *total work across all nodes*, and call-stack space is the *maximum depth of the tree*.
+
+** Reading a recursion tree
+
+Three tree shapes cover almost every recursive interview problem:
+
+#+BEGIN_SRC diagram
+1) Linear: O(n) time, O(n) stack      2) Divide & Conquer: O(n log n) time
+                                         Work per level = n, depth = log n
+   f(4)                                        [n]            -> n
+    |                                        /     \
+   f(3)                                  [n/2]     [n/2]      -> n
+    |                                    /   \     /   \
+   f(2)                               [n/4] [n/4][n/4] [n/4]  -> n
+    |
+   f(1)                               3) Binary Branching: O(2^n) time,
+                                         O(n) stack depth!
+                                               f(4)
+                                             /      \
+                                          f(3)      f(2)
+                                         /    \    /    \
+                                       f(2)  f(1) f(1)  f(0)
+#+END_SRC
+
+Let's measure exact call counts and peak stack depth for all three patterns at ~n = 16~:
+
+#+NAME: recursion-tree-counts
+#+BEGIN_SRC python
+def run_linear(n):
+    calls = 0
+    max_depth = 0
+
+    def rec(k, depth):
+        nonlocal calls, max_depth
+        calls += 1
+        if depth > max_depth:
+            max_depth = depth
+        if k <= 1:
+            return
+        rec(k - 1, depth + 1)
+
+    rec(n, 1)
+    return calls, max_depth
+
+
+def run_divide_and_conquer(n):
+    calls = 0
+    work = 0
+    max_depth = 0
+
+    def rec(size, depth):
+        nonlocal calls, work, max_depth
+        calls += 1
+        if depth > max_depth:
+            max_depth = depth
+        if size <= 1:
+            work += 1
+            return
+        work += size
+        mid = size // 2
+        rec(mid, depth + 1)
+        rec(size - mid, depth + 1)
+
+    rec(n, 1)
+    return calls, work, max_depth
+
+
+def run_binary_fib(n):
+    calls = 0
+    max_depth = 0
+
+    def rec(k, depth):
+        nonlocal calls, max_depth
+        calls += 1
+        if depth > max_depth:
+            max_depth = depth
+        if k <= 1:
+            return k
+        return rec(k - 1, depth + 1) + rec(k - 2, depth + 1)
+
+    rec(n, 1)
+    return calls, max_depth
+
+
+lin_calls, lin_depth = run_linear(16)
+dc_calls, dc_work, dc_depth = run_divide_and_conquer(16)
+fib_calls, fib_depth = run_binary_fib(16)
+
+print(f"Linear (n=16):          calls={lin_calls:>4}, max_depth={lin_depth}")
+print(f"Divide & Conquer (16):  calls={dc_calls:>4}, work={dc_work}, max_depth={dc_depth}")
+print(f"Binary fib (n=16):      calls={fib_calls:>4}, max_depth={fib_depth}")
+#+END_SRC
+
+#+RESULTS:
+: Linear (n=16):          calls=  16, max_depth=16
+: Divide & Conquer (16):  calls=  31, work=80, max_depth=5
+: Binary fib (n=16):      calls=3193, max_depth=16
+
+Look at that last line: naive =fib(16)= makes 3,193 calls in time, yet its peak stack depth is only 16. Note one subtle mathematical point: =fib(n)= is =O(2^n)= as a quick upper bound, and tightly =Theta(1.618^n)= (golden ratio) because one branch drops by 2 instead of 1. By contrast, subset generation that makes two =k - 1= calls is tightly =Theta(2^n)=.
+
+** Recurrence relations and Master Theorem intuition
+
+For divide-and-conquer recurrences of the form ~T(n) = a * T(n / b) + f(n)~ (with ~a >= 1~ subproblems of size ~n / b~, ~b > 1~, and non-recursive work =f(n)= per call), the Master Theorem asks one question: /where does the work live in the recursion tree?/ Compare the number of leaves =n^(log_b a)= against the root's work =f(n)=:
+
+- *Leaf-heavy:* If =f(n)= is polynomially smaller than =n^(log_b a)=, the bottom leaves dominate and ~T(n) = Theta(n^(log_b a))~.
+- *Balanced:* If =f(n)= matches =Theta(n^(log_b a))=, every level does roughly the same work across =log n= levels, so ~T(n) = Theta(n^(log_b a) * log n)~.
+- *Root-heavy:* If =f(n)= is polynomially larger than =n^(log_b a)= (and satisfies the regularity condition ~a * f(n / b) <= c * f(n)~ for some ~c < 1~), the root dominates and ~T(n) = Theta(f(n))~.
+
+| Recurrence | Tight time bound | Classic interview example |
+|------------+------------------+---------------------------|
+| ~T(n) = T(n / 2) + O(1)~ | =Theta(log n)= | Binary search (balanced, ~a = 1~) |
+| ~T(n) = T(n - 1) + O(1)~ | =Theta(n)= | Linear recursion on a list |
+| ~T(n) = 2 * T(n / 2) + O(1)~ | =Theta(n)= | Binary tree traversal (leaf-heavy) |
+| ~T(n) = 2 * T(n / 2) + O(n)~ | =Theta(n log n)= | Merge sort (balanced) |
+| ~T(n) = 2 * T(n - 1) + O(1)~ | =Theta(2^n)= | Subset generation without memoization |
+
+** Auxiliary space, input space, and call stack depth
+
+When an interviewer asks "what is the space complexity?", separate three buckets cleanly in your head:
+
+- *Input space:* Memory already used by the input passed to your function. You do not charge yourself for this.
+- *Output space:* Memory required just to hold the return value (for instance, returning all =2^n= subsets takes =O(n * 2^n)= output space no matter how clever you are). Interviewers usually care about auxiliary space, but calling out output space explicitly shows maturity.
+- *Auxiliary space:* Extra structures you allocate (hash maps, sets, DP tables, queues) /plus/ the recursion call stack.
+
+Why is the call stack space of =fib(n)= only =O(n)= instead of =O(2^n)=? Because Python executes depth-first: it finishes the entire left subtree and frees those stack frames before recursing into the right subtree. At any instant, only one root-to-leaf path is alive on the stack. Similarly, merge sort has =O(log n)= call-stack depth plus =O(n)= for the temporary merge buffer, giving =O(n)= auxiliary space total (not =O(n log n)=, because merge buffers are freed before sibling calls need them).
+
+* Constraint-to-complexity budget
+
+In Python, a good rule of thumb is that you can execute roughly =10^7= simple loop operations per second before risking a timeout (compiled languages like C++ sit closer to =10^8=). Reading the input constraints in the first 30 seconds tells you which algorithm families are even on the table:
+
+| Input constraint (n) | Target time complexity | Typical algorithms and patterns |
+|----------------------+------------------------+---------------------------------|
+| ~n <= 10~            | =O(n!)=                | Permutations, brute-force ordering (~10! = 3.6 * 10^6~) |
+| ~n <= 20~            | =O(2^n)= or =O(n * 2^n)= | Backtracking, bitmask DP, subset search |
+| ~n <= 300~           | =O(n^3)=               | Floyd-Warshall, 3D DP (up to 500 if constant is small) |
+| ~n <= 3,000~         | =O(n^2)=               | 2D DP, pairwise scans (up to 5,000 if constant is small) |
+| ~n <= 10^5~          | =O(n log n)= or =O(n)= | Sorting, heaps, divide-and-conquer, two pointers |
+| ~n <= 10^6~          | =O(n)=                 | Hash maps, sliding window, monotonic stack, BFS |
+| ~n <= 10^9~          | =O(log n)= or =O(1)=   | Binary search, math formulas, fast exponentiation |
+
+Treat this table as a filter, not a blind guess. If a problem gives ~n <= 10^5~, you know immediately that an =O(n^2)= nested loop (=10^10= operations) will time out, so you should reach for sorting, a heap, a hash map, or a linear scan right away. Conversely, if ~n <= 18~, do not waste ten minutes hunting for a greedy =O(n)= trick when clean backtracking or bitmask DP is exactly what the problem expects.
+
+* Thinking to Python mapping
+
+| Algorithmic intent | Slow trap | Fast Python idiom |
+|--------------------+-----------+-------------------|
+| Membership check in a loop | =x in list= (=O(n)=) | =x in seen_set= (=O(1)= avg) |
+| Queue pop from the front | =q.pop(0)= (=O(n)=) | =collections.deque.popleft()= (=O(1)=) |
+| Build a string in a loop | ~s += ch~ (=O(n^2)= if aliased) | ="".join(parts)= (=O(n)=) |
+| Flatten nested lists | =sum(groups, [])= (=O(m^2 * k)=) | =[x for g in groups for x in g]= (=O(m * k)=) |
+| Recurse on a subarray | =rec(arr[1:])= (=O(n^2)= copies) | =rec(arr, lo + 1, hi)= (=O(1)= per call) |
+| Search a sorted array | Linear scan (=O(n)=) | =bisect.bisect_left= (=O(log n)=) |
+
+* How to explain complexity out loud
+
+Keep your explanation conversational, concrete, and grounded in what the code actually does. Avoid reciting formulas without tying them to the lines you wrote.
+
+- *Standard hash map solution:* "Time is =O(n)= because we do one pass over =nums= and each dictionary lookup and insert is =O(1)= on average. Auxiliary space is =O(n)= in the worst case if all elements are distinct and end up in the map."
+- *Sliding window or monotonic stack:* "Even though there is a =while= loop inside the =for= loop, time is still =O(n)=. Every index is pushed onto the stack once and popped at most once, so the inner loop does at most =n= total iterations across the entire run. Extra space is =O(n)= for the stack."
+- *Recursive backtracking:* "There are =2^n= subsets, and copying each subset into the result takes up to =O(n)=, so total time is =O(n * 2^n)=. Auxiliary space is =O(n)= for the recursion stack and current path, excluding the =O(n * 2^n)= output list."
+- *Multi-variable input (graphs or strings):* "Let =V= be the number of nodes and =E= be the number of edges. BFS visits each reachable node once and inspects each edge in its adjacency list at most twice in an undirected graph, so time is =O(V + E)= and auxiliary space is =O(V)= for the visited set and queue."
 
 * Drill
 
-- *Token allowlist.* Given 5 * 10^5 log tokens and 200 allowed values, print
-  the count of allowed tokens. State the complexity of a list scan versus a
-  set, then implement the set version. Time box: 8 minutes.
-- *First repeated packet id.* A stream of 10^6 ids; return the first id that
-  appears twice. Use a set, then argue the memory bound if ids are 16-byte
-  strings. Time box: 10 minutes.
-- *Interval overlap count.* Given n = 2 * 10^5 intervals, count pairs that
-  overlap. Start with the O(n^2) check, then derive the sort-and-sweep
-  O(n log n) version. Time box: 15 minutes.
-- *Ring buffer.* Keep the last k events from a stream in O(1) amortized per
-  event and O(k) memory. Explain why a list pop(0) is the wrong tool. Time
-  box: 10 minutes.
-- *Log assembly.* Build 5 * 10^5 lines with a timestamp and message. Compare
-  ~+=~, ~join~, and ~bytearray~; explain the refcount-1 caveat. Time box:
-  6 minutes.
+Set a timer for each problem and write your analysis on paper before checking anything in code. Do not skip the space complexity.
+
+- *Drill 1 (5 min): Spot and fix hidden quadratic traps.* You are given a list of =n= log lines (each length at most 50). A colleague wrote a function that removes items from the front with =logs.pop(0)=, checks =if line not in unique_logs:= on a list, and concatenates output with ~report += line + "\n"~ while saving snapshots. Identify every =O(n^2)= bottleneck and rewrite the function to run in =O(n)= time.
+- *Drill 2 (6 min): Linear vs geometric growth in dynamic arrays.* Suppose you implement a dynamic array that grows by adding 100 slots (~cap += 100~) whenever it fills up instead of doubling (~cap *= 2~). Compute the total number of element copies after =n= appends and show why amortized =append= degrades from =O(1)= to =O(n)=. Then check whether growing by =1.5x= still preserves =O(1)= amortized time.
+- *Drill 3 (5 min): Read the constraint budget.* A problem states ~1 <= n <= 200,000~ array elements and ~1 <= q <= 100,000~ range queries, with a 1-second Python time limit. Estimate the operation counts for answering each query with a linear scan, with sorting per query, and with a prefix-sum array. State which approaches fit the budget and why.
+- *Drill 4 (6 min): Time vs call-stack space on a recursion tree.* Consider a recursive function that generates all valid strings of length =2 * n= made of balanced parentheses by branching on adding ="("= or =")"= at each step. State the maximum depth of the recursion tree, the auxiliary call-stack space, and why auxiliary space is dramatically smaller than the total number of recursive calls.
 
 * Interview notes
 
-| what is tested | your move |
-| cost before code | estimate n and the dominant operation out loud |
-| amortization | say "geometric growth, so total copies are < 2n" |
-| hidden copies | audit slices, sorts, and concatenation inside loops |
-| space | name the representation and its bytes at the stated n |
-
-Two bugs: measuring once and believing it, and assuming ~+=~ is linear because it looked linear. One follow-up: "What changes if n grows by 10x?" Linear parts grow 10x, quadratic parts 100x, and the representation that fit at 10^5 may not fit at 10^6.
+- *Always define your variables first:* Never say "=O(n * m)=" without stating what =n= and =m= represent (for example, number of strings and maximum string length).
+- *Do not forget hidden string and tuple costs:* Hashing or comparing a string of length =k= takes =O(k)= time, not =O(1)=. Inserting =n= strings of length =k= into a =set= is =O(n * k)=.
+- *Be precise about hash tables:* Python =dict= and =set= operations are =O(1)= on average (and =O(n)= worst case under hash collisions). Saying "=O(1)= average" signals you know the difference.
+- *Offer space complexity proactively:* Do not wait for the interviewer to ask "what about space?" State both time and space right after your dry run, and mention the recursion stack whenever you write recursive code.
+- *Check constraints before optimizing:* If your brute force is =O(n^2)= and ~n <= 500~, mention the =O(n log n)= alternative if asked, but recognize when the simpler approach is already well inside budget.
 
 * Sources
 
 #+BEGIN_SRC text
-https://stackoverflow.com/questions/75774350/special-case-when-for-string-concatenation-is-more-efficient-than
-https://bugs.python.org/issue980695
-https://codeforces.com/blog/entry/97237
-https://docs.python.org/3/library/time.html#time.perf_counter
+https://wiki.python.org/moin/TimeComplexity
+https://docs.python.org/3/library/collections.html
+https://docs.python.org/3/library/bisect.html
+https://docs.python.org/3/faq/programming.html
+https://docs.python.org/3/howto/sorting.html
+https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/
 #+END_SRC

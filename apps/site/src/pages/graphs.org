@@ -1,584 +1,657 @@
-#+TITLE: Graphs: BFS, DFS, Topological Order, Shortest Paths
-#+SUBTITLE: the four templates that cover almost every graph question.
+#+TITLE: Graphs: BFS, DFS, Topological Sort, Union-Find, and Shortest Paths
+#+SUBTITLE: Recognizing hidden graph problems and picking the exact right traversal
 
-Almost every graph interview reduces to one of four templates: breadth-first search for unweighted distance, depth-first search for structure and cycles, topological order for dependency constraints, and Dijkstra for non-negative weights. Union-find answers the connectivity questions the others answer slowly.
+Most candidates freeze on graph problems for one reason: the prompt never uses the word "graph." Instead, it talks about a 2D grid of islands, a list of course prerequisites, a word ladder, a network of routers, or friends in a social circle. Once you train yourself to see states as nodes and legal transitions as edges, almost every graph question collapses into a small set of clean patterns.
 
-You pick the template from the constraint: "minimum number of moves" is BFS, "can all courses be finished" is indegrees, "minimum cost with positive weights" is a heap. Most bugs come from the wrong template or marking visited at the wrong moment.
+This lesson builds those core patterns from first principles: unweighted BFS/DFS, bipartite 2-coloring, multi-source BFS, 0-1 BFS, topological sort and cycle detection (directed and undirected), Union-Find with MSTs, Dijkstra, and Bellman-Ford. For each one, we will focus on the exact invariant that makes it work, the edge cases that trip up candidates, and the short Python template you can write calmly under time pressure.
 
-This page uses the vocabulary of hostile input where it fits: routing tables with zero-cost links, dependency graphs from a package lock, reachability in a firewall policy, and grids parsed from logs.
+* Seeing graphs everywhere
 
-* Representations
+A graph is just two sets: vertices (nodes) and edges (connections between nodes). Before writing a single line of traversal code, ask three clarifying questions out loud:
 
-An edge list is a list of pairs, optionally weighted. An adjacency list maps each vertex to its neighbors and is the default for sparse graphs. An adjacency matrix is a =V= by =V= table with a row per source; it answers "is there an edge" in =O(1)= and wastes =O(V^2)= space.
+- Are edges directed (one-way, like prerequisites) or undirected (two-way, like friendships)?
+- Are edges unweighted, weighted with 0 and 1, non-negative weighted, or can weights be negative?
+- Is the graph guaranteed to be connected, or can it have isolated nodes, self-loops, parallel edges, and multiple components?
 
-| Representation | Space | Edge lookup | Neighbor scan | Use when |
-|----------------+-------+-------------+---------------+---------|
-| Edge list | O(E) | O(E) | O(E) | parsing, Kruskal, streaming |
-| Adjacency list | O(V + E) | O(deg) | O(deg) | sparse graph, default |
-| Adjacency matrix | O(V^2) | O(1) | O(V) | dense graph or V small |
-| Grid | O(1) extra | O(1) | 4 or 8 | maze, image, board |
+Your answers to those three questions immediately pick the algorithm for you.
 
-The constant is what kills the matrix: ~V = 10^4~ is ~10^8~ cells and a list of lists stores one 8-byte pointer per cell, so ~800 MB~ before any integers. A matrix is practical to about ~V = 2000~ (~4 * 10^6~ cells, ~32 MB~); the adjacency dict is fine at ~10^6~ edges.
+** Three representations you actually use
 
-A grid is an implicit graph: the cell =(r, c)= is a node and its in-bounds neighbors are edges. You never materialize the adjacency list, just compute neighbors with =(r + 1, c)=, =(r - 1, c)=, =(r, c + 1)=, =(r, c - 1)=. That is why a 1000 by 1000 maze is fine.
+In interviews, you almost never need a custom =Node= class. You will use one of three representations:
 
-The comprehension form of an adjacency list rescans the edge list once per vertex and is =O(V E)=; the production form is a single pass, =O(V + E)=. Both appear below; assert that they agree.
+| Representation | Space | Check edge (u, v) | Iterate neighbors of u | Best for |
+|----------------+-------+-------------------+------------------------+----------|
+| Adjacency list (=defaultdict(list)=) | O(V + E) | O(deg(u)) | O(deg(u)) | Sparse graphs (95% of interviews) |
+| Adjacency matrix (2D list) | O(V * V) | O(1) | O(V) | Dense graphs or small V (under 300) |
+| Implicit grid (4-directional offsets) | O(1) extra | O(1) | O(1) (at most 4) | 2D matrices, mazes, islands |
+
+For sparse graphs, build an adjacency list with =collections.defaultdict(list)=. For 2D grids, do NOT convert the grid into an adjacency list—that wastes memory and code. Treat each cell =(r, c)= as a node and generate its neighbors on the fly using the four directional offsets =((-1, 0), (1, 0), (0, -1), (0, 1))=.
 
 #+BEGIN_SRC python
-edges = [('a', 'b'), ('a', 'c'), ('b', 'd'), ('c', 'd'), ('d', 'e')]
-nodes = sorted({u for edge in edges for u in edge})
+from collections import defaultdict
 
-# Comprehension form: rescan the edge list once per node, O(V * E).
-adj_comp = {u: sorted({y for x, y in edges if x == u}
-                      | {x for x, y in edges if y == u})
-            for u in nodes}
-
-# Production form: one pass over the edges, O(V + E).
-adj = {u: [] for u in nodes}
+edges = [(0, 1), (0, 2), (1, 3), (2, 3)]
+adj = defaultdict(list)
 for u, v in edges:
     adj[u].append(v)
-    adj[v].append(u)
-for u in adj:
-    adj[u].sort()
+    adj[v].append(u)  # omit this line if the graph is directed
 
-assert adj == adj_comp
-assert adj['a'] == ['b', 'c']
-assert adj['d'] == ['b', 'c', 'e']
+print("Adjacency list:", {k: adj[k] for k in sorted(adj)})
 
-index = {u: i for i, u in enumerate(nodes)}
-matrix = [[0] * len(nodes) for _ in range(len(nodes))]
-for u, v in edges:
-    i, j = index[u], index[v]
-    matrix[i][j] = matrix[j][i] = 1
-
-assert matrix[index['a']][index['b']] == 1
-assert matrix[index['b']][index['e']] == 0
-assert sum(map(sum, matrix)) == 2 * len(edges)
-
-print('nodes:', nodes)
-print('adjacency:', {u: adj[u] for u in nodes})
-print('edge list entries:', len(edges), '| matrix ones:', sum(map(sum, matrix)))
-print('matrix row b:', matrix[index['b']])
-print('all 6 checks passed')
-#+END_SRC
-#+RESULTS:
-: nodes: ['a', 'b', 'c', 'd', 'e']
-: adjacency: {'a': ['b', 'c'], 'b': ['a', 'd'], 'c': ['a', 'd'], 'd': ['b', 'c', 'e'], 'e': ['d']}
-: edge list entries: 5 | matrix ones: 10
-: matrix row b: [1, 0, 0, 1, 0]
-: all 6 checks passed
-
-For a directed graph, append only =u -> v=; for a weighted graph, store =(v, weight)= tuples. Decide the direction before writing the builder, because the reverse edge is the difference between correct and wrong reachability.
-
-* BFS and unweighted shortest paths
-
-The problem: given a source, find the minimum number of edges to every reachable vertex. BFS processes vertices in nondecreasing distance order, so a vertex's first discovery fixes its distance.
-
-The naive version is a DFS that records some path; it finds a path but not the shortest one. FIFO order plus marking on enqueue fixes that: the queue holds vertices at distance =d= followed by those at =d + 1=, and a vertex enters once. Marking at dequeue is the classic bug: distances still come out right on an unweighted graph, but a vertex can be enqueued once per incoming edge. On the five-node graph below, early marking makes 5 queue pushes and late marking makes 6, one extra for ~d~, the only vertex with two predecessors. On a dense graph the queue can grow toward =O(E)= entries.
-
-The five nodes sit in four layers, and the counts differ by one:
-
-#+BEGIN_SRC diagram
-layer 0   a
-layer 1   b   c
-layer 2   d          reached from b and from c
-layer 3   e
-
-mark on enqueue:  a b c d e     5 pushes
-mark on dequeue:  a b c d d e   6 pushes
-#+END_SRC
-
-#+BEGIN_SRC python
-from collections import deque
-
-
-def bfs_early(adj, source):
-    """Mark on enqueue; every vertex enters the queue at most once."""
-    dist = {source: 0}
-    parent = {source: None}
-    q = deque([source])
-    pushes = 1
-    while q:
-        u = q.popleft()
-        for v in adj[u]:
-            if v not in dist:
-                dist[v] = dist[u] + 1
-                parent[v] = u
-                q.append(v)
-                pushes += 1
-    return dist, parent, pushes
-
-
-def bfs_late(adj, source):
-    """Mark on dequeue; a vertex can be queued once per incoming edge."""
-    dist = {source: 0}
-    parent = {source: None}
-    q = deque([source])
-    done = set()
-    pushes = 1
-    while q:
-        u = q.popleft()
-        if u in done:
-            continue
-        done.add(u)
-        for v in adj[u]:
-            if v not in done:              # no queued set: duplicates allowed
-                dist[v] = dist[u] + 1
-                parent[v] = u
-                q.append(v)
-                pushes += 1
-    return dist, parent, pushes
-
-
-def reconstruct(parent, target):
-    path = []
-    while target is not None:
-        path.append(target)
-        target = parent[target]
-    return path[::-1]
-
-
-# diamond: a -> b, c -> d gives two ways into d
-graph = {
-    'a': ['b', 'c'],
-    'b': ['a', 'd'],
-    'c': ['a', 'd'],
-    'd': ['b', 'c', 'e'],
-    'e': ['d'],
-}
-early = bfs_early(graph, 'a')
-late = bfs_late(graph, 'a')
-assert early[0] == late[0] == {'a': 0, 'b': 1, 'c': 1, 'd': 2, 'e': 3}
-assert early[2] == 5 and late[2] == 6
-assert reconstruct(early[1], 'e') == ['a', 'b', 'd', 'e']
-assert bfs_early({'x': []}, 'x')[0] == {'x': 0}
-assert reconstruct(early[1], 'a') == ['a']
-
-print('distances:', early[0])
-print('path a->e:', ' -> '.join(reconstruct(early[1], 'e')))
-print('queue pushes, mark early / late:', early[2], '/', late[2])
-print('all 5 checks passed')
-#+END_SRC
-#+RESULTS:
-: distances: {'a': 0, 'b': 1, 'c': 1, 'd': 2, 'e': 3}
-: path a->e: a -> b -> d -> e
-: queue pushes, mark early / late: 5 / 6
-: all 5 checks passed
-
-Path reconstruction: keep ~parent[v] = u~ when you first discover =v=, then walk parent pointers backward and reverse. The chain has no cycles because every parent was discovered earlier.
-
-*Thinking -> Python* for graph templates:
-
-- A queue is =deque=, and =popleft()= is =O(1)=; =list.pop(0)= is =O(n)= and changes the complexity of the whole traversal.
-- Visited is a =set= of vertices, or a boolean grid mutated in place when the input may be destroyed; decide which contract you are promising.
-- Distance and parent are =dict= values keyed by vertex, which works for strings, tuples, and integers without reindexing.
-- Grid neighbors are tuple arithmetic over a fixed list of =(dr, dc)= offsets, guarded by bounds checks.
-
-*Number of islands.* The grid is an implicit graph, and every unvisited land cell starts a component. DFS sinks the whole island by mutating =1= to =0=; BFS does the same with a queue and marks at enqueue. Both are =O(rows * cols)= time and =O(rows * cols)= space in the worst case. Mutating the caller's grid is a contract change, so copy it unless the signature says the input is disposable.
-
-#+BEGIN_SRC python
-from collections import deque
-
-
-def islands_dfs(grid):
-    g = [row[:] for row in grid]          # don't mutate the caller's data
-    rows = len(g)
-    cols = len(g[0]) if rows else 0
-
-    def sink(r, c):
-        if 0 <= r < rows and 0 <= c < cols and g[r][c] == '1':
-            g[r][c] = '0'                  # mark visited in place
-            sink(r + 1, c)
-            sink(r - 1, c)
-            sink(r, c + 1)
-            sink(r, c - 1)
-
-    count = 0
-    for r in range(rows):
-        for c in range(cols):
-            if g[r][c] == '1':
-                count += 1
-                sink(r, c)
-    return count
-
-
-def islands_bfs(grid):
-    g = [row[:] for row in grid]
-    rows = len(g)
-    cols = len(g[0]) if rows else 0
-    count = 0
-    for r in range(rows):
-        for c in range(cols):
-            if g[r][c] != '1':
-                continue
-            count += 1
-            g[r][c] = '0'
-            q = deque([(r, c)])
-            while q:
-                cr, cc = q.popleft()
-                for nr, nc in ((cr + 1, cc), (cr - 1, cc), (cr, cc + 1), (cr, cc - 1)):
-                    if 0 <= nr < rows and 0 <= nc < cols and g[nr][nc] == '1':
-                        g[nr][nc] = '0'    # mark at enqueue
-                        q.append((nr, nc))
-    return count
-
-
+DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 grid = [
-    list('11000'),
-    list('11010'),
-    list('00100'),
-    list('00011'),
+    [1, 0, 1],
+    [1, 1, 0],
 ]
-assert islands_dfs(grid) == 4
-assert islands_bfs(grid) == 4
-assert islands_dfs([['1']]) == 1
-assert islands_dfs([['0']]) == 0
-assert islands_dfs([]) == 0
-assert islands_dfs([list('000'), list('000')]) == 0
-same = [row[:] for row in grid]
-islands_dfs(same)
-assert same == grid                       # input untouched
-
-print('islands, DFS / BFS:', islands_dfs(grid), '/', islands_bfs(grid))
-print('single water cell:', islands_dfs([['0']]), '| empty grid:', islands_dfs([]))
-print('all 7 checks passed')
+rows, cols = len(grid), len(grid[0])
+r, c = 1, 1
+neighbors = [
+    (r + dr, c + dc)
+    for dr, dc in DIRS
+    if 0 <= r + dr < rows and 0 <= c + dc < cols and grid[r + dr][c + dc] == 1
+]
+print("Valid 1-neighbors of (1, 1):", neighbors)
 #+END_SRC
+
 #+RESULTS:
-: islands, DFS / BFS: 4 / 4
-: single water cell: 0 | empty grid: 0
-: all 7 checks passed
+: Adjacency list: {0: [1, 2], 1: [0, 3], 2: [0, 3], 3: [1, 2]}
+: Valid 1-neighbors of (1, 1): [(1, 0)]
 
-The recursion depth of =sink= is the size of the island, up to ~O(V)~. CPython's default limit is about 1000 frames, so a 32 by 32 solid block of land is 1024 cells and already raises =RecursionError=; use an explicit stack when the grid is untrusted. The BFS version already has the right shape.
+** The golden BFS rule: mark visited on enqueue
 
-* Multi-source BFS and 0-1 BFS
-
-Multi-source BFS starts with every source queued at distance zero. It computes the distance to the nearest source in one pass, which is "time until the last fresh orange rots"; separate BFS runs multiply the cost by the number of sources.
-
-Enqueue all sources first and record the minute on each queue entry. Marking a fresh cell when it is first reached is correct because BFS reaches it at the minimum minute. If fresh cells remain when the queue empties, the grid is disconnected and the answer is =-1=.
-
-0-1 BFS handles edges of weight zero or one. The queue never contains distances that differ by more than one, because every relaxation adds either zero or one, and those distances appear in order, so =popleft= returns a minimum, the guarantee a heap would give. A weight-zero edge goes to the front of a =deque=, a weight-one edge goes to the back.
-
-The deque keeps the two distance levels in order; the front is for weight-zero relaxations:
+This is the single most common bug in BFS interviews. Suppose you start at =(0, 0)= in a 2D grid and only add a cell to =visited= when you *pop* it from the queue instead of when you *push* it.
 
 #+BEGIN_SRC diagram
-deque invariant: at most two consecutive distances, in order
+Grid:   (0,0) -- (0,1)
+          |        |
+        (1,0) -- (1,1)
 
- front                                        back
- +------------------------------------------+
- |  v(d)  v(d)  v(d)  |  w(d+1)  w(d+1)     |
- +------------------------------------------+
-    ^ weight-0 edge -> appendleft (front)
-                          weight-1 edge -> append
+Mark on DEQUEUE (bug):
+  pop (0,0) -> push (0,1), (1,0)
+  pop (0,1) -> (1,1) not visited yet -> push (1,1)   [1st copy]
+  pop (1,0) -> (1,1) STILL not visited -> push (1,1) [2nd copy!]
+
+Mark on ENQUEUE (correct):
+  push (0,0), visited={(0,0)}
+  pop (0,0) -> push (0,1), (1,0), visited={(0,0),(0,1),(1,0)}
+  pop (0,1) -> push (1,1), visited={(0,0),(0,1),(1,0),(1,1)}
+  pop (1,0) -> (1,1) already in visited -> skip!
 #+END_SRC
 
-A vertex can be improved after it was enqueued, and the old copy becomes stale, which is why 0-1 BFS checks ~if d != dist[u]: continue~ on pop instead of marking visited forever. Each vertex enters at most twice, once at ~d~ and once more if a zero-weight edge improves it to the current ~d~, and each pop scans one adjacency list, giving ~O(V + E)~. The queue may briefly hold more than ~V~ entries; if no edge has weight zero, ordinary BFS is simpler.
+Marking on dequeue fails in two distinct ways depending on whether you add a skip guard on pop:
+
+- *Without a pop guard*: duplicate copies of =(1, 1)= both get expanded, so queue pushes double every diagonal layer—turning an =O(N * N)= grid traversal into an exponential =O(2^N)= blowup that hits Time Limit Exceeded!
+- *With a pop guard* (=if node in visited: continue=): you avoid exponential re-expansion, so runtime stays =O(V + E)=, but the queue still absorbs up to =O(E)= duplicate entries (up to =O(V * V)= memory on dense graphs instead of =O(V)=).
+
+Watch all three behaviors on a tiny 7 by 7 grid:
 
 #+BEGIN_SRC python
 from collections import deque
 
+DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 
-def rotting_time(grid):
-    """Multi-source BFS: every rotten cell is a source at minute 0."""
+def bfs_count_pushes(n, mode):
+    q = deque([(0, 0)])
+    visited = {(0, 0)} if mode == "enqueue" else set()
+    pushes = 1
+
+    while q:
+        r, c = q.popleft()
+        if mode != "enqueue":
+            if mode == "dequeue_with_guard" and (r, c) in visited:
+                continue
+            visited.add((r, c))
+        for dr, dc in DIRS:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < n and 0 <= nc < n and (nr, nc) not in visited:
+                if mode == "enqueue":
+                    visited.add((nr, nc))
+                q.append((nr, nc))
+                pushes += 1
+    return pushes
+
+print("7x7 grid, mark on enqueue:", bfs_count_pushes(7, "enqueue"), "pushes")
+print("7x7 grid, dequeue + guard:", bfs_count_pushes(7, "dequeue_with_guard"), "pushes")
+print("7x7 grid, dequeue no guard:", bfs_count_pushes(7, "dequeue_no_guard"), "pushes")
+#+END_SRC
+
+#+RESULTS:
+: 7x7 grid, mark on enqueue: 49 pushes
+: 7x7 grid, dequeue + guard: 85 pushes
+: 7x7 grid, dequeue no guard: 3431 pushes
+
+On a 7 by 7 grid with 49 cells, marking on enqueue pushes each cell exactly once (49 pushes). Marking on dequeue with a pop guard nearly doubles the queue traffic (85 pushes, and =O(V * V)= on dense graphs), and forgetting the pop guard explodes to 3,431 pushes. Always mark =visited= on enqueue.
+
+What to say in an interview: "I will add each node to =visited= the moment I enqueue it, not when I pop it. That guarantees every node enters the queue at most once, keeping queue space strictly =O(V)= and preventing duplicate-work blowups."
+
+* BFS, DFS, and bipartite checking
+
+BFS explores in concentric rings of distance 0, 1, 2, ... from the start. DFS plunges down one branch until it hits a dead end, then backtracks. Both run in =O(V + E)= time and =O(V)= space, because each vertex is visited once and each edge is inspected at most twice (once in directed graphs).
+
+** BFS for shortest path in unweighted graphs
+
+Because BFS uses a FIFO queue (=collections.deque=), every node at distance =d= is popped before any node at distance =d + 1=. Therefore, the *first* time you reach the target, you are guaranteed to have found the shortest path.
+
+#+BEGIN_SRC diagram
+Distance waves from S:
+
+   [d=0]       [d=1]       [d=2]       [d=3]
+     S --------> A --------> D --------> T
+      \                      ^
+       +-------> B --------> C
+#+END_SRC
+
+Notice that ~S -> A -> D -> T~ has length 3, while ~S -> B -> C -> D -> T~ has length 4. Because ~A~ sits at ~d = 1~, ~D~ is discovered at ~d = 2~ before ~C~ ever gets popped. Notice also that using ~adj.get(node, ())~ prevents ~KeyError~ on isolated nodes missing from a sparse dictionary, and ~visited~ automatically handles self-loops and parallel edges.
+
+#+BEGIN_SRC python
+from collections import deque
+
+def shortest_path_unweighted(adj, start, target):
+    if start == target:
+        return 0
+    q = deque([(start, 0)])
+    visited = {start}
+
+    while q:
+        node, dist = q.popleft()
+        for nei in adj.get(node, ()):
+            if nei == target:
+                return dist + 1
+            if nei not in visited:
+                visited.add(nei)
+                q.append((nei, dist + 1))
+    return -1
+
+graph = {
+    "S": ["S", "A", "A", "B"],  # includes self-loop and parallel edge
+    "A": ["D"],
+    "B": ["C"],
+    "C": ["D"],
+    "D": ["T"],
+}
+print("Shortest S -> T:", shortest_path_unweighted(graph, "S", "T"))
+print("Shortest S -> S:", shortest_path_unweighted(graph, "S", "S"))
+print("Shortest T -> S:", shortest_path_unweighted(graph, "T", "S"))
+#+END_SRC
+
+#+RESULTS:
+: Shortest S -> T: 3
+: Shortest S -> S: 0
+: Shortest T -> S: -1
+
+What to say in an interview: "Since every edge has equal cost 1, BFS explores nodes in non-decreasing order of distance. The first time we see the target is guaranteed optimal, and the traversal is =O(V + E)= time and =O(V)= space."
+
+** Iterative DFS for connected components
+
+When you do NOT need shortest paths—only reachability, counting connected components, flood fill, or finding island sizes—DFS is often cleaner. In Python, default recursion depth is only 1,000, so an explicit stack (=list=) on a large 2D grid avoids =RecursionError= without touching =sys.setrecursionlimit=.
+
+Here is the classic Number of Islands problem with iterative DFS. Always guard against empty grids and wrap your traversal in an outer loop over every cell to handle disconnected components.
+
+#+BEGIN_SRC python
+DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+
+def num_islands(grid):
+    if not grid or not grid[0]:
+        return 0
+    rows, cols = len(grid), len(grid[0])
+    visited = set()
+    islands = 0
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] != "1" or (r, c) in visited:
+                continue
+            islands += 1
+            stack = [(r, c)]
+            visited.add((r, c))
+            while stack:
+                cr, cc = stack.pop()
+                for dr, dc in DIRS:
+                    nr, nc = cr + dr, cc + dc
+                    if (
+                        0 <= nr < rows
+                        and 0 <= nc < cols
+                        and grid[nr][nc] == "1"
+                        and (nr, nc) not in visited
+                    ):
+                        visited.add((nr, nc))
+                        stack.append((nr, nc))
+    return islands
+
+ocean = [
+    ["1", "1", "0", "0", "0"],
+    ["1", "1", "0", "0", "0"],
+    ["0", "0", "1", "0", "0"],
+    ["0", "0", "0", "1", "1"],
+]
+print("Islands:", num_islands(ocean))
+print("Empty grid:", num_islands([]))
+#+END_SRC
+
+#+RESULTS:
+: Islands: 3
+: Empty grid: 0
+
+** Bipartite check: 2-coloring with BFS
+
+A graph is *bipartite* if you can split all its vertices into two groups (colors 0 and 1) such that every edge connects a vertex in group 0 to a vertex in group 1—equivalently, the graph contains no odd-length cycles. This pattern hides behind prompts like "Is Graph Bipartite?" and "Possible Bipartition" (splitting people who dislike each other into two teams).
+
+Run BFS from every uncolored node (so disconnected components are never missed). Assign the start node color 0, and whenever you cross an edge =(u, v)=, assign =v= the opposite color =1 - color[u]=. If =v= already has the *same* color as =u=, you just found an odd cycle (or a self-loop), so return =False=.
+
+#+BEGIN_SRC diagram
+Even cycle (bipartite):         Odd cycle (NOT bipartite):
+
+   0 [A] --- 1 [B]                 0 [A] --- 1 [B]
+     |         |                      \     /
+   3 [B] --- 2 [A]                     2 [?]  <- conflicts with both!
+#+END_SRC
+
+#+BEGIN_SRC python
+from collections import deque
+
+def is_bipartite(n, adj):
+    color = [-1] * n
+    for start in range(n):
+        if color[start] != -1:
+            continue
+        color[start] = 0
+        q = deque([start])
+        while q:
+            u = q.popleft()
+            for v in adj.get(u, ()):
+                if color[v] == -1:
+                    color[v] = 1 - color[u]
+                    q.append(v)
+                elif color[v] == color[u]:
+                    return False
+    return True
+
+even_cycle = {0: [1, 3], 1: [0, 2], 2: [1, 3], 3: [2, 0]}
+disconnected_odd = {0: [1], 1: [0], 2: [3, 4], 3: [2, 4], 4: [2, 3]}
+self_loop = {0: [0]}
+print("4-cycle bipartite?", is_bipartite(4, even_cycle))
+print("Disconnected odd cycle?", is_bipartite(5, disconnected_odd))
+print("Self-loop bipartite?", is_bipartite(1, self_loop))
+print("Empty graph bipartite?", is_bipartite(0, {}))
+#+END_SRC
+
+#+RESULTS:
+: 4-cycle bipartite? True
+: Disconnected odd cycle? False
+: Self-loop bipartite? False
+: Empty graph bipartite? True
+
+What to say in an interview: "Checking bipartiteness is equivalent to 2-coloring every connected component with BFS. If any edge connects two nodes of the same color, an odd cycle exists and no valid partition is possible. That runs in =O(V + E)= time and =O(V)= space."
+
+* Multi-source BFS: one wave from every start
+
+Suppose you have a grid with multiple rotting oranges (value 2), fresh oranges (value 1), and empty cells (value 0). Every minute, any fresh orange adjacent to a rotten orange becomes rotten. How many minutes until no fresh oranges remain?
+
+The trap is thinking "I should run BFS from each fresh orange to find its nearest rotten orange" or "I should run BFS from each rotten orange and take the minimum." Both approaches repeat work and cost =O(K * R * C)= time.
+
+The insight is pure elegance: imagine a virtual super-source node connected to *every* initially rotten orange with a 0-cost edge. Seeding the queue with *all* rotten oranges at distance 0 runs a single BFS whose wavefronts expand simultaneously from every source! The first wavefront to touch a fresh orange is automatically the closest one, and the total runtime is a single =O(R * C)= pass.
+
+#+BEGIN_SRC diagram
+Virtual super-source intuition:
+
+           [Super-Source]
+            /          \
+         (d=0)        (d=0)
+          v            v
+        Rotten1      Rotten2
+         /   \          |
+      (d=1) (d=1)     (d=1)
+       v      v         v
+     Fresh  Fresh     Fresh
+#+END_SRC
+
+This exact same trick solves "distance to nearest 0 in a binary matrix," "Walls and Gates" (distance to nearest exit), and "Map of Highest Peak."
+
+#+BEGIN_SRC python
+from collections import deque
+
+DIRS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+
+def oranges_rotting(grid):
+    if not grid or not grid[0]:
+        return 0
     rows, cols = len(grid), len(grid[0])
     q = deque()
     fresh = 0
+
     for r in range(rows):
         for c in range(cols):
             if grid[r][c] == 2:
                 q.append((r, c, 0))
             elif grid[r][c] == 1:
                 fresh += 1
+
+    if fresh == 0:
+        return 0
+
     minutes = 0
+    visited = {(r, c) for r, c, _ in q}
+
     while q:
-        r, c, minute = q.popleft()
-        minutes = max(minutes, minute)
-        for nr, nc in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
-            if 0 <= nr < rows and 0 <= nc < cols and grid[nr][nc] == 1:
-                grid[nr][nc] = 2
+        r, c, t = q.popleft()
+        minutes = max(minutes, t)
+        for dr, dc in DIRS:
+            nr, nc = r + dr, c + dc
+            if (
+                0 <= nr < rows
+                and 0 <= nc < cols
+                and grid[nr][nc] == 1
+                and (nr, nc) not in visited
+            ):
+                visited.add((nr, nc))
                 fresh -= 1
-                q.append((nr, nc, minute + 1))
-    return -1 if fresh else minutes
+                q.append((nr, nc, t + 1))
 
+    return minutes if fresh == 0 else -1
 
-def zero_one_bfs(adj, source, n):
-    """Edge weights are 0 or 1: weight 0 goes to the front, 1 to the back."""
-    INF = float('inf')
-    dist = [INF] * n
-    dist[source] = 0
-    q = deque([(0, source)])
-    pushes = 1
-    while q:
-        d, u = q.popleft()
-        if d != dist[u]:
-            continue                      # stale copy of an improved vertex
-        for v, w in adj[u]:
-            candidate = d + w
-            if candidate < dist[v]:
-                dist[v] = candidate
-                if w == 0:
-                    q.appendleft((candidate, v))   # same distance as u
-                else:
-                    q.append((candidate, v))       # one level later
-                pushes += 1
-    return dist, pushes
-
-
-assert rotting_time([[2, 1, 1], [1, 1, 0], [0, 1, 1]]) == 4
-assert rotting_time([[2, 1, 1], [0, 1, 1], [1, 0, 1]]) == -1
-assert rotting_time([[0, 2]]) == 0
-assert rotting_time([[1]]) == -1
-assert rotting_time([[2, 2], [2, 2]]) == 0
-
-# 0 -> 1 costs 1, but 0 -> 2 -> 1 costs 0: vertex 1 is improved after it
-# was already queued, leaving one stale entry.
-adj01 = [
-    [(1, 1), (2, 0)],
-    [],
-    [(1, 0)],
+box1 = [
+    [2, 1, 1],
+    [1, 1, 0],
+    [0, 1, 1],
 ]
-dist, pushes = zero_one_bfs(adj01, 0, 3)
-assert dist == [0, 0, 0]
-assert pushes == 4                        # 3 vertices, one stale copy
-
-print('rotting minutes:', rotting_time([[2, 1, 1], [1, 1, 0], [0, 1, 1]]))
-print('unreachable fresh cell:', -1)
-print('0-1 distances:', dist)
-print('queue pushes for 3 vertices:', pushes, '(one stale copy skipped)')
-print('all 7 checks passed')
+box2 = [
+    [2, 1, 1],
+    [0, 1, 1],
+    [1, 0, 1],
+]
+print("Box 1 minutes:", oranges_rotting(box1))
+print("Box 2 minutes:", oranges_rotting(box2))
+print("Empty grid:", oranges_rotting([]))
 #+END_SRC
+
 #+RESULTS:
-: rotting minutes: 4
-: unreachable fresh cell: -1
-: 0-1 distances: [0, 0, 0]
-: queue pushes for 3 vertices: 4 (one stale copy skipped)
-: all 7 checks passed
+: Box 1 minutes: 4
+: Box 2 minutes: -1
+: Empty grid: 0
 
-=rotting_time= mutates its argument; copy at the boundary or document it.
+What to say in an interview: "Instead of running a separate BFS from every cell, I will seed the queue with all starting sources at distance 0. That simulates a single multi-source wavefront in =O(R * C)= time and =O(R * C)= space."
 
-* DFS, colors, cycles, components, and bipartiteness
+* 0-1 BFS: O(V + E) shortest paths with a deque
 
-DFS is the template for structure. Color each vertex white before it is entered, gray while its subtree is active, and black when finished. A directed cycle exists exactly when DFS finds an edge to a gray vertex; an edge to black is harmless. If a cycle exists, its first vertex entered stays gray while DFS walks the rest, so closing it means seeing gray. An edge to black means that subtree finished first, which cannot happen on a cycle through the current path. The self-loop is the smallest example. The naive test removes each edge and checks reachability, =O(E (V + E))=; the color pass is =O(V + E)=.
+What if every edge has weight either *0* or *1*? Classic examples include:
 
-For an undirected graph the parent edge is not a cycle, so skip the parent and report a cycle on any other visited neighbor. Copy-pasting the directed version fails exactly here.
+- Minimum obstacles to remove to reach the bottom-right corner (empty cell costs 0, obstacle costs 1).
+- Minimum direction-sign flips to make a valid path in a grid (following the arrow costs 0, changing the arrow costs 1).
 
-Components are an outer loop over unvisited vertices plus a DFS or BFS from each. Bipartiteness is a BFS with two colors: every edge must connect opposite colors, and an odd cycle makes the two requirements collide. Conversely, with no odd cycle, color each vertex by its BFS distance parity; any edge inside one class would close an odd cycle, so every edge joins opposite classes. Color each component separately.
+You *could* run Dijkstra's algorithm in =O((V + E) log V)=. You can do better! Standard BFS keeps a queue whose elements are sorted in non-decreasing order of distance. When edge weights are only 0 or 1, you can preserve that exact sorted invariant with a double-ended queue (=deque=):
+
+- If a neighbor is reached via a *0-weight* edge, its distance is still =d=, so push it to the *front* with =appendleft=.
+- If a neighbor is reached via a *1-weight* edge, its distance is =d + 1=, so push it to the *back* with =append=.
+
+#+BEGIN_SRC diagram
+Deque invariant at distance d:
+
+  appendleft (weight 0)                  append (weight 1)
+         |                                       |
+         v                                       v
+  +------+------+------+------+------+------+------+
+  |  d   |  d   |  d   | d+1  | d+1  | d+1  | d+1  |
+  +------+------+------+------+------+------+------+
+    ^
+    popleft always gives the smallest distance!
+#+END_SRC
+
+At every moment, the deque contains at most two distance values: =d= on the left and =d + 1= on the right. No heap, no =log V= factor—pure =O(V + E)= time.
+
+Note one subtle difference from unweighted BFS: a node might first be discovered at distance =d + 1= via a 1-edge and later improved to distance =d= via a 0-edge. Maintain a =dist= array initialized to =float("inf")= and relax whenever =nd < dist[v]=. Tracking a =settled= array ensures that once a node is popped at its optimal distance, any stale copy left at the back of the deque is skipped without re-scanning its edges.
 
 #+BEGIN_SRC python
 from collections import deque
 
-WHITE, GRAY, BLACK = 0, 1, 2
+def zero_one_bfs(n, adj, start, target):
+    if n == 0 or not (0 <= start < n) or not (0 <= target < n):
+        return -1
+    dist = [float("inf")] * n
+    settled = [False] * n
+    dist[start] = 0
+    dq = deque([start])
 
-
-def directed_cycle(adj):
-    """Gray edge = edge back to the active recursion stack = cycle."""
-    color = {u: WHITE for u in adj}
-
-    def visit(u):
-        color[u] = GRAY
-        for v in adj[u]:
-            if color[v] == GRAY:
-                return True
-            if color[v] == WHITE and visit(v):
-                return True
-        color[u] = BLACK
-        return False
-
-    return any(color[u] == WHITE and visit(u) for u in sorted(adj))
-
-
-def undirected_cycle(adj):
-    """A visited neighbor that is not the parent closes a cycle."""
-    seen = set()
-
-    def visit(u, parent):
-        seen.add(u)
-        for v in adj[u]:
-            if v == parent:
-                continue
-            if v in seen or visit(v, u):
-                return True
-        return False
-
-    return any(u not in seen and visit(u, None) for u in sorted(adj))
-
-
-def components(adj):
-    seen = set()
-    count = 0
-    for start in sorted(adj):
-        if start in seen:
+    while dq:
+        u = dq.popleft()
+        if settled[u]:
             continue
-        count += 1
-        stack = [start]
-        seen.add(start)
-        while stack:
-            u = stack.pop()
-            for v in adj[u]:
-                if v not in seen:
-                    seen.add(v)
-                    stack.append(v)
-    return count
+        settled[u] = True
+        if u == target:
+            return dist[u]
+        for v, w in adj.get(u, ()):
+            nd = dist[u] + w
+            if nd < dist[v]:
+                dist[v] = nd
+                if w == 0:
+                    dq.appendleft(v)
+                else:
+                    dq.append(v)
+    return -1
 
-
-def bipartite(adj):
-    color = {}
-    for start in sorted(adj):
-        if start in color:
-            continue
-        color[start] = 0
-        q = deque([start])
-        while q:
-            u = q.popleft()
-            for v in adj[u]:
-                if v not in color:
-                    color[v] = color[u] ^ 1
-                    q.append(v)
-                elif color[v] == color[u]:
-                    return False
-    return True
-
-
-directed = {'a': ['b'], 'b': ['c'], 'c': ['a'], 'd': ['c']}
-dag = {'a': ['b', 'c'], 'b': ['d'], 'c': ['d'], 'd': []}
-self_loop = {'x': ['x']}
-triangle = {'a': ['b', 'c'], 'b': ['a', 'c'], 'c': ['a', 'b']}
-path = {'a': ['b'], 'b': ['a', 'c'], 'c': ['b']}
-
-assert directed_cycle(directed)
-assert not directed_cycle(dag)
-assert directed_cycle(self_loop)
-assert undirected_cycle(triangle)
-assert not undirected_cycle(path)
-assert not undirected_cycle({'a': ['b'], 'b': ['a']})
-assert components({'a': ['b'], 'b': ['a'], 'c': [], 'd': ['e'], 'e': ['d']}) == 3
-assert bipartite({'a': ['b'], 'b': ['a', 'c'], 'c': ['b']})
-assert not bipartite(triangle)
-assert bipartite({'a': [], 'b': []})
-
-print('directed cycle / DAG / self-loop:',
-      directed_cycle(directed), directed_cycle(dag), directed_cycle(self_loop))
-print('undirected triangle / path:', undirected_cycle(triangle), undirected_cycle(path))
-print('components:', components({'a': ['b'], 'b': ['a'], 'c': [], 'd': ['e'], 'e': ['d']}))
-print('bipartite path / triangle:', bipartite({'a': ['b'], 'b': ['a', 'c'], 'c': ['b']}), bipartite(triangle))
-print('all 10 checks passed')
+# Graph: 0 -> 1 (cost 1), 0 -> 2 (cost 0), 2 -> 3 (cost 0), 3 -> 1 (cost 0), 1 -> 4 (cost 1)
+adj = {
+    0: [(1, 1), (2, 0)],
+    1: [(4, 1)],
+    2: [(3, 0)],
+    3: [(1, 0)],
+}
+print("0-1 BFS shortest 0 -> 4:", zero_one_bfs(5, adj, 0, 4))
+print("0-1 BFS unreachable 4 -> 0:", zero_one_bfs(5, adj, 4, 0))
 #+END_SRC
+
 #+RESULTS:
-: directed cycle / DAG / self-loop: True False True
-: undirected triangle / path: True False
-: components: 3
-: bipartite path / triangle: True False
-: all 10 checks passed
+: 0-1 BFS shortest 0 -> 4: 1
+: 0-1 BFS unreachable 4 -> 0: -1
 
-DFS recursion depth is the longest path, ~O(V)~. CPython's default limit is about 1000 frames, so a 1000-vertex chain already raises =RecursionError= and a 32 by 32 solid grid does too; use an explicit stack when the input is untrusted. Iterative post-order needs explicit enter and exit events, not a bare node list.
+Look at what happened to node 1: it was first pushed to the back with distance 1 (from =0 -> 1=), then later improved to distance 0 via =0 -> 2 -> 3 -> 1= and pushed to the *front*, so node 4 ended up at distance 1 instead of 2!
 
-* Topological order
+What to say in an interview: "Because edge weights are strictly 0 or 1, I can replace Dijkstra's heap with a deque: push 0-cost transitions to the front and 1-cost transitions to the back. That keeps the deque sorted by distance and drops the runtime from =O((V + E) log V)= to =O(V + E)=."
 
-The problem: order vertices so that every directed edge =u -> v= puts =u= before =v=. It exists exactly when the directed graph has no cycle. Kahn repeatedly removes a vertex with indegree zero. The DFS version appends a vertex after its descendants finish and reverses the result.
+* Topological sort and cycle detection
 
-Kahn with a deque is =O(V + E)=. Replacing the deque with a heap gives the lexicographically smallest order: ~V~ pushes and pops and one inspection per edge make the exact cost ~O(V log V + E)~, and ~(V + E) log V~ is the safe bound to quote. That is the version to write when the interviewer says "deterministic output" or the problem compares strings. The DFS version is also =O(V + E)= and detects a cycle with a gray edge; Kahn detects it when fewer than =V= vertices come out.
+Whenever a problem mentions prerequisites, build order, task scheduling, or "A must happen before B," you are looking at a *Directed Acyclic Graph* (DAG). A topological order is a linear ordering of all nodes such that for every directed edge =u -> v=, node =u= appears before node =v=.
 
-If the output length is not =V=, a cycle blocked some vertices. Every edge must point forward in the output, which is the invariant both implementations must satisfy.
+A topological order exists *if and only if* the directed graph has no cycles. You should know three cycle-detection tools: Kahn's algorithm (BFS), iterative 3-color DFS (directed graphs), and parent-edge tracking (undirected graphs).
+
+** Kahn's algorithm (BFS with indegrees)
+
+The intuition is wonderfully concrete: count how many prerequisites (~indegree~) each course has. Any course with ~indegree == 0~ has no remaining prerequisites, so you can take it right now! When you finish a course, cross it off and decrement the ~indegree~ of every course that depended on it. Whenever a course's ~indegree~ hits 0, push it to the queue.
+
+At the end, check how many courses you finished. If ~len(order) < n~, the remaining courses are all waiting on each other—meaning there is a cycle! Kahn's is iterative (zero recursion-depth risk) and naturally handles disconnected graphs, self-loops, and parallel prerequisite edges.
+
+#+BEGIN_SRC diagram
+Course DAG (edge u -> v means u must be taken before v):
+
+   0 (in=0) ---> 1 (in=1) ---> 3 (in=2)
+     \                         ^
+      +--------> 2 (in=1) ----+
+
+Step 1: queue=[0]       pop 0 -> indegree[1]=0, indegree[2]=0
+Step 2: queue=[1, 2]    pop 1 -> indegree[3]=1
+Step 3: queue=[2]       pop 2 -> indegree[3]=0 -> push 3
+Step 4: queue=[3]       pop 3 -> order = [0, 1, 2, 3] (all 4 nodes!)
+#+END_SRC
 
 #+BEGIN_SRC python
-import heapq
+from collections import deque
 
+def topo_sort_kahn(n, prerequisites):
+    adj = [[] for _ in range(n)]
+    indegree = [0] * n
+    for course, prereq in prerequisites:
+        adj[prereq].append(course)
+        indegree[course] += 1
 
-def topo_kahn(adj):
-    """Indegree queue; a heap makes the output lexicographically smallest."""
-    indegree = {u: 0 for u in adj}
-    for u in adj:
-        for v in adj[u]:
-            indegree[v] += 1
-    ready = [u for u in adj if indegree[u] == 0]
-    heapq.heapify(ready)
+    q = deque([i for i in range(n) if indegree[i] == 0])
     order = []
-    while ready:
-        u = heapq.heappop(ready)
+
+    while q:
+        u = q.popleft()
         order.append(u)
         for v in adj[u]:
             indegree[v] -= 1
             if indegree[v] == 0:
-                heapq.heappush(ready, v)
-    if len(order) != len(adj):
-        raise ValueError('graph has a cycle')
-    return order
+                q.append(v)
 
+    return order if len(order) == n else []
 
-def topo_dfs(adj):
-    """Post-order appended on black; reversing it puts every u before its v."""
-    color = {u: 0 for u in adj}       # 0 white, 1 gray, 2 black
-    order = []
-
-    def visit(u):
-        color[u] = 1
-        for v in sorted(adj[u]):
-            if color[v] == 1:
-                raise ValueError('graph has a cycle')
-            if color[v] == 0:
-                visit(v)
-        color[u] = 2
-        order.append(u)
-
-    for u in sorted(adj):
-        if color[u] == 0:
-            visit(u)
-    return order[::-1]
-
-
-def respects_edges(adj, order):
-    if len(order) != len(adj) or set(order) != set(adj):
-        return False
-    pos = {u: i for i, u in enumerate(order)}
-    return all(pos[u] < pos[v] for u in adj for v in adj[u])
-
-
-courses = {
-    'intro': ['algo', 'ethics'],
-    'algo': ['trees'],
-    'ethics': [],
-    'trees': ['graphs'],
-    'graphs': [],
-}
-kahn = topo_kahn(courses)
-dfs = topo_dfs(courses)
-assert kahn == ['intro', 'algo', 'ethics', 'trees', 'graphs']
-assert respects_edges(courses, kahn)
-assert respects_edges(courses, dfs)
-
-try:
-    topo_kahn({'a': ['b'], 'b': ['c'], 'c': ['a']})
-except ValueError as exc:
-    assert str(exc) == 'graph has a cycle'
-try:
-    topo_dfs({'a': ['b'], 'b': ['a']})
-except ValueError as exc:
-    assert str(exc) == 'graph has a cycle'
-
-assert topo_kahn({'only': []}) == ['only']
-assert topo_kahn({'b': [], 'a': []}) == ['a', 'b']
-
-print('Kahn (heap):', ' '.join(kahn))
-print('DFS reverse post-order:', ' '.join(dfs))
-print('both respect every edge:', respects_edges(courses, kahn), respects_edges(courses, dfs))
-print('cycle rejected by both: True True')
-print('all 7 checks passed')
+print("Valid DAG (with parallel edge):", topo_sort_kahn(4, [(1, 0), (1, 0), (2, 0), (3, 1), (3, 2)]))
+print("Cyclic graph:", topo_sort_kahn(3, [(1, 0), (2, 1), (0, 2)]))
+print("Self-loop:", topo_sort_kahn(2, [(0, 0)]))
 #+END_SRC
+
 #+RESULTS:
-: Kahn (heap): intro algo ethics trees graphs
-: DFS reverse post-order: intro ethics algo trees graphs
-: both respect every edge: True True
-: cycle rejected by both: True True
-: all 7 checks passed
+: Valid DAG (with parallel edge): [0, 1, 2, 3]
+: Cyclic graph: []
+: Self-loop: []
 
-Both orders are correct: assert the edge invariant, not one hard-coded list.
+What to say in an interview: "I will use Kahn's algorithm: track each node's indegree, enqueue everything with indegree 0, and peel off nodes layer by layer. If I visit fewer than =n= nodes, the leftover nodes must contain a cycle. Total time and space are =O(V + E)=, and it is iterative so it never hits Python's recursion limit."
 
-* Union-find
+** Iterative 3-color DFS for directed cycle detection
 
-Union-find keeps disjoint sets under =find= (returns a representative) and =union= (merges two). Without compression, =find= can walk a chain of =n= parents. Path compression points every node on the search path at the root; path halving points each at its grandparent. Union by size attaches the smaller tree under the larger: a node's depth grows by one only when its root is attached under another root that is at least as large, so its set size doubles each time and depth stays at most ~log2 n~.
+Sometimes you want DFS instead of BFS (for example, when you need to reconstruct the exact cycle or compute DP values on a DAG). Here is the classic trap: in a *directed* graph, a 2-state =visited= set *fails*!
 
-The =O(alpha(n))= cost is amortized: one =find= can still walk ~log n~ links; halving rewires only the path it walks, so the bound is amortized over many finds. ~m~ operations cost ~O(m * alpha(n))~, where =alpha= is the inverse Ackermann function. cp-algorithms notes that =alpha(n)= is at most 4 below roughly =10^600=, so for interviews it is constant. Union by size without compression is =O(log n)= per operation, the version to use if you want the bound without the caveat.
+#+BEGIN_SRC diagram
+Why 2-state visited FAILS on a directed DAG:
 
-Kruskal's algorithm sorts the edges by weight and unions the endpoints of each edge that does not create a cycle. Sorting dominates: =O(E log E)=. The greedy choice is safe by the cut property: when the endpoints are in different components, that edge is the lightest crossing the cut between its component and the rest, because every lighter edge was processed earlier; if a lighter edge crosses this cut, its endpoints were in different components then (components only merge), so it was unioned and cannot still cross. Every MST must contain a lightest edge across every cut. The component count after the loop tells you whether the graph is connected.
+   Diamond DAG (NO cycle)            True Directed Cycle
+       0                                   0
+      / \                                  |
+     v   v                                 v
+     1   2                                 1 ---> 2
+      \ /                                  ^      |
+       v                                   +------+
+       3
+
+In the diamond: DFS visits 0 -> 1 -> 3 (done), then 0 -> 2 -> 3.
+Seeing 3 again is a CROSS EDGE to a DONE node, NOT a cycle!
+A cycle only happens when you hit a node currently ON THE CALL STACK.
+#+END_SRC
+
+The fix is 3-color DFS:
+
+- =0= (white, unvisited): never touched yet.
+- =1= (gray, visiting): currently on the active path. Seeing a =1= means a back edge—a true cycle!
+- =2= (black, done): completely explored and verified cycle-free. Seeing a =2= is safe to skip.
+
+To stay safe on deep chains (where recursive DFS crashes past Python's 1,000-frame limit), use an explicit stack storing =(node, exiting)= markers:
+
+#+BEGIN_SRC python
+def has_directed_cycle(n, edges):
+    adj = [[] for _ in range(n)]
+    for u, v in edges:
+        adj[u].append(v)
+
+    state = [0] * n  # 0=unvisited, 1=visiting, 2=done
+
+    for start in range(n):
+        if state[start] != 0:
+            continue
+        stack = [(start, False)]
+        while stack:
+            u, exiting = stack.pop()
+            if exiting:
+                state[u] = 2
+                continue
+            if state[u] != 0:
+                continue
+            state[u] = 1
+            stack.append((u, True))
+            for v in adj[u]:
+                if state[v] == 1:
+                    return True
+                if state[v] == 0:
+                    stack.append((v, False))
+    return False
+
+diamond_dag = [(0, 1), (0, 2), (1, 3), (2, 3)]
+cyclic = [(0, 1), (1, 2), (2, 1)]
+self_loop = [(1, 1)]
+deep_chain = [(i, i + 1) for i in range(1999)]
+print("Diamond DAG has cycle?", has_directed_cycle(4, diamond_dag))
+print("Cyclic graph has cycle?", has_directed_cycle(3, cyclic))
+print("Self-loop has cycle?", has_directed_cycle(2, self_loop))
+print("2000-node chain has cycle?", has_directed_cycle(2000, deep_chain))
+#+END_SRC
+
+#+RESULTS:
+: Diamond DAG has cycle? False
+: Cyclic graph has cycle? True
+: Self-loop has cycle? True
+: 2000-node chain has cycle? False
+
+Notice how the outer loop checks every node =0 .. n - 1=, catching cycles in disconnected components, and the explicit stack handles a 2,000-node chain without hitting =RecursionError=.
+
+** Undirected cycle detection: parent tracking (and the parallel-edge trap)
+
+In an *undirected* graph, every edge ={u, v}= is stored in both directions, so DFS immediately sees the vertex it just came from. A 2-state =visited= array works—as long as you ignore the edge you just walked across.
+
+Watch out for a subtle edge case: if you only track ~parent_node~ and skip ~if v == parent_node: continue~, you will *miss parallel edges* (two distinct edges between ~u~ and ~v~ form a 2-cycle!). Tracking ~parent_edge_id~ instead of ~parent_node~ (or simply using Union-Find) handles simple graphs, parallel edges, and self-loops cleanly:
+
+#+BEGIN_SRC python
+def has_undirected_cycle(n, edges):
+    adj = [[] for _ in range(n)]
+    for edge_id, (u, v) in enumerate(edges):
+        if u == v:
+            return True  # self-loop is an immediate cycle
+        adj[u].append((v, edge_id))
+        adj[v].append((u, edge_id))
+
+    visited = [False] * n
+    for start in range(n):
+        if visited[start]:
+            continue
+        stack = [(start, -1)]
+        visited[start] = True
+        while stack:
+            u, parent_edge = stack.pop()
+            for v, edge_id in adj[u]:
+                if edge_id == parent_edge:
+                    continue
+                if visited[v]:
+                    return True
+                visited[v] = True
+                stack.append((v, edge_id))
+    return False
+
+print("Tree has cycle?", has_undirected_cycle(4, [(0, 1), (1, 2), (1, 3)]))
+print("Parallel edges have cycle?", has_undirected_cycle(2, [(0, 1), (0, 1)]))
+print("Disconnected triangle?", has_undirected_cycle(5, [(2, 3), (3, 4), (4, 2)]))
+#+END_SRC
+
+#+RESULTS:
+: Tree has cycle? False
+: Parallel edges have cycle? True
+: Disconnected triangle? True
+
+* Union-Find (Disjoint Set Union) and MSTs
+
+Suppose edges arrive one by one (or you are merging accounts, checking redundant connections, or building a Minimum Spanning Tree). Running BFS or DFS after every new edge would cost =O(E * (V + E))=.
+
+Union-Find (Disjoint Set Union, or DSU) maintains a forest of trees where each tree represents a connected component and its root is the component's ID. Two tiny optimizations make both =find= and =union= run in amortized =O(alpha(n))= time—the inverse Ackermann function, which is at most 4 for any input size in the observable universe:
+
+- *Path compression*: during =find(x)=, point every node along the path directly to the root so future lookups take 1 hop.
+- *Union by size* (or rank): always attach the smaller tree under the larger tree's root so trees stay shallow.
+
+#+BEGIN_SRC diagram
+Path compression during find(4):
+
+   BEFORE find(4):              AFTER find(4):
+
+         0                            0
+         |                       /  /  \  \
+         1                      1  2    3  4
+         |
+         2
+         |
+         3
+         |
+         4
+#+END_SRC
+
+Union-Find also unlocks *Kruskal's Minimum Spanning Tree (MST)*: sort all undirected weighted edges from cheapest to most expensive (=O(E log E)=), and iterate through them. For each edge =(w, u, v)=, call =union(u, v)=. If it returns =True= (they were in different components), include the edge in the MST; if =False=, adding it would create a cycle (including self-loops and heavier parallel edges), so skip it. Stop once you have added =n - 1= edges—and ALWAYS check that you actually reached =n - 1= edges, because a disconnected graph has no spanning tree!
+
+When should you pick *Kruskal* vs *Prim*? Use Kruskal (=O(E log E)=) when you are given an edge list or a sparse graph. Use *Prim's algorithm* (=O((V + E) log V)= with a min-heap, growing one tree outward from a start node just like Dijkstra) when you already have an adjacency list or need a dense-graph matrix MST (=O(V * V)= without a heap).
 
 #+BEGIN_SRC python
 class DSU:
@@ -588,10 +661,14 @@ class DSU:
         self.components = n
 
     def find(self, x):
-        while self.parent[x] != x:
-            self.parent[x] = self.parent[self.parent[x]]   # path halving
-            x = self.parent[x]
-        return x
+        root = x
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[x] != root:
+            nxt = self.parent[x]
+            self.parent[x] = root
+            x = nxt
+        return root
 
     def union(self, a, b):
         ra, rb = self.find(a), self.find(b)
@@ -604,308 +681,240 @@ class DSU:
         self.components -= 1
         return True
 
-
-def kruskal(n, edges):
-    """edges are (weight, u, v); sort once, then union if endpoints differ."""
+def kruskal_mst(n, weighted_edges):
+    if n == 0:
+        return 0, []
     dsu = DSU(n)
-    total = 0
+    mst_cost = 0
     chosen = []
-    for weight, u, v in sorted(edges):
+    for w, u, v in sorted(weighted_edges):
         if dsu.union(u, v):
-            total += weight
-            chosen.append((weight, u, v))
+            mst_cost += w
+            chosen.append((u, v, w))
             if len(chosen) == n - 1:
                 break
-    if dsu.components != 1:
-        raise ValueError('graph is disconnected')
-    return total, chosen
+    if len(chosen) != n - 1:
+        return None, []  # graph is disconnected: no spanning tree exists
+    return mst_cost, chosen
 
-
-dsu = DSU(6)
-assert dsu.union(0, 1) and dsu.union(1, 2) and dsu.union(4, 5)
-assert not dsu.union(0, 2)                 # already connected
-assert dsu.components == 3
-assert dsu.find(0) == dsu.find(2) and dsu.find(3) == 3
-assert dsu.find(0) != dsu.find(3)
-
-edges = [
-    (1, 0, 1), (4, 0, 2), (3, 1, 2),
-    (2, 1, 3), (5, 2, 3), (7, 3, 4),
-]
-total, chosen = kruskal(5, edges)
-assert total == 13
-assert chosen == [(1, 0, 1), (2, 1, 3), (3, 1, 2), (7, 3, 4)]
-
-try:
-    kruskal(4, [(1, 0, 1), (2, 2, 3)])
-except ValueError as exc:
-    assert str(exc) == 'graph is disconnected'
-
-print('components after 3 unions:', dsu.components)
-print('find(0) == find(2):', dsu.find(0) == dsu.find(2))
-print('MST weight:', total, '| edges:', chosen)
-print('all 8 checks passed')
+edges = [(4, 0, 1), (1, 0, 2), (2, 2, 1), (5, 1, 3), (3, 2, 3), (0, 1, 1), (9, 0, 2)]
+cost, chosen = kruskal_mst(4, edges)
+print("Connected MST cost:", cost, "edges:", chosen)
+print("Disconnected MST:", kruskal_mst(4, [(1, 0, 1), (2, 2, 3)]))
+print("Single node MST:", kruskal_mst(1, []))
 #+END_SRC
+
 #+RESULTS:
-: components after 3 unions: 3
-: find(0) == find(2): True
-: MST weight: 13 | edges: [(1, 0, 1), (2, 1, 3), (3, 1, 2), (7, 3, 4)]
-: all 8 checks passed
+: Connected MST cost: 6 edges: [(0, 2, 1), (2, 1, 2), (2, 3, 3)]
+: Disconnected MST: (None, [])
+: Single node MST: (0, [])
 
-The bug to avoid is comparing ~parent[a] == parent[b]~ instead of ~find(a) == find(b)~. Two nodes can share a direct parent without being in the same set after a later union. Always call =find= on both sides, including inside =union=.
+Using iterative path compression in =find= keeps it fast and avoids recursion limits.
 
-* Dijkstra and Bellman-Ford
+What to say in an interview: "For dynamic connectivity, Union-Find with path compression and union by size gives amortized =O(alpha(V))= per operation. For Kruskal's MST, sorting the edges dominates at =O(E log E)=, and I will verify we picked =n - 1= edges so disconnected graphs are detected."
 
-Dijkstra computes single-source shortest paths when every edge weight is non-negative. The heap stores =(distance, vertex)=; popping the smallest entry finalizes that vertex because no later path can be shorter. The stale-entry check ~if d != dist[u]: continue~ discards older heap entries after a better path was found.
+* Shortest paths: Dijkstra and Bellman-Ford
 
-The proof to say in the interview: when ~u~ is popped, ~d~ is the smallest key in the heap. Any other path to ~u~ has a first vertex ~y~ outside the settled set. Because ~y~ is unsettled, its pending key ~dist[y]~ is at least ~d~; the prefix to ~y~ costs at least ~dist[y]~, and the rest adds non-negative weights, so the whole path costs at least ~d~. No shorter path exists, and ~u~ is safe to settle. This is the only place the proof uses ~w >= 0~. In the block, ~a -> b~ is 1, ~a -> c~ is 2, and ~c -> b~ is −2, so the heap pops ~a(0)~, ~b(1)~, ~c(2)~ and ~b~ stays at 1 when the true distance is 0.
+When edges have arbitrary *non-negative* weights (like travel time, network latency, or toll cost), BFS no longer works because a 3-hop path of total cost 3 (1 + 1 + 1) beats a 1-hop path of cost 10.
 
-Reconstruct paths with a parent map, as in BFS. Time is =O((V + E) log V)= with a binary heap and =O(V + E)= space. A negative cycle makes the answer undefined; Bellman-Ford is the tool for that case.
+** Dijkstra's algorithm (non-negative weights)
 
-Bellman-Ford relaxes every edge =V - 1= times and detects a negative cycle if a further pass still improves a distance. A shortest path with no negative cycle can be taken simple, since a repeated vertex encloses a cycle of weight >= 0 you can cut, so it has at most ~V - 1~ edges, and pass ~k~ leaves all shortest paths of at most ~k~ edges. It is =O(V E)=; SPFA is a queue optimization with a bad worst case, so do not present it as a guaranteed improvement.
+Dijkstra's algorithm replaces the FIFO queue with a min-heap (=heapq=) ordered by cumulative distance =(dist, node)=. Every time you pop the smallest-distance unsettled node =u=, its distance is permanently locked in—as long as all edge weights are non-negative, no future detour can ever lower it.
+
+Python's =heapq= does not support a =decrease_key= operation, so we use *lazy deletion*: whenever we find a shorter path to =v=, we update =dist[v]= and push the new =(nd, v)= onto the heap. Later, when an older, worse =(d, u)= pops out, one guard line skips it: =if d > dist[u]: continue=. If you only need the shortest path to a single =target=, you may exit early right *after* popping =target= (never when pushing it!).
+
+#+BEGIN_SRC diagram
+Weighted graph (source = 0, node 4 is isolated):
+
+       (4)
+   0 ------> 1 ------> 3        4 (unreachable)
+   |         ^    (1)
+(1)|      (2)|
+   v         |
+   2 --------+
+
+Trace of min-heap pops:
+  1. pop (0, 0) -> relax 1 to 4, relax 2 to 1. heap: [(1,2), (4,1)]
+  2. pop (1, 2) -> relax 1 to 1+2=3!           heap: [(3,1), (4,1)]
+  3. pop (3, 1) -> relax 3 to 3+1=4.           heap: [(4,1), (4,3)]
+  4. pop (4, 1) -> 4 > dist[1]=3 -> STALE, skip!
+  5. pop (4, 3) -> done! Final dist = [0, 3, 1, 4, inf]
+#+END_SRC
+
+Each edge can push at most one entry onto the heap, so heap operations cost ~O(log E)~, which simplifies to ~O(log V)~ on simple graphs where ~E <= V * V~. Total runtime is ~O((V + E) log V)~ (note: saying ~O(E log V)~ ignores the ~O(V)~ initialization cost on disconnected graphs with ~E == 0~) and space is ~O(V + E)~.
 
 #+BEGIN_SRC python
 import heapq
 
+def dijkstra(n, adj, start):
+    dist = [float("inf")] * n
+    if n == 0 or not (0 <= start < n):
+        return dist, []
+    dist[start] = 0
+    heap = [(0, start)]
+    trace = []
 
-def dijkstra(adj, source):
-    """Non-negative weights: pop order is finalization order."""
-    dist = {u: float('inf') for u in adj}
-    parent = {u: None for u in adj}
-    dist[source] = 0
-    pq = [(0, source)]
-    done = set()
-    while pq:
-        d, u = heapq.heappop(pq)
-        if d != dist[u]:
-            continue                       # stale entry from an older, worse path
-        if u in done:
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d > dist[u]:
+            trace.append("skip stale (" + str(d) + ", " + str(u) + ")")
             continue
-        done.add(u)
-        for v, w in adj[u]:
-            if v in done:                  # settled; Dijkstra never reopens it
-                continue
-            candidate = d + w
-            if candidate < dist[v]:
-                dist[v] = candidate
-                parent[v] = u
-                heapq.heappush(pq, (candidate, v))
-    return dist, parent
-
-
-def path_to(parent, target):
-    path = []
-    while target is not None:
-        path.append(target)
-        target = parent[target]
-    return path[::-1]
-
+        trace.append("settle node " + str(u) + " at dist " + str(d))
+        for v, w in adj.get(u, ()):
+            nd = d + w
+            if nd < dist[v]:
+                dist[v] = nd
+                heapq.heappush(heap, (nd, v))
+    return dist, trace
 
 adj = {
-    'a': [('b', 7), ('c', 9), ('f', 14)],
-    'b': [('a', 7), ('c', 10), ('d', 15)],
-    'c': [('a', 9), ('b', 10), ('d', 11), ('f', 2)],
-    'd': [('b', 15), ('c', 11), ('e', 6)],
-    'e': [('d', 6), ('f', 9)],
-    'f': [('a', 14), ('c', 2), ('e', 9)],
+    0: [(1, 4), (1, 7), (2, 1)],  # includes parallel edge (0 -> 1, cost 7)
+    1: [(3, 1)],
+    2: [(1, 2)],
 }
-dist, parent = dijkstra(adj, 'a')
-assert dist == {'a': 0, 'b': 7, 'c': 9, 'd': 20, 'e': 20, 'f': 11}
-assert path_to(parent, 'e') == ['a', 'c', 'f', 'e']
-assert path_to(parent, 'a') == ['a']
-
-# One negative edge: a-c-b costs 0, but b was finalized at 1.
-neg = {'a': [('b', 1), ('c', 2)], 'b': [], 'c': [('b', -2)]}
-neg_dist, _ = dijkstra(neg, 'a')
-assert neg_dist['b'] == 1                  # wrong: true shortest is 0
-
-print('distances:', {k: dist[k] for k in 'abcdef'})
-print('path a->e:', ' -> '.join(path_to(parent, 'e')))
-print('negative edge: dijkstra b =', neg_dist['b'], '| true b = 0')
-print('all 5 checks passed')
+dist, trace = dijkstra(5, adj, 0)  # node 4 is unreachable
+for step in trace:
+    print(step)
+print("Final distances:", dist)
 #+END_SRC
+
 #+RESULTS:
-: distances: {'a': 0, 'b': 7, 'c': 9, 'd': 20, 'e': 20, 'f': 11}
-: path a->e: a -> c -> f -> e
-: negative edge: dijkstra b = 1 | true b = 0
-: all 5 checks passed
+: settle node 0 at dist 0
+: settle node 2 at dist 1
+: settle node 1 at dist 3
+: skip stale (4, 1)
+: settle node 3 at dist 4
+: Final distances: [0, 3, 1, 4, inf]
 
-The =done= set makes the negative-edge failure explicit: without it, a later relaxation can push a new heap entry and accidentally repair =b=; with it, a settled vertex is never reopened. If the graph has negative weights, switch algorithms instead of patching.
+** Why negative edges break Dijkstra—and how Bellman-Ford fixes it
 
-* Word ladder, cloning, and grids
+Interviewers love asking "What breaks if an edge has negative weight?" Explain *both* failure modes with this 3-node counterexample:
 
-Word ladder is BFS on an implicit graph whose vertices are strings and whose edges are one-letter mutations. Generate neighbors by replacing each position with each of 26 letters, =O(26 * L)= candidates per word, and keep the dictionary as a =set= for =O(1)= membership.
+#+BEGIN_SRC diagram
+Negative edge counterexample (start = A):
 
-Clone graph is DFS with a memo written before recursing, otherwise a cycle never terminates. A dictionary from old node to new node is the whole algorithm; the copy must share no node objects with the original.
+        (4)
+   A --------> B
+    \          ^
+  (5)\        / (-3)
+      v      /
+         C --+
 
-Grid BFS with obstacles is the same BFS as before: cells are nodes, four neighbors are edges, and ~#~ cells are removed. Mark at enqueue and return the distance when the goal is dequeued; on an unweighted graph you may also return when it is first discovered, because the first discovery is at the minimum distance.
+Dijkstra pops (0, A), pushes (4, B) and (5, C), then pops (4, B).
+  - With greedy lock-in (visited set or early exit on B): WRONG answer 4!
+  - Without lock-in (lazy re-expansion): re-pops B after C, which takes
+    EXPONENTIAL time on negative-edge gadgets and loops forever on
+    negative cycles!
+#+END_SRC
+
+Dijkstra's correctness and =O((V + E) log V)= bound both rely on monotonicity: once you pop the minimum distance, no later detour can improve it. A negative edge destroys that guarantee.
+
+When edges can have negative weights, use *Bellman-Ford* (~O(V * E)~ time, ~O(V)~ space). Because any simple shortest path has at most ~V - 1~ edges, relaxing every edge ~V - 1~ times guarantees optimal distances—as long as you guard ~if dist[u] != inf~ so unreachable nodes never relax. Run one extra (~V~-th) pass: if *any* edge still relaxes, a negative cycle is reachable from ~start~!
 
 #+BEGIN_SRC python
-from collections import deque
+def bellman_ford(n, edges, start):
+    dist = [float("inf")] * n
+    if n == 0 or not (0 <= start < n):
+        return dist, False
+    dist[start] = 0
 
+    for _ in range(n - 1):
+        updated = False
+        for u, v, w in edges:
+            if dist[u] != float("inf") and dist[u] + w < dist[v]:
+                dist[v] = dist[u] + w
+                updated = True
+        if not updated:
+            break
 
-def word_ladder(begin, end, words):
-    """BFS over one-letter mutations; the graph is implicit in the strings."""
-    if begin == end:
-        return 1
-    dictionary = set(words)
-    if end not in dictionary:
-        return 0
-    alphabet = 'abcdefghijklmnopqrstuvwxyz'
-    q = deque([(begin, 1)])
-    seen = {begin}
-    while q:
-        word, steps = q.popleft()
-        for i in range(len(word)):
-            for ch in alphabet:
-                nxt = word[:i] + ch + word[i + 1:]
-                if nxt in dictionary and nxt not in seen:
-                    if nxt == end:
-                        return steps + 1
-                    seen.add(nxt)
-                    q.append((nxt, steps + 1))
-    return 0
+    has_neg_cycle = False
+    for u, v, w in edges:
+        if dist[u] != float("inf") and dist[u] + w < dist[v]:
+            has_neg_cycle = True
+            break
 
+    return dist, has_neg_cycle
 
-class GNode:
-    __slots__ = ('val', 'neighbors')
-
-    def __init__(self, val, neighbors=None):
-        self.val = val
-        self.neighbors = neighbors if neighbors is not None else []
-
-
-def clone_graph(node):
-    """Memoize the copy before recursing, otherwise cycles never terminate."""
-    if node is None:
-        return None
-    copies = {}
-
-    def visit(u):
-        if u in copies:
-            return copies[u]
-        copy = GNode(u.val)
-        copies[u] = copy
-        for v in u.neighbors:
-            copy.neighbors.append(visit(v))
-        return copy
-
-    return visit(node)
-
-
-a = GNode('a')
-b = GNode('b')
-c = GNode('c')
-a.neighbors = [b, c]
-b.neighbors = [a]
-c.neighbors = [a, b]
-
-assert word_ladder('hit', 'cog', ['hot', 'dot', 'dog', 'lot', 'log', 'cog']) == 5
-assert word_ladder('hit', 'cog', ['hot', 'dot', 'dog', 'lot', 'log']) == 0
-assert word_ladder('hit', 'hit', []) == 1
-assert word_ladder('a', 'c', ['a', 'b', 'c']) == 2
-
-copy = clone_graph(a)
-assert copy is not a and copy.val == 'a'
-assert [n.val for n in copy.neighbors] == ['b', 'c']
-assert all(n is not original for n in copy.neighbors for original in (a, b, c))
-assert copy.neighbors[0].neighbors[0] is copy      # cycle preserved
-assert clone_graph(None) is None
-
-print('word ladder hit -> cog:', word_ladder('hit', 'cog', ['hot', 'dot', 'dog', 'lot', 'log', 'cog']))
-print('unreachable ladder:', 0)
-print('cloned values:', copy.val, [n.val for n in copy.neighbors],
-      '| cycle closed:', copy.neighbors[0].neighbors[0] is copy)
-print('all 9 checks passed')
+neg_edge_graph = [(0, 1, 4), (0, 2, 5), (2, 1, -3)]
+neg_cycle_graph = [(0, 1, 1), (1, 2, -2), (2, 1, -1)]
+print("Negative edge (A->C->B=2):", bellman_ford(3, neg_edge_graph, 0))
+print("Negative cycle detected:", bellman_ford(3, neg_cycle_graph, 0)[1])
 #+END_SRC
+
 #+RESULTS:
-: word ladder hit -> cog: 5
-: unreachable ladder: 0
-: cloned values: a ['b', 'c'] | cycle closed: True
-: all 9 checks passed
+: Negative edge (A->C->B=2): ([0, 2, 5], False)
+: Negative cycle detected: True
 
-#+BEGIN_SRC python
-from collections import deque
+What to say in an interview: "All edge weights are non-negative, so Dijkstra with a min-heap gives =O((V + E) log V)= time using lazy deletion (=if d > dist[u]: continue=). If negative weights were allowed, greedy lock-in breaks and I would switch to Bellman-Ford in =O(V * E)= time, using a =V=-th pass to detect reachable negative cycles."
 
+* Picking the right algorithm
 
-def grid_shortest(grid, start, goal):
-    """BFS on an implicit graph: cells are nodes, 4-neighbours are edges."""
-    rows, cols = len(grid), len(grid[0])
-    q = deque([(start, 0)])
-    seen = {start}
-    while q:
-        (r, c), steps = q.popleft()
-        if (r, c) == goal:
-            return steps
-        for nr, nc in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
-            if not (0 <= nr < rows and 0 <= nc < cols):
-                continue
-            if grid[nr][nc] == '#' or (nr, nc) in seen:
-                continue
-            seen.add((nr, nc))
-            q.append(((nr, nc), steps + 1))
-    return -1
+When you read a graph problem, pause for 30 seconds and classify it before coding.
 
+** Which graph algorithm do I pick?
 
-maze = [
-    list('S..#'),
-    list('.#..'),
-    list('...G'),
-]
-assert grid_shortest(maze, (0, 0), (2, 3)) == 5
-assert grid_shortest([list('S.G')], (0, 0), (0, 2)) == 2
-assert grid_shortest([list('S#G')], (0, 0), (0, 2)) == -1
-assert grid_shortest([list('S')], (0, 0), (0, 0)) == 0
-assert grid_shortest([list('SG')], (0, 0), (0, 1)) == 1
+| Problem signal | Algorithm | Time | Space |
+|----------------+-----------+------+-------|
+| Shortest path, unweighted (1 start) | BFS (=deque=) | O(V + E) | O(V) |
+| Distance to nearest of many starts | Multi-source BFS | O(V + E) | O(V) |
+| Shortest path, weights only 0 or 1 | 0-1 BFS (=deque=) | O(V + E) | O(V) |
+| Shortest path, non-negative weights | Dijkstra (=heapq=) | O((V + E) log V) | O(V + E) |
+| Shortest path, negative weights | Bellman-Ford | O(V * E) | O(V) |
+| Connected components, flood fill | Iterative DFS or BFS | O(V + E) | O(V) |
+| 2-coloring, odd cycle, team split | Bipartite BFS | O(V + E) | O(V) |
+| Dynamic connectivity (online unions) | Union-Find (DSU) | O((V + E) * alpha(V)) | O(V) |
+| Minimum Spanning Tree (edge list) | Kruskal + DSU | O(E log E) | O(V + E) |
+| Minimum Spanning Tree (adj list) | Prim (=heapq=) | O((V + E) log V) | O(V + E) |
+| Prerequisites, build order | Kahn's BFS topo sort | O(V + E) | O(V + E) |
+| Directed cycle detection (or DAG DP) | Iterative 3-color DFS | O(V + E) | O(V + E) |
+| Undirected cycle detection | DFS (parent edge) or DSU | O(V + E) | O(V + E) |
 
-print('maze shortest path:', grid_shortest(maze, (0, 0), (2, 3)))
-print('walled off:', grid_shortest([list('S#G')], (0, 0), (0, 2)))
-print('start is goal:', grid_shortest([list('S')], (0, 0), (0, 0)))
-print('all 5 checks passed')
-#+END_SRC
-#+RESULTS:
-: maze shortest path: 5
-: walled off: -1
-: start is goal: 0
-: all 5 checks passed
+** Thinking to Python
 
-Word ladder with all shortest paths is the follow-up: store a parent list per word, then DFS the parent DAG. Cloning with a queue is the iterative follow-up. Grid BFS with diagonal moves uses eight offsets, and the distance changes from Manhattan to Chebyshev; say which metric the problem uses.
-
-* Decision table
-
-| Question | Algorithm | Time |
-|----------+-----------+------|
-| Unweighted shortest path | BFS | O(V + E) |
-| Weights are 0 or 1 | 0-1 BFS with deque | O(V + E) |
-| Non-negative weights | Dijkstra with heap | O((V + E) log V) |
-| Negative weights, no negative cycle | Bellman-Ford | O(V E) |
-| Ordering constraints | topological sort | O(V + E) |
-| Lexicographic order | Kahn with heap | O((V + E) log V) |
-| Connectivity, merging sets | union-find | O((V + E) alpha(V)) |
-| Minimum spanning tree | Kruskal plus DSU | O(E log E) |
-| All paths, permutations, puzzles | DFS with backtracking | exponential |
+| When you think... | Write in Python... |
+|-------------------+--------------------|
+| Build an adjacency list fast | ~adj = defaultdict(list)~ |
+| Walk 4 neighbors on a grid | =for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):= |
+| Prevent BFS queue blowups | Mark =visited.add(nei)= immediately before =q.append(nei)= |
+| Seed all sources at distance 0 | ~q = deque((r, c, 0) for r, c in starts)~ |
+| Handle 0-cost vs 1-cost edge | =dq.appendleft(v)= for weight 0, =dq.append(v)= for weight 1 |
+| Skip stale Dijkstra heap entries | =if d > dist[u]: continue= |
+| Track directed DFS cycle states | ~state = [0] * n~ (0 unvisited, 1 visiting, 2 done) |
+| Peel zero-prerequisite nodes | ~q = deque(i for i in range(n) if indegree[i] == 0)~ |
+| Detect disconnected Kruskal MST | ~if len(chosen) != n - 1: return None~ |
+| Guard Bellman-Ford relaxation | ~if dist[u] != inf and dist[u] + w < dist[v]:~ |
 
 * Drill
 
-- *Clone graph*: given a node in a connected undirected graph, return a deep copy. Example: a triangle =1-2-3-1= must produce three new nodes with the same cycle. Constraints: up to 100 nodes. Time box 10 minutes.
-- *Network delay time*: given =n= nodes and directed weighted edges =(u, v, w)=, return the time for all nodes to receive a signal from node =k=, or =-1= if some node is unreachable. Example: ~n = 4~, edges =[[2,1,1],[2,3,1],[3,4,1]]=, ~k = 2~ gives 2. Time box 15 minutes.
-- *Redundant connection*: a graph started as a tree and one extra edge was added. Return the edge that can be removed. Example: edges =[[1,2],[1,3],[2,3]]= return =[2,3]=. Time box 12 minutes.
-- *Course schedule II*: return any valid order of =n= courses given prerequisite pairs, or an empty list if impossible. Example: ~n = 4~, prerequisites =[[1,0],[2,0],[3,1],[3,2]]= gives =[0,1,2,3]=. Time box 15 minutes.
-- *Pacific Atlantic water flow*: return cells from which water can reach both oceans, where water flows to equal-or-lower neighbors. Example: heights =[[1,2,2,3,5],[3,2,3,4,4],[2,4,5,3,1],[6,7,1,4,5],[5,1,1,2,4]]= returns =[[0,4],[1,3],[1,4],[2,2],[3,0],[3,1],[4,0]]=. Time box 20 minutes.
+Solve these four problems on a timer without looking at solutions. Before writing code, say your algorithm choice and complexity out loud.
+
+- *Word Ladder (20 min)*: Given =beginWord=, =endWord=, and a dictionary =wordList=, return the length of the shortest transformation sequence changing one letter at a time where every intermediate word is in =wordList= (or 0 if impossible). Think about how to build neighbors without comparing every pair of words in =O(N * N)=.
+- *Minimum Obstacle Removal to Reach Corner (20 min)*: Given an =m= by =n= binary grid where =0= is empty and =1= is an obstacle, return the minimum number of obstacles to remove to move from =(0, 0)= to =(m - 1, n - 1)=. Solve it in =O(m * n)= using 0-1 BFS, not Dijkstra.
+- *Course Schedule II (20 min)*: Given =numCourses= and pairs =[a, b]= meaning you must take =b= before =a=, return a valid ordering to finish all courses, or an empty list if a cycle makes it impossible. Implement Kahn's algorithm and verify your edge direction carefully.
+- *Network Delay Time (20 min)*: Given ~n~ nodes labeled ~1 .. n~, directed travel times ~(u, v, w)~ with ~w >= 0~, and a starting node ~k~, return the time for all ~n~ nodes to receive a signal (or ~-1~ if any node is unreachable). Watch for 1-indexed nodes and disconnected targets.
 
 * Interview notes
 
-What is tested: picking the template from the constraints, stating the invariant (FIFO distance order, gray edge, indegree zero, settled vertex), and surviving disconnected graphs, self-loops, duplicate edges, and a single vertex.
-
-The two most common self-inflicted bugs: marking visited at dequeue instead of enqueue, and copying the directed cycle check into an undirected graph without skipping the parent. A third is patching Dijkstra with a =done= flag instead of requiring non-negative weights.
-
-Follow-up after BFS: "Now the edges have weights of 0 and 1." The deque version wins on cost: the two-level invariant makes =popleft= a valid minimum in =O(V + E)=; Dijkstra also works but pays for a heap. After Dijkstra, expect "What if one weight is negative?" The answer is Bellman-Ford, and a negative cycle makes the shortest path undefined.
+- *Check disconnected graphs and empty inputs*: Never assume node 0 reaches everything, and always guard empty grids (~if not grid or not grid[0]:~) and ~n == 0~. For connected components, bipartite checks, cycle detection, and topological sort, iterate over every node ~0 .. n - 1~.
+- *Verify edge direction in prerequisites*: Does =[a, b]= mean =a -> b= or =b -> a=? Misreading this flips the entire graph. Draw a 2-node example with the interviewer before coding.
+- *Respect grid complexity notation*: On an ~R~ by ~C~ grid, ~V = R * C~ and ~E <= 4 * R * C~, so ~O(V + E)~ simplifies cleanly to ~O(R * C)~. Say ~O(R * C)~ rather than ~O(V + E)~ on grid problems.
+- *Avoid Python recursion limits*: Python's default stack limit is 1,000 frames. On a 100 by 100 snake-shaped grid or a 2,000-node DAG chain, recursive DFS crashes with =RecursionError=. Default to iterative DFS with an explicit list stack.
+- *Watch for self-loops and parallel edges*: Self-loops =(u, u)= immediately create a cycle (and make a graph non-bipartite). In undirected cycle detection, track =parent_edge_id= (not just =parent_node=) so parallel edges are caught. Parallel edges with different weights work automatically in Dijkstra with lazy deletion and in Kruskal's MST.
+- *Early exit in Dijkstra*: If you only need the shortest distance to one =target=, return =d= only when =target= is *popped* from the heap (after the =if d > dist[u]: continue= check), never when it is first pushed.
+- *Do not mutate the input grid silently*: Ask the interviewer if modifying the input grid in place to mark visited cells is allowed. If not, use a =visited= set or boolean 2D list.
 
 * Sources
 
 #+BEGIN_SRC text
+https://docs.python.org/3/library/collections.html
+https://docs.python.org/3/library/heapq.html
+https://cp-algorithms.com/graph/breadth-first-search.html
+https://cp-algorithms.com/graph/depth-first-search.html
+https://cp-algorithms.com/graph/bipartite-check.html
 https://cp-algorithms.com/graph/01_bfs.html
+https://cp-algorithms.com/graph/topological-sort.html
 https://cp-algorithms.com/data_structures/disjoint_set_union.html
-https://docs.python.org/3/library/collections.html#collections.deque
-https://cp-algorithms.com/graph/dijkstra.html
+https://cp-algorithms.com/graph/mst_kruskal_with_dsu.html
+https://cp-algorithms.com/graph/dijkstra_sparse.html
+https://cp-algorithms.com/graph/bellman_ford.html
 #+END_SRC

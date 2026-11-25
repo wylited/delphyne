@@ -1,219 +1,436 @@
-#+TITLE: The Interview Playbook
-#+SUBTITLE: What a Jane Street-style loop rewards, and the exact script to deliver it
+#+TITLE: Writing Clean Python DSA Without Autocomplete
+#+SUBTITLE: Invariants, building-block bridges, differential testing, and calm debugging under a clock
 
-Jane Street publishes what it selects for: clear thinking, collaboration, and code you can defend. Their engineering blog says the coding interviews have not changed with the LLM era: you sit with an engineer, reason about a problem, and write code without assistance. Jane Street's prep page says you can use any language you would like and recommends the one you know best, so Python is fine; nothing in the loop is OCaml-specific.
+When you have been vibecoding with AI tools for a while, the hardest part of coding from scratch — whether in an interview or on a whiteboard — is not understanding algorithms. It is keeping your code clean, bug-free, and verifiable when no assistant is filling in the loop bounds for you.
 
-A cybersecurity loop applies the same moves to hostile input: parsing untrusted data, writing tools that survive hostile sizes and encodings, and naming failure modes before they happen. Your answers should sound like an operator: bounded, explicit about assumptions, and honest about what breaks.
+You do not need a rigid, minute-by-minute corporate interview script. A few lightweight engineering habits are enough to turn any problem into clean Python without guessing or panicking.
 
-* What they are actually scoring
+* The 4-step coding rhythm
 
-Before you read this, name the row your last practice session would have failed and what the interviewer would have seen. Then read the table for the behavior that would have fixed it.
+Keep your workflow short and repeatable instead of improvising under a clock:
 
-| signal | what earns it | what loses it |
-|--------|----------------|----------------|
-| Clarifying | Asking the two questions that change the algorithm | Starting to type after ten seconds |
-| Reasoning | Naming the bottleneck and the data structure before code | Trying approaches at random |
-| Correctness | Empty, single, duplicate, and boundary cases checked | "It works on the example" |
-| Communication | Narrating invariants and tradeoffs while typing | Silence, then a finished wall of code |
-| Collaboration | Taking a hint and building on it | Defending a broken approach |
-| Testing | A deliberate test pass, not a vibe check | Changing code until the sample passes |
+#+BEGIN_SRC diagram
++---------------+   +---------------+   +---------------+   +--------------+
+| 1. Scope &    |-->| 2. Baseline   |-->| 3. Bridge     |-->| 4. Code &    |
+|    edge cases |   |  & bottleneck |   |  primitives   |   |    verify    |
++---------------+   +---------------+   +---------------+   +--------------+
+#+END_SRC
 
-The interviewer is deciding whether they want to debug production with you. Be calm, explicit, and willing to say "I am not sure yet; here is how I would find out."
+- *Scope & edge cases:* Confirm the contract in two sentences — input size =n=, duplicates/negatives, and what to return on empty or no-match inputs.
+- *Brute force & bottleneck:* Name the dumb, obviously correct baseline and pinpoint the exact repeated work that makes it slow.
+- *Bridge building blocks:* Pick the one or two Python primitives (=dict=, =deque=, =heapq=, =bisect=, prefix sums, monotonic stack) that remove that repeated work, and write the loop invariant in one line.
+- *Code clean & verify:* Write guards first, keep functions short, and dry-run four sharp edge cases (empty, single item, duplicates, boundary) before declaring victory.
 
-* The 45-minute script
+** Questions that actually change your design
 
-| minutes | phase | what you do |
-|---------|-------|-------------|
-| 0-3 | Restate | Repeat the problem in your own words; state input, output, and one example |
-| 3-6 | Interrogate | Sizes, alphabet, duplicates, sortedness, memory limit, streaming vs batch, adversarial input |
-| 6-10 | Brute force | State the obvious solution and its complexity; do not code it yet |
-| 10-18 | Optimize | Name the repeated work, choose the structure, state the new complexity |
-| 18-33 | Code | Signature first, edge cases at the top, invariant as a comment, then the loop |
-| 33-40 | Test | Walk the sample, then empty, one element, duplicates, extreme values |
-| 40-45 | Discuss | Complexity, failure modes, what you would change at 1000× scale |
+Skip filler questions. Only ask what changes the data structure or complexity:
 
-At 33, stop coding even if incomplete: run the tests you have, say what is
-missing, and discuss the fix. A tested partial beats an untested whole. If you
-have no optimal idea by 18, code the brute force and optimize only if time
-remains.
+| Constraint | Why it matters |
+|---+---+
+| Max size =n= | ~n <= 2_000~ allows =O(n^2)=; ~n <= 200_000~ requires =O(n)= or =O(n * log n)= |
+| Negatives or zeros | Non-negative numbers allow a two-pointer sliding window; negatives require prefix sums + =dict= |
+| Duplicates and tie-breaking | Decides ~<~ vs. ~<=~, deduplication, and whether to keep earliest or latest index |
+| Sortedness | Sorted input unlocks two pointers or =bisect= (=O(log n)=) instead of hashing |
+| Stream vs. in-memory | Streams rule out sorting and two passes; bridge =dict= + =deque= or a bounded =heapq= |
+| Untrusted input | Adds byte-length caps, strict UTF-8 decoding, and recursion/DoS bounds |
 
-Do not skip the brute force aloud even when you see the optimal answer: it gives the interviewer a baseline and proves you can estimate cost. Then say the sentence they listen for: "The inner scan is doing work the hash map has already done, so I can trade O(n) space for a factor of n."
+* Invariants first, syntax second
 
-* The questions that change the algorithm
+The fastest way to stop off-by-one bugs when coding without autocomplete is to write a one-line comment stating *what your data structure guarantees at every step* before you write the loop.
 
-Ask before choosing an approach:
+For example, in longest subarray with sum =target=:
+- *Bottleneck:* Checking every =(i, j)= pair repeats overlapping sums (=O(n^2)=).
+- *Bridge:* Combine a running =prefix= sum with a =dict= mapping each prefix sum to its *earliest* index (=O(n)=).
+- *Invariant:* =earliest[s]= always stores the smallest index where the prefix sum reached =s=, seeded with ={0: -1}= so subarrays starting at index 0 work without special cases.
 
-- How large is n in production? This decides whether O(n log n) fits, whether
-  O(n) memory is allowed, and whether you need streaming.
-- What is the alphabet? ASCII, bytes, Unicode, or arbitrary integers? A
-  256-entry array beats a dict only when the alphabet is truly bounded.
-- Are duplicates possible, and do they need to be counted or removed?
-- Is the input sorted, or can I sort it? Sorting costs O(n log n) but unlocks
-  two pointers and binary search.
-- Is the data adversarial? Then average-case hashing and regex backtracking
-  are liabilities, not conveniences.
-- Do I need one answer, all answers, or the answer streamed as data arrives?
-- What is the memory budget? An adjacency matrix is O(n^2); a dict of edges is
-  usually better.
-- What should happen on malformed input: raise, return a sentinel, or skip?
-
-Write the answers as constraints; they become your complexity budget and test cases.
-
-* From thought to Python
-
-Use the same four moves every time:
-
-- Choose the container first. Frequency → =dict= or =Counter=; FIFO → =deque=;
-  ordered extremes → =heapq=; monotone predicate → =bisect=; index arithmetic →
-  a plain list. Naming it prevents most rewrites.
-- Write the signature, the contract, and a one-line docstring. Handle empty and
-  single-element inputs before the main loop.
-- Write the invariant as a comment: "Window = s[left:right], no duplicate", or
-  "prefix[i] = sum of nums[:i]". If you cannot state it, you do not have the
-  algorithm.
-- Code the loop, not the example. Every index must have a reason. Prefer
-  =while left < right= with an explicit update over clever slicing.
-
-Python details that buy or cost you a level:
-
-- =''.join(parts)= for accumulation, never =s += chunk= in a loop.
-- =a, b = b, a= swaps without a temporary.
-- =-1= as a sentinel only when the domain cannot contain it; otherwise ~None~.
-- =float('inf')= for minimization, or the first element when the list may be
-  empty.
-- Mutating a list while iterating is a bug; iterate over a copy.
-- =list.pop(0)= is O(n); =deque.popleft()= is O(1).
-
-* A test harness you can write in two minutes
-
-Interviews reward a deliberate test pass. The strongest move is a differential test: implement the brute force you described, generate small random inputs with a fixed seed, and assert both agree. This catches index bugs that hand-picked examples miss.
-
-Write the brute force from the statement before the fast version, and trace the sample by hand. The harness only rules out disagreement; it cannot validate the brute force's contract.
-
-#+NAME: differential
 #+BEGIN_SRC python
-import random
+from typing import Dict, Sequence
 
-def brute_longest_unique(s):
+
+def longest_subarray_sum(nums: Sequence[int], target: int) -> int:
+    # Invariant: earliest[s] holds the smallest index where prefix sum == s.
+    # Seeding {0: -1} captures subarrays that start at index 0.
+    earliest: Dict[int, int] = {0: -1}
+    prefix = 0
     best = 0
-    for i in range(len(s)):
-        seen = set()
-        for j in range(i, len(s)):
-            if s[j] in seen:
-                break
-            seen.add(s[j])
-            best = max(best, j - i + 1)
+
+    for idx, value in enumerate(nums):
+        prefix += value
+        needed = prefix - target
+        if needed in earliest:
+            length = idx - earliest[needed]
+            if length > best:
+                best = length
+        # Keep the earliest index only so future subarrays are maximized.
+        if prefix not in earliest:
+            earliest[prefix] = idx
+
     return best
 
-def fast_longest_unique(s):
-    last = {}
-    left = best = 0
-    for right, ch in enumerate(s):
-        if ch in last and last[ch] >= left:
-            left = last[ch] + 1
-        last[ch] = right
-        best = max(best, right - left + 1)
-    return best
 
-rng = random.Random(0)
-alphabet = "abcde"
-for n in range(0, 12):
-    for _ in range(200):
-        s = "".join(rng.choice(alphabet) for _ in range(n))
-        assert fast_longest_unique(s) == brute_longest_unique(s), s
-
-cases = ["", "a", "aaaa", "abba", "abcabcbb", "pwwkew", "dvdf"]
-expected = [0, 1, 1, 2, 3, 3, 3]
-assert [fast_longest_unique(s) for s in cases] == expected
-print("differential + 7 edge cases passed")
+samples = [
+    ([1, -1, 5, -2, 3], 3),
+    ([-2, -1, 2, 1], 1),
+    ([], 0),
+    ([3], 3),
+    ([0, 0, 0], 0),
+    ([1, 2, 3], 10),
+]
+for arr, k in samples:
+    print(arr, k, "->", longest_subarray_sum(arr, k))
 #+END_SRC
 
 #+RESULTS:
-: differential + 7 edge cases passed
+: [1, -1, 5, -2, 3] 3 -> 4
+: [-2, -1, 2, 1] 1 -> 2
+: [] 0 -> 0
+: [3] 3 -> 1
+: [0, 0, 0] 0 -> 3
+: [1, 2, 3] 10 -> 0
 
-The harness proves agreement on 2,400 small inputs plus the named edge cases. State both complexities; that is a complete answer.
+** Dry-run with a tiny state table
 
-* Testing order that finds real bugs
+Do not eyeball your code and hope. Trace one tricky input in a 5-row table so you see your invariant hold on real numbers. Here is =[1, -1, 5, -2, 3]= with ~target = 3~ (starting from =earliest = {0: -1}=, ~prefix = 0~, ~best = 0~):
 
-- The provided example, traced by hand with the variables printed.
-- Empty input and a single element: most index bugs die here.
-- All-equal input: kills "unique" assumptions and infinite window loops.
-- Sorted and reverse-sorted input: kills binary-search boundary errors.
-- Duplicates at the boundary: kills dedupe logic that only checks neighbors.
-- At max n, estimate the count before coding: if n^2 > 10^7 in Pyodide, stop and change the algorithm. The count is the test, not a mental run.
-- Adversarial shape: deeply nested, very long token, malformed encoding.
+| Step (=idx=) | =value= | =prefix= | =needed= | Hit in =earliest=? | =best= | Update =earliest=? |
+|---+---+---+---+---+---+---|
+| 0 | 1 | 1 | -2 | no | 0 | add ~1: 0~ |
+| 1 | -1 | 0 | -3 | no | 0 | keep ~0: -1~ (already present) |
+| 2 | 5 | 5 | 2 | no | 0 | add ~5: 2~ |
+| 3 | -2 | 3 | 0 | yes (=-1=), len = 4 | 4 | add ~3: 3~ |
+| 4 | 3 | 6 | 3 | yes (=3=), len = 1 | 4 | add ~6: 4~ |
 
-A hint becomes a test, not just a patch: "the window can shrink past a valid
-answer" becomes a case, and the fix becomes provable.
+Step 1 proves tie-breaking works (keeping ~0: -1~ instead of overwriting), and step 3 proves index-0 subarrays work cleanly.
 
-* Debugging under pressure
+* Python reflexes worth keeping in muscle memory
 
-- Reproduce smaller. Halve the input until the failure disappears; the boundary is the bug.
-- Print the state, not the conclusion: indices and the container for two iterations.
-- Assert the invariant. A uniqueness assertion's first violation names the wrong update.
-- Bisect the code: comment out the second half and test the first half's postcondition.
-- Say the bug out loud. "left is not advancing when the duplicate is before the window" is a fix; "it is not working" is not.
+When you are writing Python cold, lean on standard containers and a skeleton-first layout so you spend mental energy on logic, not boilerplate.
 
-Never silently rewrite. Tell the interviewer what you believe is wrong, what you are changing, and what would confirm it.
+** Container-first reflexes
 
-* Security-round moves
+- Fast membership or lookup by key: =set= or =dict=
+- Frequency counting: =collections.Counter=
+- Adjacency lists or grouping: =collections.defaultdict(list)=
+- FIFO queue or sliding-window monotonic deque: =collections.deque= (never =list.pop(0)=)
+- Running top =k= or Dijkstra priority queue: =heapq=
+- Binary search on a sorted list: =bisect.bisect_left= and =bisect.bisect_right=
 
-Cybersecurity interviews reuse these algorithms with a different threat model:
+** Skeleton-first layout and common Python traps
 
-- Bytes at the boundary, text in the core. Decode once with a stated error policy; check lengths on bytes when the protocol limits bytes.
-- Never trust a declared length. Validate against the actual buffer, cap it, and fail closed.
-- Bound every loop over untrusted input: maximum depth, length, or time budget.
-- Prefer scanning to regex for grammars. =shlex=, =csv=, and a hand-written state machine beat a clever pattern. Python's =re= has no timeout or step limit; catastrophic backtracking can hang the process, so bound the input length or use a linear scanner.
-- Compare secrets with =hmac.compare_digest=. == stops at the first differing byte, so time reveals how many leading bytes matched; =compare_digest= takes the same time for equal-length inputs. Length is usually public; do not claim it is secret.
-- Unicode is an attack surface. NFC for canonical equivalence; NFKC only when compatibility folding is intended, because it can create collisions. Casefold for case-insensitive comparison. =len= counts code points, not user-perceived characters.
-- Hashing untrusted keys is a DoS vector. CPython seeds SipHash per process for =str= and =bytes=, so offline precomputation fails. Int hashes are not randomized, and other key types can still flood; say which claim you make.
-- Never =eval=, =exec=, or =pickle.loads= untrusted data. Build the parser.
+Write the signature, edge guards, and one-line invariant first, then fill in the loop. Watch out for five Python footguns that bite people returning from vibecoding:
 
-A useful sentence: "I would rather return an error for a malformed record than guess, because a parser that guesses is an exploit primitive."
+- *Mutable defaults:* Never write ~def f(acc=[])~; default to =None= and initialize inside.
+- *Aliased 2D grids:* Never write =[[0] * cols] * rows=; use =[[0] * cols for _ in range(rows)]=.
+- *Queue pops on lists:* =list.pop(0)= is =O(n)=; always use =deque.popleft()=.
+- *String building:* Accumulate pieces in a list and finish with ="".join(parts)= rather than relying on CPython's fragile ~s += ch~ optimization.
+- *Bounds checks:* Python accepts negative indices silently (=grid[-1][0]= wraps around!), so always write chained bounds checks (~0 <= r < rows and 0 <= c < cols~).
 
-* When you are stuck
+Here is how those habits look together in a clean grid BFS:
 
-- Rewrite the constraints as numbers: n, alphabet, memory, sorted, streaming. Then solve n = 1, 2, 3 by hand; n = 3 is the first case with a middle element and two boundaries.
-- Ask what the brute force repeats; that names the structure.
-- Try the complement: find what disqualifies a candidate.
-- Consider the dual: if the input were sorted, reversed, or a graph, what then? Pay the cost to get there.
-- If still stuck, implement the brute force cleanly. A tested O(n^2) beats a broken O(n).
+#+BEGIN_SRC python
+from collections import deque
+from typing import Deque, Dict, List, Optional, Tuple
 
-Say "I want to think for thirty seconds", then think. Silence with purpose is fine; flailing is not.
 
-* Three rules to carry in
+def shortest_path_length(
+    grid: List[List[int]],
+    start: Tuple[int, int],
+    goal: Tuple[int, int],
+) -> Optional[int]:
+    # Edge guards first: empty grid, out-of-bounds coordinates, or blocked endpoints.
+    if not grid or not grid[0]:
+        return None
+    rows, cols = len(grid), len(grid[0])
+    sr, sc = start
+    gr, gc = goal
+    if not (0 <= sr < rows and 0 <= sc < cols and 0 <= gr < rows and 0 <= gc < cols):
+        return None
+    if grid[sr][sc] == 1 or grid[gr][gc] == 1:
+        return None
 
-- Before naming a library, say what it stores and its cost.
-- Before claiming a complexity, count the dominant operation. If unsure, say
-  the bound you can prove and the one you suspect.
-- When given a hint, turn it into a test.
+    # Invariant: dist[(r, c)] is the shortest step count from start to (r, c).
+    dist: Dict[Tuple[int, int], int] = {start: 0}
+    queue: Deque[Tuple[int, int]] = deque([start])
+    directions = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
-* Questions to ask them
+    while queue:
+        r, c = queue.popleft()
+        if (r, c) == goal:
+            return dist[(r, c)]
+        for dr, dc in directions:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and grid[nr][nc] == 0:
+                nxt = (nr, nc)
+                if nxt not in dist:
+                    dist[nxt] = dist[(r, c)] + 1
+                    queue.append(nxt)
 
-- What does the security team own end to end: detection, tooling, incident
-  response, or platform hardening?
-- What does a hard day look like: a parser bug at market open, or a
-  long-horizon design problem?
-- How do engineers here use LLMs, and where are they not allowed?
-- What separates a good first six months from a great one on this team?
-- Which parts of the stack are OCaml, and how much Python tooling is there?
+    return None
 
-* The last 48 hours
 
-| when | do | do not |
-|------|----|--------|
-| T-2 days | Two timed sets from the drills page; re-derive KMP and binary search on paper | Start a new topic |
-| T-1 day | Review your own bug list; one easy problem to stay sharp; sleep | Grind hard problems until 2 a.m. |
-| Morning | One warm-up problem, 15 minutes, out loud | Cram trivia |
-| Before the call | Water, paper, pen, quiet room, tested audio | Rely on a new tool |
+sample_grid = [
+    [0, 0, 1, 0],
+    [1, 0, 0, 0],
+    [0, 0, 1, 0],
+]
+print("shortest steps:", shortest_path_length(sample_grid, (0, 0), (2, 3)))
+print("same cell:", shortest_path_length(sample_grid, (0, 0), (0, 0)))
+print("blocked goal:", shortest_path_length(sample_grid, (0, 0), (0, 2)))
+print("out of bounds:", shortest_path_length(sample_grid, (-1, 0), (2, 3)))
+print("empty grid:", shortest_path_length([], (0, 0), (0, 0)))
+#+END_SRC
 
-On the day, minutes 0 to 6 set the tone: restate the problem, then ask the two questions that matter; state your plan at Optimize. The rest is the script: brute force, code, test, discuss.
+#+RESULTS:
+: shortest steps: 5
+: same cell: 0
+: blocked goal: None
+: out of bounds: None
+: empty grid: None
+
+* The 2-minute differential test harness
+
+When you have a runnable editor (CoderPad, local Python, or HackerRank), the fastest way to catch subtle edge-case bugs is to compare your fast solution against your 8-line brute force on a few thousand tiny seeded random inputs.
+
+- Your brute force is short and obviously right.
+- Tiny arrays (length =0= to =20=) with small values (=-4= to =4=) force duplicates, zeros, and collisions constantly.
+- Using =random.Random(0)= makes any counterexample 100 percent reproducible.
+
+#+BEGIN_SRC python
+import random
+from typing import Dict, List, Sequence, Tuple
+
+
+def brute_longest_subarray_sum(nums: Sequence[int], target: int) -> int:
+    n = len(nums)
+    best = 0
+    for i in range(n):
+        total = 0
+        for j in range(i, n):
+            total += nums[j]
+            if total == target and (j - i + 1) > best:
+                best = j - i + 1
+    return best
+
+
+def fast_longest_subarray_sum(nums: Sequence[int], target: int) -> int:
+    earliest: Dict[int, int] = {0: -1}
+    prefix = 0
+    best = 0
+    for idx, value in enumerate(nums):
+        prefix += value
+        needed = prefix - target
+        if needed in earliest:
+            best = max(best, idx - earliest[needed])
+        if prefix not in earliest:
+            earliest[prefix] = idx
+    return best
+
+
+def run_differential_tests() -> None:
+    named_cases: List[Tuple[str, List[int], int]] = [
+        ("empty", [], 0),
+        ("single_hit", [5], 5),
+        ("single_miss", [5], 3),
+        ("all_zeros", [0, 0, 0, 0], 0),
+        ("prefix_starts_at_zero", [2, -2, 3, 1], 4),
+        ("all_negative", [-3, -1, -4, -2], -5),
+        ("duplicates_boundary", [1, 1, 1, -1, 1], 2),
+    ]
+    for name, arr, target in named_cases:
+        expected = brute_longest_subarray_sum(arr, target)
+        actual = fast_longest_subarray_sum(arr, target)
+        assert actual == expected, (name, arr, target, expected, actual)
+
+    rng = random.Random(0)
+    trials = 2500
+    for trial in range(trials):
+        length = rng.randint(0, 20)
+        arr = [rng.randint(-4, 4) for _ in range(length)]
+        target = rng.randint(-8, 8)
+        expected = brute_longest_subarray_sum(arr, target)
+        actual = fast_longest_subarray_sum(arr, target)
+        assert actual == expected, (trial, arr, target, expected, actual)
+
+    print("Passed", len(named_cases), "named cases and", trials, "random trials.")
+
+
+run_differential_tests()
+#+END_SRC
+
+#+RESULTS:
+: Passed 7 named cases and 2500 random trials.
+
+* Calm debugging and the 6-shape test order
+
+When a bug shows up, do not guess-edit lines at random. Run a 3-step loop:
+
+- Shrink to the smallest failing input (3 to 5 elements).
+- Trace the *actual* code line by line, not what you meant to write.
+- Name the exact broken invariant before touching the keyboard.
+
+Test in this order to catch off-by-one and tie-breaking bugs fast:
+- *Empty* (=[]=, =""=, =None=)
+- *Single element* (=[x]=)
+- *All equal* (=[3, 3, 3, 3]=)
+- *Sorted and reverse-sorted* (=[1, 2, 3, 4]=, =[4, 3, 2, 1]=)
+- *Boundary duplicates* (match at index 0, index =n - 1=, or repeated values)
+- *Adversarial shapes* (negatives, zeros, skewed trees, disconnected graphs)
+
+Watch how *all-equal* and *boundary duplicates* immediately catch a classic binary-search bug that passes empty, single, and normal tests:
+
+#+BEGIN_SRC python
+from typing import List, Tuple
+
+
+def buggy_first_occurrence(nums: List[int], target: int) -> int:
+    lo, hi = 0, len(nums) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if nums[mid] == target:
+            return mid  # Bug: returns any hit, not the first occurrence.
+        if nums[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1
+
+
+def fixed_first_occurrence(nums: List[int], target: int) -> int:
+    # Invariant: all elements in nums[:lo] are < target, and nums[hi:] are >= target.
+    lo, hi = 0, len(nums)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if nums[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo < len(nums) and nums[lo] == target:
+        return lo
+    return -1
+
+
+test_suite: List[Tuple[str, List[int], int, int]] = [
+    ("empty", [], 3, -1),
+    ("single_hit", [3], 3, 0),
+    ("all_equal", [3, 3, 3, 3], 3, 0),
+    ("sorted_boundary_dups", [1, 2, 2, 2, 5], 2, 1),
+    ("target_at_end", [1, 2, 3, 4], 4, 3),
+    ("missing_below", [1, 2, 3], 0, -1),
+]
+
+for label, arr, target, expected in test_suite:
+    buggy = buggy_first_occurrence(arr, target)
+    fixed = fixed_first_occurrence(arr, target)
+    status = "CAUGHT" if buggy != expected and fixed == expected else "OK"
+    print(f"{label:22s} expected={expected:2d} buggy={buggy:2d} fixed={fixed:2d} [{status}]")
+#+END_SRC
+
+#+RESULTS:
+: empty                  expected=-1 buggy=-1 fixed=-1 [OK]
+: single_hit             expected= 0 buggy= 0 fixed= 0 [OK]
+: all_equal              expected= 0 buggy= 1 fixed= 0 [CAUGHT]
+: sorted_boundary_dups   expected= 1 buggy= 2 fixed= 1 [CAUGHT]
+: target_at_end          expected= 3 buggy= 3 fixed= 3 [OK]
+: missing_below          expected=-1 buggy=-1 fixed=-1 [OK]
+
+* Four pivots when you are stuck
+
+If an optimal idea does not click right away, try one of these four concrete moves:
+
+- *Shrink =n= to 3 or 4:* Solve it by hand and watch what your own brain tracks from step to step — that is usually your DP state or hash-map key.
+- *Relax one constraint:* Ask "if this were sorted, could two pointers solve it?" That often reveals whether sorting or a =heapq= bridges the gap.
+- *Flip the direction:* Scan right-to-left instead of left-to-right, or ask what each element contributes rather than iterating over answers.
+- *Ship the clean baseline first:* A verified =O(n * log n)= solution beats half-written =O(n)= pseudocode every time.
+
+* Defensive defaults worth keeping in muscle memory
+
+Even outside dedicated security rounds, a handful of stdlib defaults prevent real production bugs:
+
+- *Bound and decode strictly once:* Cap byte size before ~raw.decode("utf-8", errors="strict")~ and fail closed on empty or malformed payloads.
+- *Normalize Unicode cleanly:* Strip, =casefold()=, and re-apply =NFC= so composed and decomposed text match consistently.
+- *Compare secrets in constant time:* Encode to bytes and use =hmac.compare_digest=, never ~==~.
+- *Never use =eval= or =pickle.loads= on untrusted input:* Parse with =json.loads= plus explicit schema checks (remember =isinstance(True, int)= is =True= in Python, so check =type(v) is int=). Even =ast.literal_eval= can blow memory on deeply nested untrusted input.
+- *Know SipHash vs. int hashing:* CPython randomizes =str=/=bytes= hashes (SipHash), whereas non-negative ints below ~2**61 - 1~ hash to themselves (with ~hash(-1) == -2~ because =-1= is CPython's internal C error sentinel).
+
+#+BEGIN_SRC python
+import hmac
+import json
+import unicodedata
+from typing import Dict, Optional
+
+
+def canonical_username(raw: bytes, max_bytes: int = 128) -> Optional[str]:
+    # 1. Bound and decode bytes strictly at the boundary (fail closed).
+    if len(raw) == 0 or len(raw) > max_bytes:
+        return None
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    # 2. Strip, casefold, and re-apply NFC so output stays normalized; reject blanks.
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", cleaned).casefold())
+
+
+def verify_token(provided: str, expected: str) -> bool:
+    # Encode to UTF-8 bytes so hmac.compare_digest handles any Unicode safely in constant time.
+    return hmac.compare_digest(
+        provided.encode("utf-8"),
+        expected.encode("utf-8"),
+    )
+
+
+def parse_safe_config(payload: bytes, max_bytes: int = 1024) -> Optional[Dict[str, int]]:
+    # Never use eval or pickle.loads; bound size, parse JSON, and validate schema strictly.
+    if len(payload) == 0 or len(payload) > max_bytes:
+        return None
+    try:
+        data = json.loads(payload.decode("utf-8", errors="strict"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if not all(isinstance(k, str) and type(v) is int for k, v in data.items()):
+        return None
+    return data
+
+
+# Composed vs decomposed 'café' normalize to the exact same canonical form.
+composed = "Caf\u00e9".encode("utf-8")
+decomposed = "Cafe\u0301".encode("utf-8")
+print("normalized equal:", canonical_username(composed) == canonical_username(decomposed))
+print("blank rejected:", canonical_username(b"   "))
+print("token match:", verify_token("tok_abc123", "tok_abc123"))
+print("token mismatch:", verify_token("tok_abc123", "tok_xyz999"))
+print("safe config ok:", parse_safe_config(b'{"retries": 3, "timeout_ms": 500}'))
+print("safe config rejects bool:", parse_safe_config(b'{"retries": true}'))
+print("safe config rejects empty:", parse_safe_config(b""))
+print("int hashes:", hash(42) == 42, hash(-1) == -2)
+#+END_SRC
+
+#+RESULTS:
+: normalized equal: True
+: blank rejected: None
+: token match: True
+: token mismatch: False
+: safe config ok: {'retries': 3, 'timeout_ms': 500}
+: safe config rejects bool: None
+: safe config rejects empty: None
+: int hashes: True True
 
 * Sources
 
 #+BEGIN_SRC text
-https://www.janestreet.com/preparing-for-a-software-engineering-interview/
-https://blog.janestreet.com/software-engineering-interviews-are-changing-a-little/
-https://blog.janestreet.com/jane-street-interview-process-2020/
+https://docs.python.org/3/library/ast.html
 https://docs.python.org/3/library/hmac.html
+https://docs.python.org/3/library/unicodedata.html
+https://docs.python.org/3/library/collections.html
+https://docs.python.org/3/library/heapq.html
+https://docs.python.org/3/library/bisect.html
+https://docs.python.org/3/library/json.html
+https://docs.python.org/3/library/pickle.html
+https://peps.python.org/pep-0456/
+https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS
 #+END_SRC

@@ -55,4 +55,6 @@ if (pages.length === 0) throw new Error('apps/site: no pages resolved — check 
 const root = document.getElementById('root');
 if (!root) throw new Error('apps/site: #root not found');
 
-mountSite({ root, kernels: [pythonKernel], pages });
+// the lesson list is the primary way around the course; the in-page
+// contents are one click away (and always reachable by scrolling)
+mountSite({ root, kernels: [pythonKernel], pages, navView: 'pages' });

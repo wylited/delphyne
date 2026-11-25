@@ -1,871 +1,736 @@
 #+TITLE: Stacks, Queues, and Monotonic Structures
-#+SUBTITLE: when the right order of access removes the inner loop.
+#+SUBTITLE: Matching nesting, evaluating expressions, and finding next-greater elements in O(n)
 
-A stack exposes one end; a queue exposes two. Most problems in this family are
-decided before you write code: which end you touch, whether you store values or
-indices, and what order you keep the contents in.
+* Why stacks and queues show up everywhere
 
-The recurring trick is a monotone invariant: keep the container sorted by value,
-charge each element one push and one pop, and nested scans collapse.
+When a problem asks you to process a stream of items and you only ever care about the *most recent* unfinished item, reach for a *stack*. When you only ever care about the *oldest* waiting item, reach for a *queue*. That single distinction handles bracket matching, undo histories, expression parsers, and breadth-first search.
 
-Bracket strings, arithmetic expressions, and nested encodings appear throughout
-because the inputs are attacker-shaped on purpose: unbounded nesting and repeat
-counts that amplify.
+The real leap for interviews happens when you add one rule: keep the stack or double-ended queue *sorted* by value. That turns naive O(n^2) scans like "find the next warmer day", "largest rectangle in a histogram", and "sliding window maximum" into clean O(n) algorithms. We will build the intuition for every pattern from the ground up, trace them by hand, and practice explaining them out loud.
 
-* Stack and queue costs in Python
+* Stacks and queues in Python
 
-Python's =list= is a pointer array with over-allocation: append and =pop()= are
-amortized O(1), while =pop(0)= shifts every remaining pointer, O(n). CPython's
-time-complexity page recommends =collections.deque= when you need both ends,
-because inserts near the front move everything after them.
+** list as a stack vs collections.deque as a queue
 
-| Operation | Cost | Why |
-| =lst.append(x)= | O(1) amortized | writes into spare capacity |
-| =lst.pop()= | O(1) | removes the tail |
-| =lst.pop(0)= | O(n) | shifts every remaining element |
-| =lst[k]= | O(1) | pointer arithmetic on the array |
-| =dq.popleft()= | O(1) | deque is a linked list of blocks |
-| =dq[k]= | O(n) | walks blocks from the nearer end |
+A *stack* is Last-In, First-Out (LIFO), like a stack of dinner plates: you place a new plate on top and take the top plate off. In Python, a plain =list= is the right stack. Both =stack.append(x)= and =stack.pop()= operate at the right end of the underlying dynamic array in amortized O(1) time.
 
-#+NAME: queue-bench
+A *queue* is First-In, First-Out (FIFO), like a line at a coffee shop: new people join the back, and the barista serves from the front. Never use =list.pop(0)= to build a queue in Python. Removing index 0 forces Python to shift every remaining element one slot to the left, turning a single dequeue into an O(n) operation and a loop of n dequeues into O(n^2).
+
+Instead, use =collections.deque= (pronounced "deck", short for double-ended queue). Under the hood, =deque= is a doubly linked list of fixed-size memory blocks, so =append=, =pop=, =appendleft=, and =popleft= are all O(1).
+
+#+BEGIN_SRC diagram
+list.pop(0) -- O(n) shift:
+  before: [ A | B | C | D | E ]
+                <-  <-  <-  <-   (every element slides left)
+  after:  [ B | C | D | E ]
+
+deque.popleft() -- O(1) pointer move:
+  before:  head -> [ A ] <-> [ B ] <-> [ C ] <-> [ D ] <- tail
+  after:           head ->   [ B ] <-> [ C ] <-> [ D ] <- tail
+#+END_SRC
+
+Here is the quick reference you want at your fingertips during an interview:
+
+| Operation | =list= | =collections.deque= |
+|---+---+---|
+| Push right (=append=) | O(1) amortized | O(1) |
+| Pop right (=pop=) | O(1) | O(1) |
+| Push left (=insert(0, x)= vs =appendleft=) | O(n) | O(1) |
+| Pop left (=pop(0)= vs =popleft=) | O(n) | O(1) |
+| Random index (=a[i]=) | O(1) | O(n) |
+
+Notice the last row: =deque= is not a drop-in replacement for =list= everywhere. If you need fast random access to the middle, use =list=. If you need fast adds or removals at the left end, use =deque=.
+
 #+BEGIN_SRC python
 from collections import deque
-from time import perf_counter
 
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
-    # until a sample is visible, then report seconds per call.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
+# Stack with list (LIFO)
+stack = []
+for plate in ["p1", "p2", "p3"]:
+    stack.append(plate)
+stack_order = [stack.pop() for _ in range(len(stack))]
+print("Stack pop order:", stack_order)
 
-N = 4000
-
-def drain_list_pop0(n):
-    q, total = list(range(n)), 0
-    while q:
-        total += q.pop(0)
-    return total
-
-def drain_deque(n):
-    q, total = deque(range(n)), 0
-    while q:
-        total += q.popleft()
-    return total
-
-def drain_head(n):
-    q, head, total = list(range(n)), 0, 0
-    while head < len(q):
-        total += q[head]
-        head += 1
-    return total
-
-def drain_stack(n):
-    q, total = list(range(n)), 0
-    while q:
-        total += q.pop()
-    return total
-
-for name, fn in [('list.pop(0)', drain_list_pop0),
-                 ('deque.popleft', drain_deque),
-                 ('list + head index', drain_head),
-                 ('list.pop() stack', drain_stack)]:
-    t = bench(fn, N)
-    print(f'{name:20s} {t * 1e3:8.3f} ms')
-print(f'pop(0) / popleft = {bench(drain_list_pop0, N) / bench(drain_deque, N):.0f}x')
+# Queue with deque (FIFO)
+queue = deque()
+for customer in ["Alice", "Bob", "Cara"]:
+    queue.append(customer)
+queue_order = [queue.popleft() for _ in range(len(queue))]
+print("Queue serve order:", queue_order)
 #+END_SRC
 
-At N=4000 the ratio is about 8x; at N=8000, about 13x. Total shifting is
-~n(n-1)/2~ moves against n =popleft= calls, so the gap grows with N;
-milliseconds stay machine-specific.
+#+RESULTS:
+: Stack pop order: ['p3', 'p2', 'p1']
+: Queue serve order: ['Alice', 'Bob', 'Cara']
 
-A head-index list never shifts and keeps O(1) indexing, at the cost of
-compacting a dead prefix. Use it when you also index; otherwise =popleft= is one
-C call.
+** Queue using two stacks and amortized O(1)
 
-#+NAME: list-queue
-#+BEGIN_SRC python
-class ListQueue:
-    __slots__ = ('_items', '_head')
+A classic interview warm-up asks you to implement a FIFO queue using only LIFO stack operations (=append= and =pop=). The trick is to keep two stacks: an =inbox= where new items arrive, and an =outbox= where you serve items from.
 
-    def __init__(self):
-        self._items = []
-        self._head = 0
+When =enqueue(x)= is called, just push =x= onto =inbox=. When =dequeue()= or =peek()= is called, check =outbox=. If =outbox= is non-empty, pop from it immediately. Only when =outbox= is empty do you pour every element from =inbox= into =outbox=, one pop and push at a time. Pouring reverses the pile, putting the oldest item right on top of =outbox=.
 
-    def push(self, value):
-        self._items.append(value)
+#+BEGIN_SRC diagram
+1. enqueue(1), enqueue(2), enqueue(3):
+   inbox:  [1, 2, 3]  (top -> 3)
+   outbox: []
 
-    def pop(self):
-        if self._head == len(self._items):
-            raise IndexError('pop from empty queue')
-        value = self._items[self._head]
-        self._head += 1
-        # Compact when dead prefix > live suffix. Copy cost is charged to the
-        # pops since the last compaction, so amortized O(1).
-        if self._head > 64 and self._head * 2 > len(self._items):
-            self._items = self._items[self._head:]
-            self._head = 0
-        return value
+2. dequeue() sees empty outbox -> pour inbox into outbox:
+   inbox:  []
+   outbox: [3, 2, 1]  (top -> 1, oldest!)
+   pop outbox -> returns 1
 
-    def __len__(self):
-        return len(self._items) - self._head
-
-q = ListQueue()
-for i in range(5):
-    q.push(i)
-assert [q.pop(), q.pop()] == [0, 1]
-for i in range(100):
-    q.push(i)
-assert len(q) == 103
-assert [q.pop() for _ in range(103)] == list(range(2, 5)) + list(range(100))
-try:
-    q.pop()
-except IndexError:
-    pass
-else:
-    raise AssertionError('empty pop must raise')
-q.push('x')
-assert q.pop() == 'x'
-print('all 5 tests passed')
+3. enqueue(4), then dequeue():
+   inbox:  [4]
+   outbox: [3, 2]     (non-empty, so NO pour needed!)
+   pop outbox -> returns 2
 #+END_SRC
 
-#+RESULTS: list-queue
-: all 5 tests passed
+Why is this *amortized O(1)* even though a single pour can take O(n)? Follow the lifetime of any single item:
 
-Compaction fires when ~_head > len(_items)/2~, so it copies fewer elements than
-the pops that produced ~_head~; charge one extra unit per pop and the copy is
-paid for. The ~_head > 64~ guard only avoids tiny copies. Drop the half-full
-condition and every pop compacts, giving O(n) per pop and O(n²) for n pops.
+- It is pushed onto =inbox= once.
+- It is popped from =inbox= and pushed onto =outbox= at most once.
+- It is popped from =outbox= at most once.
 
-Mapping the idea to Python:
+That is at most 4 stack operations per item across the entire run. So m queue operations cost at most 4 * m total stack operations, which averages to O(1) per operation.
 
-- LIFO with cheap ends: plain =list= with =append= and =pop=
-- FIFO: =collections.deque= with =append= and =popleft=
-- Layer-by-layer frontier: =deque=, the queue in BFS on the graphs page
-- Most recent unresolved item: a stack, as in call frames and DFS backtracking
-- Window statistic: a monotone deque of indices, expired from the front
-
-* Bracket matching with a position
-
-Problem: given a string, return =(ok, index, reason)= for the first bracket
-fault. Constraints: one pass, O(n) time, O(n) space.
-
-Naive: count nesting depth. It rejects too many closers but accepts
-interleaving, because depth has no memory of which opener came last.
-
-#+NAME: brackets-naive
 #+BEGIN_SRC python
-def balanced_naive(s):
-    depth = 0
-    for ch in s:
-        if ch in '([{':
-            depth += 1
-        elif ch in ')]}':
-            depth -= 1
-            if depth < 0:
-                return False
-    return depth == 0
+from typing import List
 
-for s in ['()', '([)]', '(]']:
-    print(repr(s), balanced_naive(s))
-#+END_SRC
 
-#+RESULTS: brackets-naive
-: '()' True
-: '([)]' True
-: '(]' True
-
-Insight: the only opener that can close next is the most recent unmatched one.
-That is a stack, and each entry carries its index so the error points at a real
-byte.
-
-#+NAME: brackets
-#+BEGIN_SRC python
-PAIRS = {')': '(', ']': '[', '}': '{'}
-
-def check(s):
-    """Return (ok, index, reason); index is 0-based and -1 when ok."""
-    stack = []  # (opener, index)
-    for i, ch in enumerate(s):
-        if ch in '([{':
-            stack.append((ch, i))
-        elif ch in PAIRS:
-            if not stack:
-                return False, i, f'unexpected {ch!r}'
-            opener, at = stack.pop()
-            if opener != PAIRS[ch]:
-                return False, i, f'{ch!r} closes {opener!r} opened at {at}'
-    if stack:
-        opener, at = stack[-1]
-        return False, at, f'{opener!r} never closed'
-    return True, -1, 'ok'
-
-cases = [
-    ('', (True, -1, 'ok')),
-    ('()[]{}', (True, -1, 'ok')),
-    ('([{}])', (True, -1, 'ok')),
-    (')', (False, 0, "unexpected ')'")),
-    ('([)]', (False, 2, "')' closes '[' opened at 1")),
-    ('(]', (False, 1, "']' closes '(' opened at 0")),
-    ('((', (False, 1, "'(' never closed")),
-    ('if (a[0]) {}', (True, -1, 'ok')),
-]
-for text, expected in cases:
-    got = check(text)
-    assert got == expected, (text, got, expected)
-    print(f'{text!r:14} -> {got}')
-print(f'all {len(cases)} tests passed')
-#+END_SRC
-
-#+RESULTS: brackets
-: ''             -> (True, -1, 'ok')
-: '()[]{}'       -> (True, -1, 'ok')
-: '([{}])'       -> (True, -1, 'ok')
-: ')'            -> (False, 0, "unexpected ')'")
-: '([)]'         -> (False, 2, "')' closes '[' opened at 1")
-: '(]'           -> (False, 1, "']' closes '(' opened at 0")
-: '(('           -> (False, 1, "'(' never closed")
-: 'if (a[0]) {}' -> (True, -1, 'ok')
-: all 8 tests passed
-
-For an unclosed opener, point at ~stack[-1]~, the one a compiler would blame.
-
-* Min stack
-
-Problem: support =push=, =pop=, =top=, and =get_min= in O(1) each. Naive
-=min()= on every query is O(n) per call. Insight: keep a second stack of
-suffix minima. Invariant: =_mins= is non-increasing and =_mins[-1]= is the
-minimum of everything currently in =_data=.
-
-#+NAME: min-stack
-#+BEGIN_SRC python
-class MinStack:
-    __slots__ = ('_data', '_mins')
-
-    def __init__(self):
-        self._data = []
-        self._mins = []
-
-    def push(self, x):
-        self._data.append(x)
-        # <= not <: duplicates must be recorded so one pop does not erase
-        # the minimum while another copy is still present.
-        if not self._mins or x <= self._mins[-1]:
-            self._mins.append(x)
-
-    def pop(self):
-        if not self._data:
-            raise IndexError('pop from empty stack')
-        x = self._data.pop()
-        if x == self._mins[-1]:
-            self._mins.pop()
-        return x
-
-    def top(self):
-        return self._data[-1]
-
-    def get_min(self):
-        return self._mins[-1]
-
-s = MinStack()
-for x in [5, 3, 7, 3, 9]:
-    s.push(x)
-assert (s.top(), s.get_min()) == (9, 3)
-assert s.pop() == 9 and s.get_min() == 3
-assert s.pop() == 3 and s.get_min() == 3
-assert s.pop() == 7 and s.get_min() == 3
-assert s.pop() == 3 and s.get_min() == 5
-assert s.pop() == 5
-try:
-    s.get_min()
-except IndexError:
-    pass
-else:
-    raise AssertionError('empty min must raise')
-print('all 7 tests passed')
-#+END_SRC
-
-#+RESULTS: min-stack
-: all 7 tests passed
-
-Both stacks grow and shrink together: O(n) space, constant two.
-Push 5, 3, 7, 3, 9 then pop 9, 3, 7: with ~<~, =_mins= is ~[5]~ and
-=get_min()= returns 5 while 3 remains in =_data=. ~_mins[-1]~ pops only when it
-equals the data top, which happens exactly when the departing value was a
-running minimum, so every copy must be recorded; hence ~<=~ on push and ~==~ on
-pop.
-
-* Queue from two stacks
-
-Problem: FIFO using only =append= and =pop= on stacks. Naive: reverse the whole
-inbox on every dequeue, O(n) per call, O(n²) for n calls. Insight: an element
-only needs reversing once. Keep an inbox for pushes and an outbox for pops;
-refill the outbox only when it is empty.
-
-#+NAME: two-stack-queue
-#+BEGIN_SRC python
 class TwoStackQueue:
-    __slots__ = ('_inbox', '_outbox', '_moves')
+    def __init__(self) -> None:
+        self._inbox: List[int] = []
+        self._outbox: List[int] = []
 
-    def __init__(self):
-        self._inbox = []
-        self._outbox = []
-        self._moves = 0
-
-    def push(self, x):
-        self._inbox.append(x)
-
-    def pop(self):
+    def _pour_if_needed(self) -> None:
         if not self._outbox:
             while self._inbox:
                 self._outbox.append(self._inbox.pop())
-                self._moves += 1
-        if not self._outbox:
-            raise IndexError('pop from empty queue')
+
+    def enqueue(self, x: int) -> None:
+        self._inbox.append(x)
+
+    def dequeue(self) -> int:
+        self._pour_if_needed()
         return self._outbox.pop()
 
-    def __len__(self):
-        return len(self._inbox) + len(self._outbox)
+    def peek(self) -> int:
+        self._pour_if_needed()
+        return self._outbox[-1]
+
+    def empty(self) -> bool:
+        return not self._inbox and not self._outbox
+
 
 q = TwoStackQueue()
-for x in (1, 2, 3):
-    q.push(x)
-assert q.pop() == 1           # transfers 3, 2, 1
-q.push(4)
-q.push(5)
-assert [q.pop() for _ in range(4)] == [2, 3, 4, 5]
-assert q._moves == 5          # five elements, five transfers
-assert len(q) == 0
-print('all 4 tests passed, 5 moves for 5 elements')
+print("initially empty:", q.empty())
+for x in [-10, 20, 30]:
+    q.enqueue(x)
+print("dequeue:", q.dequeue())
+q.enqueue(40)
+print("peek:", q.peek())
+print("rest:", [q.dequeue(), q.dequeue(), q.dequeue()])
+print("empty at end:", q.empty())
 #+END_SRC
 
-#+RESULTS: two-stack-queue
-: all 4 tests passed, 5 moves for 5 elements
+#+RESULTS:
+: initially empty: True
+: dequeue: -10
+: peek: 20
+: rest: [20, 30, 40]
+: empty at end: True
 
-Amortized argument: each element is pushed to the inbox once, moved to the
-outbox at most once, and popped once, so O(1) amortized even when one =pop=
-costs O(k). Worst case for one call is O(n); say that before the interviewer
-asks. The outbox reverses the inbox once, so its front is the oldest element.
+* Matching and nesting patterns
 
-#+BEGIN_SRC diagram
-push 1 2 3            pop
-inbox  [1 2 3]        inbox  [ ]
-outbox [    ]   -->   outbox [3 2 1]   3 moves, reversed once
-                                  ^
-                                  next out = 1 (the oldest)
-#+END_SRC
+** Valid parentheses with the exact first error index
 
-* RPN evaluator
+Bracket matching is the textbook stack problem because nesting is strictly LIFO: the *last* bracket you opened must be the *first* one you close. Most candidates know how to return =True= or =False=, so interviewers often add a twist: return =-1= if the string is valid, or the *exact index of the first error* if it is not.
 
-Problem: evaluate a whitespace-separated reverse-Polish expression. Tokens are
-integers or =+ - * /=. Naive: scan for an operator, splice its two operands out
-of a list, and repeat; that is O(n²) shifting and no stable error position.
-Insight: a stack makes each token one push or one pop, and an underflow is an
-error with a position. Python's =//= floors (~(-7) // 2 == -4~), while RPN specs
-truncate toward zero (so ~(-7) / 2~ must give -3, not -3.5). Use =abs=
-arithmetic, not =int(a / b)=, which loses precision on large integers.
+Think carefully about the two ways a string can fail:
 
-#+NAME: rpn
+- An *unmatched closer* at index =i=: either the stack is empty, or the top opener does not match =s[i]=. The string becomes invalid at index =i= right away, so return =i=.
+- One or more *leftover openers* still on the stack when the loop finishes: we never hit a bad closer, so the earliest unclosed opener is the first error. That opener sits at the *bottom* of the stack (=stack[0]=), not the top (=stack[-1]=)!
+
+To support both cases cleanly, push =(char, index)= pairs onto the stack. Notice how clean the code stays when you map each closing bracket to its expected opener in a small dictionary.
+
 #+BEGIN_SRC python
-def trunc_div(a, b):
+from typing import List, Tuple
+
+
+def first_bracket_error(s: str) -> int:
+    expected_opener = {")": "(", "]": "[", "}": "{"}
+    openers = set(expected_opener.values())
+    stack: List[Tuple[str, int]] = []
+
+    for i, ch in enumerate(s):
+        if ch in openers:
+            stack.append((ch, i))
+        elif ch in expected_opener:
+            if not stack or stack[-1][0] != expected_opener[ch]:
+                return i
+            stack.pop()
+
+    # If openers remain, stack[0][1] is the earliest unclosed opener.
+    return stack[0][1] if stack else -1
+
+
+cases = [
+    "",
+    "(",
+    ")",
+    "({[]})",
+    "([)]",
+    "())",
+    "((()",
+    "([()]",
+    "a + (b * [c]",
+]
+for text in cases:
+    print(f"{text!r:16} -> {first_bracket_error(text)}")
+#+END_SRC
+
+#+RESULTS:
+: ''               -> -1
+: '('              -> 0
+: ')'              -> 0
+: '({[]})'         -> -1
+: '([)]'           -> 2
+: '())'            -> 2
+: '((()'           -> 0
+: '([()]'          -> 0
+: 'a + (b * [c]'   -> 4
+
+Look at ='([()]'= above: index 1 (='['=) is closed at index 4, so the only unclosed opener is ='('= at index 0. And in ='((()'=, two openers remain on the stack (indices 0 and 1), and =stack[0][1]= returns =0= — the earliest unclosed opener. Storing =(ch, i)= handles empty strings, single brackets, and nested mismatches uniformly.
+
+** Min stack in O(1)
+
+Now suppose an interviewer asks you to design a stack that supports =push=, =pop=, =top=, and =get_min=, all in O(1) time.
+
+If you try to track only a single =current_min= integer, you get stuck the moment =pop()= removes that minimum: you have no O(1) way to recover the *previous* minimum. The fix is to remember the minimum *at every height of the stack*.
+
+There are two clean implementations:
+
+- *Pair stack*: push =(value, min_so_far)= on every =push=. Zero risk of two stacks falling out of sync, and trivial to write under interview pressure.
+- *Auxiliary min-stack*: keep a second stack =mins= and only push =x= onto =mins= when ~not mins or x <= mins[-1]~ (note ~<=~, not ~<~, so duplicates are preserved!). Pop from =mins= whenever the popped value equals =mins[-1]=. This saves memory when the minimum rarely changes.
+
+Both run in O(1) time per operation and O(n) worst-case space. Below is the pair-stack version, which is my default recommendation in an interview unless the interviewer specifically asks to optimize memory for repeated values.
+
+#+BEGIN_SRC python
+from typing import List, Tuple
+
+
+class MinStack:
+    def __init__(self) -> None:
+        # Each entry stores (value, min_up_to_this_depth)
+        self._data: List[Tuple[int, int]] = []
+
+    def push(self, val: int) -> None:
+        cur_min = val if not self._data else min(val, self._data[-1][1])
+        self._data.append((val, cur_min))
+
+    def pop(self) -> int:
+        return self._data.pop()[0]
+
+    def top(self) -> int:
+        return self._data[-1][0]
+
+    def get_min(self) -> int:
+        return self._data[-1][1]
+
+
+ms = MinStack()
+for x in [5, -3, 7, -3, -8]:
+    ms.push(x)
+print("min after pushes:", ms.get_min())
+print("popped:", ms.pop(), "| new min:", ms.get_min())
+print("popped:", ms.pop(), "| new min:", ms.get_min())
+print("popped:", ms.pop(), "| new min:", ms.get_min())
+print("popped:", ms.pop(), "| new min:", ms.get_min())
+print("last popped:", ms.pop())
+#+END_SRC
+
+#+RESULTS:
+: min after pushes: -8
+: popped: -8 | new min: -3
+: popped: -3 | new min: -3
+: popped: 7 | new min: -3
+: popped: -3 | new min: 5
+: last popped: 5
+
+Notice how duplicate negative minimums (two copies of =-3=) work automatically without any special-case logic.
+
+* Expression evaluation and nested parsing
+
+** Reverse Polish Notation and Python's division trap
+
+In Reverse Polish Notation (RPN), operators come *after* their operands: =["2", "1", "+", "3", "*"]= means ~(2 + 1) * 3 = 9~. RPN needs no parentheses because the evaluation rule is completely unambiguous:
+
+- If the token is a number, push it onto the stack.
+- If the token is an operator, pop the top two numbers, apply the operator, and push the result back.
+
+Watch out for two classic bugs in Python:
+
+- *Operand order*: the first value you pop is the *right* operand (=b=), and the second value you pop is the *left* operand (=a=). For subtraction and division, you must compute =a - b= and =a / b=, not =b - a=.
+- *Negative integer division*: RPN problems (and C, Java, and Go) define integer division as *truncating toward zero*, so =-7 / 2= must give =-3=. Python's =//= operator *floors toward negative infinity*, so =-7 // 2= gives =-4=! For 32-bit interview integers, =int(a / b)= is short and exact. For huge arbitrary-precision integers (above 2^53), converting to float in =a / b= can lose low bits, so compute exact integer truncation with =abs(a) // abs(b)= and negate when the signs differ.
+
+#+BEGIN_SRC python
+from typing import List
+
+print("-7 // 2 (floor):   ", -7 // 2)
+print("int(-7 / 2) (trunc):", int(-7 / 2))
+
+
+def _trunc_div(a: int, b: int) -> int:
     q = abs(a) // abs(b)
-    return q if (a < 0) == (b < 0) else -q
+    return -q if (a < 0) != (b < 0) else q
 
-OPS = {'+': lambda a, b: a + b,
-       '-': lambda a, b: a - b,
-       '*': lambda a, b: a * b,
-       '/': trunc_div}
 
-def eval_rpn(tokens):
-    stack = []
-    for i, tok in enumerate(tokens):
-        if tok in OPS:
-            if len(stack) < 2:
-                raise ValueError(f'position {i}: {tok!r} needs two operands')
+def eval_rpn(tokens: List[str]) -> int:
+    if not tokens:
+        raise ValueError("empty RPN expression")
+    stack: List[int] = []
+    for tok in tokens:
+        if tok in {"+", "-", "*", "/"}:
             b = stack.pop()
             a = stack.pop()
-            if tok == '/' and b == 0:
-                raise ZeroDivisionError(f'position {i}: division by zero')
-            stack.append(OPS[tok](a, b))
+            if tok == "+":
+                stack.append(a + b)
+            elif tok == "-":
+                stack.append(a - b)
+            elif tok == "*":
+                stack.append(a * b)
+            else:
+                stack.append(_trunc_div(a, b))
         else:
-            try:
-                stack.append(int(tok))
-            except ValueError:
-                raise ValueError(f'position {i}: bad token {tok!r}')
+            stack.append(int(tok))
     if len(stack) != 1:
-        raise ValueError(f'{len(stack)} values left on the stack')
+        raise ValueError("malformed RPN expression")
     return stack[0]
 
-assert eval_rpn(['2', '1', '+', '3', '*']) == 9
-assert eval_rpn(['4', '13', '5', '/', '+']) == 6
-assert eval_rpn(['-7', '2', '/']) == -3          # truncation, not floor
-assert eval_rpn(['-7', '-2', '/']) == 3
-assert eval_rpn(['3', '-4', '*', '5', '+']) == -7
-assert eval_rpn(['18']) == 18
-for bad, exc in [(['1', '+'], ValueError),
-                 (['1', '0', '/'], ZeroDivisionError),
-                 (['1', 'x', '+'], ValueError),
-                 (['1', '2'], ValueError)]:
-    try:
-        eval_rpn(bad)
-    except exc:
-        pass
-    else:
-        raise AssertionError(f'{bad} should raise {exc.__name__}')
-print('all 10 tests passed')
+
+print("single:   ", eval_rpn(["42"]))
+print("example 1:", eval_rpn(["2", "1", "+", "3", "*"]))
+print("example 2:", eval_rpn(["4", "13", "5", "/", "+"]))
+print("neg div:  ", eval_rpn(["-7", "2", "/"]), eval_rpn(["7", "-2", "/"]), eval_rpn(["-7", "-2", "/"]))
+print("complex:  ", eval_rpn(["10", "6", "9", "3", "+", "-11", "*", "/", "*", "17", "+", "5", "+"]))
+print("big int:  ", eval_rpn([str(10**18 + 3), "2", "/"]))
 #+END_SRC
 
-#+RESULTS: rpn
-: all 10 tests passed
+#+RESULTS:
+: -7 // 2 (floor):    -4
+: int(-7 / 2) (trunc): -3
+: single:    42
+: example 1: 9
+: example 2: 6
+: neg div:   -3 -3 3
+: complex:   22
+: big int:   500000000000000001
 
-Edge cases: a single operand with no operator is valid; a trailing operator that
-underflows is not; unary minus belongs to the token, so tokenize with =split()=.
+** Decoding nested strings like "3[a2[c]]"
 
-* Monotonic stack
+Now let's tackle nested string decoding: given ="3[a2[c]]"=, return ="accaccacc"=. Given ="2[abc]3[cd]ef"=, return ="abcabccdcdcdef"=.
 
-Problem: next greater element. For each index, find the nearest later index with
-a strictly larger value, or -1. Naive: scan right from every index, O(n²), so
-the same shrinking suffix is rescanned.
+Candidates often get tangled trying to push individual characters onto a single stack and then hunt backwards for digits. There is a much cleaner mental model: think of the stack as a *call stack* that pauses your outer work whenever you enter a deeper bracket level.
 
-Insight: keep unresolved indices on a stack with non-increasing values. A new
-value pops every smaller top; those are its answers. At i, j survives only if
-every index between them held a value no larger than ~nums[j]~; a larger one
-would have popped j. So ~(j, i)~ is all ~<= nums[j]~, making i the first
-strictly greater index. Equals never pop, which is why ~[2, 2, 2]~ answers -1.
-Each index enters and leaves once, so O(n) time and space.
+At any moment, you maintain two local variables for the *current* bracket level:
 
-#+NAME: next-greater
-#+BEGIN_SRC python
-def next_greater(nums):
-    out = [-1] * len(nums)
-    stack = []  # indices, values strictly decreasing bottom -> top
-    for i, x in enumerate(nums):
-        while stack and nums[stack[-1]] < x:
-            out[stack.pop()] = i
-        stack.append(i)
-    return out
+- =chunks=: the list of string pieces built so far at this level.
+- =k=: the repeat count you are currently reading (handle multi-digit numbers with ~k = k * 10 + int(ch)~).
 
-nums = [2, 1, 2, 4, 3]
-res = next_greater(nums)
-print('index   :', list(range(len(nums))))
-print('value   :', nums)
-print('next idx:', res)
-print('next val:', [nums[j] if j != -1 else None for j in res])
+Now there are only four character cases:
 
-stack = []
-for i, x in enumerate(nums):
-    while stack and nums[stack[-1]] < x:
-        j = stack.pop()
-        print(f'  i={i} x={x}: pop {j} (value {nums[j]}), answer is {x}')
-    stack.append(i)
-    print(f'  i={i} x={x}: stack {[(k, nums[k]) for k in stack]}')
+- Digit: update ~k = k * 10 + int(ch)~.
+- Opening bracket =[=: pause the outer level by pushing =(chunks, k)= onto the stack, then reset ~chunks = []~ and ~k = 0~.
+- Closing bracket =]=: finish the inner level by popping =(prev_chunks, repeat)= from the stack, repeating ="".join(chunks)= =repeat= times, and appending that to =prev_chunks=. That combined list becomes your new =chunks=.
+- Letter: append =ch= to =chunks=.
 
-assert res == [3, 2, 3, -1, -1]
-assert next_greater([]) == []
-assert next_greater([5]) == [-1]
-assert next_greater([5, 4, 3, 2, 1]) == [-1] * 5
-assert next_greater([1, 2, 3]) == [1, 2, -1]
-assert next_greater([2, 2, 2]) == [-1, -1, -1]   # strictly greater only
-print('all 6 tests passed')
+Let's trace ="3[a2[c]]"= step by step so you can see the stack doing the heavy lifting:
+
+#+BEGIN_SRC diagram
+Input: "3[a2[c]]"
+
+ch  | action                 | stack                 | chunks        | k
+----+------------------------+-----------------------+---------------+--
+'3' | digit: k = 3           | []                    | []            | 3
+'[' | save ([], 3), reset    | [([], 3)]             | []            | 0
+'a' | append 'a'             | [([], 3)]             | ['a']         | 0
+'2' | digit: k = 2           | [([], 3)]             | ['a']         | 2
+'[' | save (['a'], 2), reset | [([], 3), (['a'], 2)] | []            | 0
+'c' | append 'c'             | [([], 3), (['a'], 2)] | ['c']         | 0
+']' | pop (['a'], 2) + 'cc'  | [([], 3)]             | ['a', 'cc']   | 0
+']' | pop ([], 3) + 'acc'*3  | []                    | ['accaccacc'] | 0
+
+Result: "".join(chunks) == "accaccacc"
 #+END_SRC
 
-#+RESULTS: next-greater
-: index   : [0, 1, 2, 3, 4]
-: value   : [2, 1, 2, 4, 3]
-: next idx: [3, 2, 3, -1, -1]
-: next val: [4, 2, 4, None, None]
-:   i=0 x=2: stack [(0, 2)]
-:   i=1 x=1: stack [(0, 2), (1, 1)]
-:   i=2 x=2: pop 1 (value 1), answer is 2
-:   i=2 x=2: stack [(0, 2), (2, 2)]
-:   i=3 x=4: pop 2 (value 2), answer is 4
-:   i=3 x=4: pop 0 (value 2), answer is 4
-:   i=3 x=4: stack [(3, 4)]
-:   i=4 x=3: stack [(3, 4), (4, 3)]
-: all 6 tests passed
+Notice we store =chunks= as a =List[str]= and join at =]= rather than concatenating strings in a loop with =+=, keeping string assembly fast and Pythonic.
 
-Daily temperatures reuses the pass with answer ~i - j~; equal temperatures stay,
-so the comparison remains strict.
-
-#+NAME: daily-temps
 #+BEGIN_SRC python
-def daily_temperatures(temps):
+from typing import List, Tuple
+
+
+def decode_string(s: str) -> str:
+    stack: List[Tuple[List[str], int]] = []
+    chunks: List[str] = []
+    k = 0
+
+    for ch in s:
+        if ch.isdigit():
+            k = k * 10 + int(ch)
+        elif ch == "[":
+            stack.append((chunks, k))
+            chunks = []
+            k = 0
+        elif ch == "]":
+            prev_chunks, repeat = stack.pop()
+            prev_chunks.append("".join(chunks) * repeat)
+            chunks = prev_chunks
+        else:
+            chunks.append(ch)
+
+    return "".join(chunks)
+
+
+for encoded in ["", "abc", "0[abc]", "3[a2[c]]", "2[abc]3[cd]ef", "12[a]"]:
+    print(f"{encoded!r:16} -> {decode_string(encoded)!r}")
+#+END_SRC
+
+#+RESULTS:
+: ''               -> ''
+: 'abc'            -> 'abc'
+: '0[abc]'         -> ''
+: '3[a2[c]]'       -> 'accaccacc'
+: '2[abc]3[cd]ef'  -> 'abcabccdcdcdef'
+: '12[a]'          -> 'aaaaaaaaaaaa'
+
+* Monotonic stacks, demystified
+
+** The mental model: people waiting in line
+
+"Monotonic stack" sounds intimidating until you see what it really is: a normal stack where we maintain one invariant — the values on the stack are always sorted (either decreasing or increasing from bottom to top).
+
+Picture people standing in a line, all facing right, each waiting to see the *first person taller than them* walk into the room.
+
+- When someone arrives who is shorter than (or the same height as) the last person waiting, nobody gets an answer yet. The newcomer simply steps into the waiting line behind them.
+- When a *taller* person walks in, everyone at the front of the waiting line who is shorter than the newcomer finally sees their taller person! They record their answer and leave the line forever.
+- Once everyone shorter has left, the newcomer joins the waiting line.
+
+Look at who is left waiting at every moment: because anyone shorter than a newer arrival was already popped, the waiting line is *guaranteed* to be sorted from tallest (bottom) to shortest (top) — a *monotonic decreasing stack*.
+
+One golden rule before we code: *always push indices onto a monotonic stack, not raw values*. An index gives you the value (=arr[i]=) and the position (=i - prev=). A raw value throws the position away.
+
+** Daily temperatures and next greater element in O(n)
+
+Given daily temperatures =temps=, return an array =ans= where =ans[i]= is how many days you have to wait after day =i= for a warmer temperature (or =0= if no warmer day comes).
+
+The naive approach scans right from every day =i= until it finds a warmer day, which takes O(n^2) on a decreasing array like =[90, 89, 88, ..., 1]=.
+
+With our waiting-line mental model, we keep a monotonic decreasing stack of *unresolved day indices*. When day =i= arrives with a warmer temperature than =temps[stack[-1]]=, we pop ~prev = stack.pop()~ and immediately fill in ~ans[prev] = i - prev~.
+
+Watch the comparison operator carefully: the condition MUST be *strict* (~temps[stack[-1]] < temp~), never ~<=~. If you accidentally write ~<=~, then equal temperatures like =[70, 70, 70]= falsely pop each other and return =[1, 1, 0]= instead of =[0, 0, 0]=. With strict ~<~, equal values remain on the stack (a *non-strictly decreasing* stack) until a strictly warmer day arrives.
+
+Let's trace =[73, 74, 75, 71, 69, 72, 76, 73]=:
+
+#+BEGIN_SRC diagram
+temps = [73, 74, 75, 71, 69, 72, 76, 73]
+idx:      0   1   2   3   4   5   6   7
+
+i=0 (73): push 0                       stack=[0(73)]
+i=1 (74): 74 > 73 -> pop 0, ans[0]=1   stack=[1(74)]
+i=2 (75): 75 > 74 -> pop 1, ans[1]=1   stack=[2(75)]
+i=3 (71): 71 <= 75 -> push 3           stack=[2(75), 3(71)]
+i=4 (69): 69 <= 71 -> push 4           stack=[2(75), 3(71), 4(69)]
+i=5 (72): 72 > 69 -> pop 4, ans[4]=1
+          72 > 71 -> pop 3, ans[3]=2
+          72 <= 75 -> push 5           stack=[2(75), 5(72)]
+i=6 (76): 76 > 72 -> pop 5, ans[5]=1
+          76 > 75 -> pop 2, ans[2]=4   stack=[6(76)]
+i=7 (73): 73 <= 76 -> push 7           stack=[6(76), 7(73)]
+
+Leftover indices (6, 7) keep default ans=0.
+ans = [1, 1, 4, 2, 1, 1, 0, 0]
+#+END_SRC
+
+Interviewers almost always ask: "Wait, there is a =while= loop inside a =for= loop — why isn't this O(n^2)?" Here is the exact 1-sentence proof you should have memorized:
+
+Each index is *pushed onto the stack once and popped at most once*, so the =while= loop executes at most n pops across the entire run, making total time O(n).
+
+#+BEGIN_SRC python
+from typing import List
+
+
+def daily_temperatures(temps: List[int]) -> List[int]:
     ans = [0] * len(temps)
-    stack = []
-    for i, t in enumerate(temps):
-        while stack and temps[stack[-1]] < t:
-            j = stack.pop()
-            ans[j] = i - j
+    stack: List[int] = []  # non-strictly decreasing temperatures (by index)
+
+    for i, temp in enumerate(temps):
+        while stack and temps[stack[-1]] < temp:
+            prev = stack.pop()
+            ans[prev] = i - prev
         stack.append(i)
+
     return ans
 
-assert daily_temperatures([73, 74, 75, 71, 69, 72, 76, 73]) == [1, 1, 4, 2, 1, 1, 0, 0]
-assert daily_temperatures([30, 60, 90]) == [1, 1, 0]
-assert daily_temperatures([90, 80, 70]) == [0, 0, 0]
-assert daily_temperatures([]) == []
-print('all 4 tests passed')
+
+def next_greater_elements(nums: List[int]) -> List[int]:
+    ans = [-1] * len(nums)
+    stack: List[int] = []
+
+    for i, val in enumerate(nums):
+        while stack and nums[stack[-1]] < val:
+            ans[stack.pop()] = val
+        stack.append(i)
+
+    return ans
+
+
+for sample in [[73, 74, 75, 71, 69, 72, 76, 73], [70, 70, 70], [90, 80, 70], [5], []]:
+    print(f"temps={sample} -> {daily_temperatures(sample)}")
+print("nge [2, 1, 5, 3, 6, 4]:", next_greater_elements([2, 1, 5, 3, 6, 4]))
+print("nge [-5, -5, -2, -8]:  ", next_greater_elements([-5, -5, -2, -8]))
 #+END_SRC
 
-#+RESULTS: daily-temps
-: all 4 tests passed
+#+RESULTS:
+: temps=[73, 74, 75, 71, 69, 72, 76, 73] -> [1, 1, 4, 2, 1, 1, 0, 0]
+: temps=[70, 70, 70] -> [0, 0, 0]
+: temps=[90, 80, 70] -> [0, 0, 0]
+: temps=[5] -> [0]
+: temps=[] -> []
+: nge [2, 1, 5, 3, 6, 4]: [5, 5, 6, 6, -1, -1]
+: nge [-5, -5, -2, -8]:   [-2, -2, -1, -1]
 
-Largest rectangle in a histogram: a bar's rectangle extends to the first strictly
-shorter bar on each side. Naive: try every pair
-of boundaries and take the minimum height, O(n²). The stack holds increasing
-heights, and a bar no taller than the top is its right boundary. While p sits on
-the stack, the index below it is the nearest bar strictly shorter than ~h[p]~:
-bars between them are all ~>= h[p]~ (a shorter one would have been popped by an
-even shorter bar, and that survivor would still sit above the left wall), and
-any bar in between that survived to p is popped by p itself.
-So when p pops at i, the top is the left wall and ~width = i - top - 1~. The ~>=~
-pop test keeps that top strictly shorter. A trailing 0 is no taller than any
-non-negative height, so ~>=~ flushes the stack; with negative heights it would
-not. Every bar is pushed and popped once: O(n) time, O(n) space. The two pops
-show the width rule.
+** Largest rectangle in a histogram
+
+Now let's apply the same machinery to a famous hard problem: given bar heights =heights= (each bar has width 1), find the area of the largest rectangle that fits under the histogram.
+
+Start from the geometry. Suppose a rectangle has height =h= determined by some bar at index =mid=. How wide can that rectangle stretch?
+
+- To the *right*, it can extend until the *first bar shorter than =h=*. Call that index =right=.
+- To the *left*, it can extend until the *first bar shorter than =h=*. Call that index =left= (or =-1= if no bar to the left is shorter).
+- Every bar strictly between =left= and =right= is at least as tall as =h=, so the widest rectangle of height =h= has width =right - left - 1= and area =h * (right - left - 1)=.
+
+Now flip our monotonic stack from decreasing to *non-strictly increasing*. Maintain a stack of bar indices with non-decreasing heights. The moment a strictly shorter bar arrives at index =i= (~heights[stack[-1]] > cur_h~), pop ~mid = stack.pop()~. Look at what you immediately know about =mid=:
+
+- Its *right boundary* is =i=, because =i= is the first bar to the right that is strictly shorter than =heights[mid]=.
+- Its *left boundary* is the *new* =stack[-1]= (or =-1= if the stack is now empty), whose height is less than or equal to =heights[mid]=.
+
+Wait — what happens on equal-height bars like =[3, 3, 3]=? This is the *strict vs non-strict tie-breaking invariant* interviewers love to probe:
+
+- With ~>~ (non-strictly increasing stack), equal bars stay on the stack. When the =0= sentinel pops index =2= and index =1=, their =stack[-1]= is another =3=, so their computed widths are truncated (1 and 2). Then index =0= — the *leftmost* bar of the plateau — pops with ~left = -1~ and ~right = 3~, capturing the exact full width 3 and area 9.
+- With ~>=~ (strictly increasing stack), each equal bar pops the previous one, so =stack[-1]= is always strictly shorter, and the *rightmost* bar of the plateau captures the exact full width instead.
+- Either comparator gives the exact global maximum area, because at least one bar in every equal-height plateau sees both true strictly-shorter boundaries!
+
+One more trick makes the code spotless: treat index =len(heights)= as having a virtual sentinel bar of height =0=. Since =0= is shorter than every positive bar, it automatically flushes every bar still sitting on the stack at the end, without mutating the input list or duplicating post-loop cleanup.
 
 #+BEGIN_SRC diagram
-i=4 (x=2): pop idx3 (h=6) -> top idx2, width 1, area 6
-           pop idx2 (h=5) -> top idx1, width 4-1-1=2, area 10
+heights = [2, 1, 5, 6, 2, 3]  (+ virtual 0 sentinel at idx 6)
 
-idx   0  1  2  3  4  5
-h     2  1  5  6  2  3
-         ^  |__|
-       top   p=2     top is the nearest bar shorter than h[p]
+      #
+    # #       When i=4 (height 2) arrives:
+    # #       1. pop mid=3 (h=6): left=stack[-1]=2, right=4
+    # #   #      width = 4 - 2 - 1 = 1 -> area = 6 * 1 = 6
+#   # # # #   2. pop mid=2 (h=5): left=stack[-1]=1, right=4
+# # # # # #      width = 4 - 1 - 1 = 2 -> area = 5 * 2 = 10  <-- best!
+0 1 2 3 4 5      bars 2 and 3 both stretch between left=1 and right=4
 #+END_SRC
 
-#+NAME: histogram
+Let's code this up and verify it on tricky edge cases (strictly increasing, strictly decreasing, zeros, ties, single bar, and empty input).
+
 #+BEGIN_SRC python
-def largest_rectangle(heights):
-    h = list(heights) + [0]   # sentinel: strictly shorter than every bar
-    stack = [-1]              # -1 sentinel removes the empty-stack check
+from typing import List
+
+
+def largest_rectangle_area(heights: List[int]) -> int:
+    stack: List[int] = []  # non-strictly increasing heights (by index)
     best = 0
-    for i, x in enumerate(h):
-        while stack[-1] != -1 and h[stack[-1]] >= x:
-            height = h[stack.pop()]
-            width = i - stack[-1] - 1
-            best = max(best, height * width)
+    n = len(heights)
+
+    for i in range(n + 1):
+        cur_h = heights[i] if i < n else 0  # 0 sentinel flushes remaining bars
+        while stack and heights[stack[-1]] > cur_h:
+            h = heights[stack.pop()]
+            left = stack[-1] if stack else -1
+            width = i - left - 1
+            best = max(best, h * width)
         stack.append(i)
+
     return best
 
-assert largest_rectangle([2, 1, 5, 6, 2, 3]) == 10
-assert largest_rectangle([]) == 0
-assert largest_rectangle([0]) == 0
-assert largest_rectangle([4, 4, 4]) == 12
-assert largest_rectangle([1, 2, 3, 4]) == 6
-assert largest_rectangle([4, 3, 2, 1]) == 6
-print('all 6 tests passed')
+
+tests = [
+    [2, 1, 5, 6, 2, 3],
+    [2, 4],
+    [1, 2, 3, 4, 5],
+    [5, 4, 3, 2, 1],
+    [3, 3, 3],
+    [2, 0, 2],
+    [0, 0, 0],
+    [5],
+    [],
+]
+for bars in tests:
+    print(f"{str(bars):20} -> {largest_rectangle_area(bars)}")
 #+END_SRC
 
-#+RESULTS: histogram
-: all 6 tests passed
+#+RESULTS:
+: [2, 1, 5, 6, 2, 3]   -> 10
+: [2, 4]               -> 4
+: [1, 2, 3, 4, 5]      -> 9
+: [5, 4, 3, 2, 1]      -> 9
+: [3, 3, 3]            -> 9
+: [2, 0, 2]            -> 2
+: [0, 0, 0]            -> 0
+: [5]                  -> 5
+: []                   -> 0
 
-Switching to ~h[stack[-1]] > x~ keeps equal bars, so the previous equal bar is
-the left boundary; the width must then count it once. Mixing tests gives
-off-by-one widths.
+Look how concise that is: 12 lines of logic, O(n) time, O(n) space, and the =0= sentinel handles all leftover bars uniformly.
 
-Trapping rain water, two ways. Naive scans left and right for every index,
-O(n²). Two pointers, O(1) space: ~left_max <= right_max~, so the level above
-~lo+1~ is ~max(left_max, h[lo+1])~, capped by the true right maximum, which is
-at least ~right_max~. Assign ~left_max~ that maximum before adding so the term
-cannot go negative. The
-stack version adds layers: ~min(left wall, right wall) - bottom~ is the height,
-and ~i - stack[-1] - 1~ excludes both walls. Both are O(n) time; the stack is
-O(n) space.
+* Monotonic deque: sliding window maximum in O(n)
 
-#+NAME: rain-water
-#+BEGIN_SRC python
-def trap_two_pointer(height):
-    if not height:
-        return 0
-    lo, hi = 0, len(height) - 1
-    left_max, right_max = height[lo], height[hi]
-    water = 0
-    while lo < hi:
-        if left_max <= right_max:
-            lo += 1
-            left_max = max(left_max, height[lo])
-            water += left_max - height[lo]
-        else:
-            hi -= 1
-            right_max = max(right_max, height[hi])
-            water += right_max - height[hi]
-    return water
+Given an array =nums= and a window size =k=, return the maximum element in every contiguous window of length =k=.
 
-def trap_stack(height):
-    water, stack = 0, []
-    for i, x in enumerate(height):
-        while stack and height[stack[-1]] < x:
-            bottom = stack.pop()
-            if not stack:
-                break
-            width = i - stack[-1] - 1
-            water += (min(height[stack[-1]], x) - height[bottom]) * width
-        stack.append(i)
-    return water
+First, consider a max-heap approach. As you slide right, you push =(-nums[i], i)= onto a heap and lazily discard any top entry whose index is ~<= i - k~. That works and is easy to code, but every push and pop takes O(log n), giving O(n * log n) total time.
 
-cases = [[0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1],
-         [4, 2, 0, 3, 2, 5],
-         [], [3], [2, 2], [5, 4, 3, 2, 1]]
-for h in cases:
-    a, b = trap_two_pointer(h), trap_stack(h)
-    assert a == b, (h, a, b)
-assert trap_two_pointer(cases[0]) == 6
-assert trap_two_pointer(cases[1]) == 9
-print('all 6 cases agree, both methods')
-#+END_SRC
+We can beat that and reach O(n) by asking: *which indices inside the current window actually have a chance of ever being the maximum?*
 
-#+RESULTS: rain-water
-: all 6 cases agree, both methods
+Suppose index =a= came before index =b= (=a < b=), and ~nums[a] <= nums[b]~. Then =a= is completely *dominated* by =b=: it is smaller (or equal) AND it will expire from the window sooner than =b=. So =a= can never be the maximum of the current window or any future window — throw it away!
 
-Edge case: flat and monotone arrays trap nothing, and the two-pointer loop must
-not move past the meeting index. The stack version pops only on strictly
-greater bars, so equal bars stay and form a flat bottom instead of a basin.
+To maintain only these surviving candidates, use a =collections.deque= storing indices in *strictly decreasing order of value*, enforcing two eviction rules at every step =i=:
 
-* Monotonic deque
+- *Evict stale indices from the left*: if ~dq[0] <= i - k~, call =dq.popleft()=.
+- *Evict dominated indices from the right*: while =dq= and ~nums[dq[-1]] <= nums[i]~, call =dq.pop()=.
 
-Problem: sliding-window maximum. Naive: =max(nums[i:i+k])= per window, O(nk).
-Insight: a deque of indices with decreasing values, its front the current
-maximum. On insert, pop
-the back while it is no larger: if ~j < i~ and ~nums[j] <= nums[i]~, j expires
-before i, and every window containing j also contains i with a value at least as
-large, so j can never be the unique maximum. On expiry the window is
-~[i-k+1, i]~, so ~dq[0] <= i-k~ means the front has left. One ~if~ suffices
-because i grows by one, so at most one index expires per step. The expiry check
-with k=2:
+Notice why we use non-strict ~<=~ here instead of ~<~: when a duplicate maximum arrives at a later index =i=, it strictly dominates the earlier equal index because it has the same value and stays in the window longer. Evicting with ~<=~ keeps the deque strictly decreasing and as small as possible.
+
+Then append =i= to the right. Because values are strictly decreasing from left to right, =nums[dq[0]]= is always the maximum of the current window in O(1) time. And because each index is pushed once and popped at most once (either from the left or the right), the whole scan is O(n).
 
 #+BEGIN_SRC diagram
-k=2, nums = 9 8 7
+nums = [1, 3, -1, -3, 5, 3, 6, 7], k = 3
 
-i=1   dq [0 1]      window [0,1]   front idx0 -> max 9
-i=2   dq [0 1 2]    i-k = 0, front idx0 <= 0 -> expired
-      dq [1 2]      window [1,2]   front idx1 -> max 8
+i | val | evict left | evict right  | dq (idx:val)        | window max
+--+-----+------------+--------------+---------------------+-----------
+0 |   1 | -          | -            | [0:1]               | -
+1 |   3 | -          | pop 0:1      | [1:3]               | -
+2 |  -1 | -          | -            | [1:3, 2:-1]         | 3
+3 |  -3 | -          | -            | [1:3, 2:-1, 3:-3]   | 3
+4 |   5 | popleft 1  | pop 3, 2     | [4:5]               | 5
+5 |   3 | -          | -            | [4:5, 5:3]          | 5
+6 |   6 | -          | pop 5, 4     | [6:6]               | 6
+7 |   7 | -          | pop 6        | [7:7]               | 7
+
+Output: [3, 3, 5, 5, 6, 7]
 #+END_SRC
 
-#+NAME: window-max
+Let's implement =max_sliding_window= and cross-check it against a brute-force reference on edge cases (empty input, ~k > len(nums)~, strictly increasing or decreasing, all-equal, single element, and all-negative values).
+
 #+BEGIN_SRC python
 from collections import deque
+from typing import Deque, List
 
-def window_max(nums, k):
-    if k <= 0:
-        raise ValueError('k must be positive')
-    dq = deque()   # indices; nums[dq[0]] is the window maximum
-    out = []
-    for i, x in enumerate(nums):
-        while dq and nums[dq[-1]] <= x:
+
+def max_sliding_window(nums: List[int], k: int) -> List[int]:
+    if not nums or k <= 0 or k > len(nums):
+        return []
+
+    dq: Deque[int] = deque()  # indices with strictly decreasing values
+    out: List[int] = []
+
+    for i, val in enumerate(nums):
+        if dq and dq[0] <= i - k:
+            dq.popleft()
+        while dq and nums[dq[-1]] <= val:
             dq.pop()
         dq.append(i)
-        if dq[0] <= i - k:
-            dq.popleft()
+
         if i >= k - 1:
             out.append(nums[dq[0]])
+
     return out
 
-assert window_max([1, 3, -1, -3, 5, 3, 6, 7], 3) == [3, 3, 5, 5, 6, 7]
-assert window_max([1], 1) == [1]
-assert window_max([1, 2], 1) == [1, 2]
-assert window_max([9, 8, 7, 6], 2) == [9, 8, 7]
-assert window_max([1, 1, 1], 2) == [1, 1]
-assert window_max([1, 2, 3], 5) == []
-print('all 6 tests passed')
+
+def brute_sliding_window(nums: List[int], k: int) -> List[int]:
+    if not nums or k <= 0 or k > len(nums):
+        return []
+    return [max(nums[i : i + k]) for i in range(len(nums) - k + 1)]
+
+
+cases = [
+    ([1, 3, -1, -3, 5, 3, 6, 7], 3),
+    ([9, 8, 7, 6, 5], 2),
+    ([1, 2, 3, 4, 5], 2),
+    ([4, 4, 4, 4], 2),
+    ([-5, -2, -8, -1], 2),
+    ([7], 1),
+    ([1, 2], 5),
+    ([], 3),
+]
+for arr, k in cases:
+    fast = max_sliding_window(arr, k)
+    slow = brute_sliding_window(arr, k)
+    assert fast == slow
+    print(f"k={k}, nums={arr} -> {fast}")
 #+END_SRC
 
-#+RESULTS: window-max
-: all 6 tests passed
+#+RESULTS:
+: k=3, nums=[1, 3, -1, -3, 5, 3, 6, 7] -> [3, 3, 5, 5, 6, 7]
+: k=2, nums=[9, 8, 7, 6, 5] -> [9, 8, 7, 6]
+: k=2, nums=[1, 2, 3, 4, 5] -> [2, 3, 4, 5]
+: k=2, nums=[4, 4, 4, 4] -> [4, 4, 4]
+: k=2, nums=[-5, -2, -8, -1] -> [-2, -2, -1]
+: k=1, nums=[7] -> [7]
+: k=5, nums=[1, 2] -> []
+: k=3, nums=[] -> []
 
-Why linear: each index is appended once and popped at most once, so the inner
-=while= costs O(1) amortized and the scan is O(n) time with O(k) space. A
-Codeforces write-up states the same two rules. Using ~<=~ keeps the newest of
-equal values, and the older one expires first.
+* Thinking to Python
 
-#+NAME: window-bench
-#+BEGIN_SRC python
-from collections import deque
-from random import Random
-from time import perf_counter
+When you read an interview prompt, map the structural clue straight to the right Python tool:
 
-def bench(fn, *args, repeat=3):
-    # Browser clocks can round to 1 ms (WebKit), so one fast call may measure
-    # 0.0 s and turn a printed ratio into ZeroDivisionError. Grow the batch
-    # until a sample is visible, then report seconds per call.
-    calls = 1
-    while True:
-        best = float('inf')
-        for _ in range(repeat):
-            t0 = perf_counter()
-            for _ in range(calls):
-                fn(*args)
-            best = min(best, perf_counter() - t0)
-        if best >= 0.005 or calls >= 1_000_000:
-            return max(best / calls, 1e-9)
-        calls *= 2
+| Problem clue | Mental model | Python tool and key ops | Time |
+|---+---+---+---|
+| Most recent unfinished item | LIFO plate stack | =list= with =append=, =pop= | O(1) per op |
+| Oldest waiting item (BFS, tasks) | FIFO coffee line | =collections.deque= with =append=, =popleft= | O(1) per op |
+| Nested brackets or call frames | Push outer state on open, pop on close | =list= of tuples =(state, ...)= | O(n) |
+| Track stack min or max in O(1) | Snapshot aggregate at each height | =list= of =(val, cur_min)= | O(1) per op |
+| Next greater or warmer element | Waiting line sorted tall to short | Monotonic decreasing stack of indices | O(n) |
+| Nearest smaller on both sides (histogram) | Popped bar sees left and right bounds | Monotonic increasing stack + =0= sentinel | O(n) |
+| Sliding window max or min | Drop expired left, drop dominated right | Monotonic =deque= of indices | O(n) |
 
-def naive(nums, k):
-    return [max(nums[i:i + k]) for i in range(len(nums) - k + 1)]
+* How to explain monotonic stacks and deques out loud
 
-def monotone(nums, k):
-    dq, out = deque(), []
-    for i, x in enumerate(nums):
-        while dq and nums[dq[-1]] <= x:
-            dq.pop()
-        dq.append(i)
-        if dq[0] <= i - k:
-            dq.popleft()
-        if i >= k - 1:
-            out.append(nums[dq[0]])
-    return out
+Interviewers grade clarity of thought as much as working code. Practice delivering short, concrete explanations like these before you start typing:
 
-rng = Random(0)
-nums = [rng.randrange(1000) for _ in range(4000)]
-k = 50
-assert naive(nums, k) == monotone(nums, k)
-a, b = bench(naive, nums, k), bench(monotone, nums, k)
-print(f'naive {a * 1e3:.1f} ms, monotone {b * 1e3:.1f} ms, {a / b:.0f}x')
-#+END_SRC
-
-At k=50 the slice and ~max()~ both run in C, so the ratio is about 3x; at k=1000
-it is about 31x. Set k=1000 and rerun. The slice copy in ~naive~ hides the
-constant: the scan still repeats k work per window.
-
-* Stack-based parsing
-
-Problem: decode =3[a2[c]]= to =accaccacc=. Counts are decimal and groups nest.
-Naive: repeatedly find the innermost =[ ... ]=, expand it, and rescan; each
-expansion copies the prefix, and an attacker picks counts that amplify it.
-Insight: one left-to-right pass with a stack of ~(prefix, repeat)~ saved at
-every opening bracket; a closing bracket pops and multiplies only the group it
-closes. Cost is ~O(output + Σ|prefix|)~ over closing brackets. For
-~'2[a]' * m~ that sum is ~Θ(m²)~ at depth 1 (800 input characters write
-40,200); only one nested chain makes it ~O(output)~. The ~max_len~ cap bounds
-output length, not this copying: ~'2[a]' * 25000~ passes it while copying about
-1.25e9 characters. Add copied characters to ~total~ to bound the work. Space is
-O(output), which the cap then bounds.
-
-#+NAME: decode
-#+BEGIN_SRC python
-def decode_naive(s):
-    while '[' in s:
-        close = s.index(']')
-        open_ = s.rindex('[', 0, close)
-        j = open_ - 1
-        while j >= 0 and s[j].isdigit():
-            j -= 1
-        repeat = int(s[j + 1:open_])
-        s = s[:j + 1] + s[open_ + 1:close] * repeat + s[close + 1:]
-    return s
-
-def decode(s, max_len=100_000):
-    stack = []          # (prefix so far, repeat count)
-    cur, num = [], 0
-    total = 0           # characters the output would have right now
-    for i, ch in enumerate(s):
-        if ch.isdigit():
-            num = num * 10 + int(ch)
-        elif ch == '[':
-            stack.append((''.join(cur), num))
-            cur, num = [], 0
-        elif ch == ']':
-            if num:
-                raise ValueError(f'position {i}: digits without [')
-            if not stack:
-                raise ValueError(f'position {i}: unmatched ]')
-            prefix, repeat = stack.pop()
-            inner = ''.join(cur)
-            total += len(inner) * (repeat - 1)
-            if total > max_len:
-                raise ValueError(f'position {i}: output limit exceeded')
-            cur = [prefix + inner * repeat]
-        else:
-            total += 1
-            if total > max_len:
-                raise ValueError(f'position {i}: output limit exceeded')
-            cur.append(ch)
-    if num:
-        raise ValueError('digits without [')
-    if stack:
-        raise ValueError('unmatched [')
-    return ''.join(cur)
-
-assert decode('3[a2[c]]') == 'accaccacc'
-assert decode('2[abc]3[cd]ef') == 'abcabccdcdcdef'
-assert decode('10[a]') == 'a' * 10
-assert decode('abc') == 'abc'
-assert decode('') == ''
-assert decode('2[]') == ''
-for s in ('3[a', ']', '2[3]'):
-    try:
-        decode(s)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(f'{s!r} should raise')
-assert decode('3[a2[c]]') == decode_naive('3[a2[c]]')
-try:
-    decode('1000000[a]', max_len=1000)
-except ValueError:
-    pass
-else:
-    raise AssertionError('output cap must fire')
-try:
-    decode('a' * 2000, max_len=1000)
-except ValueError:
-    pass
-else:
-    raise AssertionError('literal cap must fire')
-print('all 12 tests passed')
-#+END_SRC
-
-#+RESULTS: decode
-: all 12 tests passed
-
-For untrusted input, the cap must run on literal appends as well as on closes.
-Checking only at ~]~ lets ~decode('a' * 2000, max_len=1000)~ return 2000
-characters, because bracket-free input never reaches that branch. The running
-~total~ tracks output as characters arrive, so the cap fires before memory grows.
-The heap stack cannot hit a recursion limit, which is why the iterative form is
-the safe default on a network.
+- *Monotonic stack (Daily Temperatures)*: "Instead of scanning forward from every day, I will keep a stack of day indices whose warmer day we have not found yet. Whenever today is strictly warmer than the day at the top of the stack, I pop that day and record the gap =i - prev=. Using strict less-than keeps equal temperatures unresolved until a warmer day arrives, and the stack stays non-increasing. Each index is pushed once and popped at most once, so the whole scan is O(n)."
+- *Histogram boundary trick*: "Any maximal rectangle is capped by some bar =h= and spans between the nearest shorter bar on its left and the nearest shorter bar on its right. If I keep a non-strictly increasing stack of indices, the moment a shorter bar arrives at =i=, popping a taller bar gives me right boundary =i= and left boundary =stack[-1]= (or =-1= if empty). On equal-height plateaus, the leftmost bar of the plateau sees both true strictly-shorter boundaries, so the global maximum is exact. I will append a virtual height-0 bar at the end so every remaining bar flushes through the exact same loop."
+- *Monotonic deque vs heap (Sliding Window Maximum)*: "A max-heap with lazy deletion works in O(n * log n), but we can get O(n) with a monotonic decreasing deque of indices. At each step I drop the front index if it fell out of the window, and I drop any back indices whose values are less than or equal to the current element because they are both smaller and expire sooner — they can never win a future window. That keeps the window maximum at =dq[0]= in O(1), and each index enters and leaves the deque at most once."
 
 * Drill
 
-- Wildcard parentheses, 12 minutes: given a string of =( ) *=, decide whether it
-  can be balanced. Example =(*))= is true, =((*= is false.
-- Asteroid collision, 12 minutes: positive moves right, negative moves left;
-  equal sizes annihilate. Return the final state of =[5, 10, -5]=.
-- Remove k digits, 15 minutes: delete =k= digits from a decimal string to
-  minimize the result, no leading zeros. Example ~num = "1432219", k = 3~ gives
-  ="1219"=.
-- Maximal rectangle, 20 minutes: a binary matrix, return the largest all-1
-  rectangle. Reduce each row to a histogram and reuse the sentinel stack.
-- Queue with O(1) amortized maximum, 20 minutes: support =push=, =pop=, and
-  =max= using one monotone deque; state the invariant and the expiry rule.
+Set a timer and solve each problem from scratch without looking back at the code above. State the time and space complexity out loud before running tests.
+
+- *Drill 1 (15 min) — Asteroid Collision*: Given an array of nonzero integers =asteroids= where the absolute value is the size and the sign is the direction (positive moves right, negative moves left), simulate all collisions. When two asteroids collide, the smaller one explodes; if they are equal size, both explode. Return the surviving asteroids in order. Target: O(n) time, O(n) space. Example: =[5, 10, -5]= gives =[5, 10]=; =[8, -8]= gives =[]=; =[10, 2, -5]= gives =[10]=.
+- *Drill 2 (20 min) — Basic Calculator II*: Evaluate a string expression containing non-negative integers, =+=, =-=, =*=, =/=, and spaces (no parentheses), where division truncates toward zero. Use a single stack to resolve =*= and =/= immediately while deferring =+= and =-= until the final sum. Target: O(n) time, O(n) space. Example: =" 3+5 / 2 "= gives =5=; ="14-3/2"= gives =13=.
+- *Drill 3 (20 min) — Online Stock Span*: Design a class =StockSpanner= with =next(price: int) -> int= that returns the number of consecutive days (including today) going backwards where the stock price was less than or equal to today's price. Maintain a monotonic decreasing stack of =(price, span)= pairs so each call is amortized O(1). Example: inputs =[100, 80, 60, 70, 60, 75, 85]= produce =[1, 1, 1, 2, 1, 4, 6]=.
+- *Drill 4 (25 min) — Longest Subarray With Absolute Diff At Most Limit*: Given an integer array =nums= and an integer =limit=, return the length of the longest contiguous subarray where ~max(subarray) - min(subarray) <= limit~. Combine a sliding window with *two* monotonic deques (one decreasing for the window maximum, one increasing for the window minimum) to achieve O(n) time and O(n) space. Example: ~nums = [8, 2, 4, 7]~, ~limit = 4~ gives =2=.
 
 * Interview notes
 
-| What is tested | Why it matters |
-| Recognize the end that must be O(1) | Choosing list, deque, or list+head decides the cost |
-| Store indices, not values | Needed for expiry, widths, and distances |
-| Monotone invariant | Converts repeated suffix scans into one pass |
-| Amortized accounting | Two-stack queue and monotone deque both rely on it |
-| Error positions | Production parsers report offsets, not booleans |
-
-Two bugs: popping the monotone deque by value instead of index
-(cannot expire with duplicates), and switching ~>=~ to ~>~ in the histogram
-without adjusting the width. One follow-up: "the stream continues and you keep
-only k items"; switch to a deque with index expiry, or from a heap to a
-monotone deque.
+- Never call =list.pop(0)= in an interview; always reach for =collections.deque= and =popleft()=, and mention why in one sentence.
+- Always guard =stack[-1]= and =dq[0]= with =while stack and ...= or =if dq and ...= so you never trip over an =IndexError= on empty structures.
+- On monotonic stacks and deques, store *indices*, not raw values, whenever you need distances, widths, or window expiration checks.
+- Decide strict (~<~ and ~>~) vs non-strict (~<=~ and ~>=~) comparisons deliberately and always test an all-equal input like =[3, 3, 3]=: next-greater requires strict ~<~; sliding-window dominance prefers ~<=~; histogram global max works with either ~>~ or ~>=~ (shifting which bar of a flat plateau gets the full width).
+- For Python integer division that must truncate toward zero (RPN, calculators), never use =a // b= on negatives; use =int(a / b)= for 32-bit ints or sign-adjusted =abs(a) // abs(b)= when inputs can exceed 2^53, and always test =-7 / 2= and =7 / -2=.
+- Always state the amortized O(n) argument unprompted ("each index is pushed once and popped at most once") whenever you write a nested =while= loop inside a =for= loop.
 
 * Sources
+
 #+BEGIN_SRC text
-https://docs.python.org/3/builtins/time-complexity.html
-https://stackoverflow.com/questions/6256983/how-are-deques-in-python-implemented-and-when-are-they-worse-than-lists
-https://codeforces.com/blog/entry/120512
-https://algomaster.io/learn/dsa/largest-rectangle-in-histogram
+https://docs.python.org/3/library/collections.html
+https://wiki.python.org/moin/TimeComplexity
+https://cp-algorithms.com/data_structures/stack_queue_modification.html
+https://leetcode.com/problems/valid-parentheses/
+https://leetcode.com/problems/min-stack/
+https://leetcode.com/problems/evaluate-reverse-polish-notation/
+https://leetcode.com/problems/decode-string/
+https://leetcode.com/problems/daily-temperatures/
+https://leetcode.com/problems/largest-rectangle-in-histogram/
+https://leetcode.com/problems/sliding-window-maximum/
 #+END_SRC
