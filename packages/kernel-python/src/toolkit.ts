@@ -4,7 +4,7 @@
 // by a host CPython and reviewable as Python. Vite inlines it verbatim via
 // `?raw` (the app build); under vitest/node there is no asset pipeline, so
 // the same file is read through node:fs with an import guarded to that path.
-// `test/toolkit.test.ts` pins this import and the file to the same text.
+// `test/toolkit-source.test.ts` pins both to the one file.
 
 import toolkitRaw from './toolkit.py?raw';
 

@@ -2,7 +2,7 @@
 //
 // Everything here takes plain data (the JSON payloads the Python helper
 // returns) and produces `Panel[]` / strings. Nothing touches Pyodide, the
-// DOM or globals, so `test/panel.test.ts` asserts every rule by construction
+// DOM or globals, so `test/xray.test.ts` asserts every rule by construction
 // on fixed inputs — the tests are honest unit tests of the render logic, and
 // `test/toolkit.test.ts` separately checks the Python that feeds it.
 //
