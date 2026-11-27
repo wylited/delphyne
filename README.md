@@ -6,11 +6,16 @@ cybersecurity loop: 17 org-mode lessons, every code block run by real CPython
 runtime.
 
 The site is built on the didact literate-programming framework from
-`../literate-website` (commit `cbd94a8`), trimmed to one kernel: Python.
-The navigator rail carries a `Contents | Pages` switch and a side toggle
-(persisted in `localStorage`); Run on any block fills the panel rail with the
+`../didact` (commit `12d1de6`), trimmed to one kernel: Python. The navigator
+rail carries a `Contents | Pages` switch, a side toggle, and a hide/reveal
+control (both persisted in `localStorage`); block headers keep Run prominent
+and fold reset/revert/copy into icon buttons; running panel sections collapse
+by clicking their label. Run on any block fills the panel rail with the
 Python x-ray — executed lines with hit counts, flow summary, frames,
-traceback, grouped variables, and declared-vs-observed types.
+traceback, grouped variables, and declared-vs-observed types. The build-time
+Typst content layer typesets `$...$` math and `#+BEGIN_SRC typst :results svg`
+diagrams into the page without shipping an engine to the browser
+(`docs/typst-web.md`).
 
 ## Run it
 
@@ -20,6 +25,7 @@ pnpm dev        # http://localhost:5173
 pnpm build      # static site in apps/site/dist
 pnpm typecheck
 pnpm test
+pnpm typst:check   # compile every formula/diagram in the pages
 pnpm verify     # every Python block against local CPython + lesson lint
 ```
 
@@ -82,7 +88,9 @@ Add a page: drop `<stem>.org` into `apps/site/src/pages/` and add `<stem>` to
 packages/core            org parser, block runtime, navigator rail, theme (from didact)
 packages/kernel-python   Pyodide session, x-ray toolkit + vendored engine loader
 apps/site                the site: index.html, main.ts, src/pages/*.org
+apps/site/typst          build-time Typst math/diagram pipeline (Node only)
 docs/languages.md        syntax modes and the Python x-ray
+docs/typst-web.md        Typst content-layer authoring and operations
 scripts/sync-vendors.mjs copies the engine into public/
 scripts/verify_lessons.py runs every lesson block against local CPython
 ```

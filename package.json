@@ -8,13 +8,15 @@
     "build": "node scripts/sync-vendors.mjs && pnpm --dir apps/site build",
     "dev": "node scripts/sync-vendors.mjs && pnpm --dir apps/site dev",
     "preview": "pnpm --dir apps/site preview",
-    "typecheck": "pnpm --dir apps/site exec tsc --noEmit",
+    "typecheck": "pnpm --dir apps/site exec tsc --noEmit && pnpm --dir apps/site exec tsc -p tsconfig.typst.json",
+    "typst:check": "node apps/site/typst/cli.ts apps/site/src/pages",
     "test": "vitest run && pnpm test:smoke",
     "test:smoke": "bun packages/kernel-python/test/smoke.ts",
     "lint": "eslint .",
     "verify": "python3 scripts/lint_lessons.py && python3 scripts/verify_lessons.py"
   },
   "devDependencies": {
+    "@types/node": "26.6.6",
     "eslint": "^10.13.0",
     "happy-dom": "^21.0.4",
     "typescript-eslint": "^8.72.0",

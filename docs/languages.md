@@ -2,7 +2,7 @@
 
 This fork keeps one kernel (`python`), so this page covers two things: how the
 block editor highlights Python, and how much the machine panel teaches when a
-block runs. Status: 2026-11-20, synced from didact `cbd94a8`.
+block runs. Status: 2026-11-26, synced from didact `12d1de6`.
 
 ## 1. Syntax modes
 

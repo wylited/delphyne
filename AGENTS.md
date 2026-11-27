@@ -12,6 +12,10 @@ pnpm monorepo; packages ship source TS; only `apps/site` builds.
   `toolkit.py` + `xray.ts` build the run's x-ray panel.
 - `apps/site` — the site: `src/pages/*.org` plus the kernel registry in
   `src/main.ts`.
+- `apps/site/typst` — Node-only build pipeline: prerenders `$...$` math and
+  `#+BEGIN_SRC typst :results svg` diagrams into `virtual:didact-typst`.
+  No Typst engine ships to the browser; there is no executable Typst kernel
+  in this fork. Authoring rules: `docs/typst-web.md`.
 - `scripts/sync-vendors.mjs` — copies the five Pyodide files from
   `node_modules` into `apps/site/public/vendor-python/` on dev/build. The
   payload is git-ignored; `pnpm-lock.yaml` pins the engine.
@@ -37,10 +41,11 @@ org subset, the Python-block rules, and the pedagogy ladder. Summary:
 
 ```
 pnpm verify                         # lint + all lesson blocks
-pnpm typecheck
+pnpm typecheck                      # app + Typst pipeline
 pnpm test
 pnpm build
 pnpm lint
+pnpm typst:check                    # compile every math/diagram block
 ```
 
 If pnpm blocks a postinstall (e.g. esbuild), run
@@ -60,5 +65,8 @@ If pnpm blocks a postinstall (e.g. esbuild), run
   `languages.ts`. A new id must be added to the kernel union mirror and
   `languages.test.ts` pins resolution. See `docs/languages.md`.
 - The org renderer supports only the subset in `CONTENT.md`; anything else
-  (links, nested lists, LaTeX, comments) silently renders wrongly.
+  (images, footnotes, blockquotes, nested lists) silently renders wrongly.
+- Prose math is Typst `$...$`/`$$...$$`, compiled at build time. A `typst`
+  src block is a static diagram only with `:results svg` or `:file`; without
+  one it renders read-only. The 79 `diagram` blocks are deliberate ASCII.
 - No CDN: the engine is fetched same-origin from `vendor-python/`.

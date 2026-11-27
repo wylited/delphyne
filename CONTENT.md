@@ -27,15 +27,28 @@ Supported nodes only:
 - `#+BEGIN_SRC text` (or any non-registered language) renders as a static
   listing. Use `text` for source lists and `diagram` for ASCII diagrams:
   at most 76 columns, no tabs, alignment held with spaces. Never Python.
+- `#+CAPTION: ...` immediately before a block captions that block's figure.
+- `#+BEGIN_SRC typst :results svg` (or `:file x.svg`) is a **static Typst
+  diagram**: the build compiles it once and inlines the SVG. Without
+  `:results svg` / `:file` a `typst` block is a read-only listing — this site
+  registers no Typst kernel. See `docs/typst-web.md` for layout rules.
+- `#+BEGIN_COMMENT` … `#+END_COMMENT` hides every line in between.
 
 Inline markup, applied per paragraph/list item/table cell:
 
 - `*bold*`, `/italic/`, `=code=`, `~verbatim~`.
+- `$...$` inline math and `$$...$$` display math are typeset by the build
+  (Typst). `=code=` and `~verbatim~` stay literal, so `=$v0=` is not math;
+  `\$` is a literal dollar.
+- `[[python-reflexes]]` / `[[python-reflexes.org]]` links another page;
+  `[[python-reflexes.org::*Heading]]` targets a heading there;
+  `[[*Heading]]` targets the current page. Renderer links are `#/slug`
+  routes, not raw URLs.
 - Emphasis markers must not touch word characters: `=list.append=`, not
   `=foo=bar=`. Do not use `*` for multiplication immediately followed by a
   non-space character (it may become bold); write `n * log n` with spaces.
-- No links, images, footnotes, LaTeX, blockquotes, or `#` comments inside
-  prose (a line starting with `#` is dropped unless it is a directive).
+- No images, footnotes, LaTeX, blockquotes, or `#` comments inside prose
+  (a line starting with `#` is dropped unless it is a directive).
 
 ## 2. Python block rules
 

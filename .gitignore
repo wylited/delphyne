@@ -1,5 +1,7 @@
 node_modules/
 dist/
 apps/site/public/vendor-python/
+# build-time Typst package archives (best-effort disk cache)
+apps/site/.typst-cache/
 .DS_Store
 *.log

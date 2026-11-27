@@ -4,6 +4,9 @@
 import { mountSite } from '@didact/core';
 import type { PageSpec } from '@didact/core';
 import { pythonKernel } from '@didact/kernel-python';
+// Pre-rendered prose math and static diagrams; compiled from the org pages
+// by apps/site/typst/vite.ts.
+import typstArtifacts from 'virtual:didact-typst';
 
 // Nav order, by page file stem (not alphabetical, not glob order).
 const PAGE_ORDER = [
@@ -44,6 +47,7 @@ for (const name of PAGE_ORDER) {
   pages.push({
     title: orgSource.match(/^#\+TITLE:\s*(.+)$/m)?.[1]?.trim() || name,
     orgSource,
+    file: `${name}.org`,
   });
 }
 for (const path of Object.keys(sources)) {
@@ -57,4 +61,10 @@ if (!root) throw new Error('apps/site: #root not found');
 
 // the lesson list is the primary way around the course; the in-page
 // contents are one click away (and always reachable by scrolling)
-mountSite({ root, kernels: [pythonKernel], pages, navView: 'pages' });
+mountSite({
+  root,
+  kernels: [pythonKernel],
+  pages,
+  navView: 'pages',
+  typst: { artifacts: typstArtifacts },
+});

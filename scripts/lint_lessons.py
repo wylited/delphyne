@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Lint lesson pages for constructs the org renderer does not support.
 
-The renderer is a hand-written subset parser (see CONTENT.md). Unsupported
-constructs mostly disappear silently, so this checks the mechanical things a
-verifier cannot see: heading depth, unknown directives, markdown leftovers,
-unclosed source blocks, and orphan RESULTS blocks.
+Matches the @didact/core org subset (packages/core/src/org.ts): headings,
+allowed directives (including CAPTION, EXERCISE, CHECK, HINT/SOLUTION folds,
+and COMMENT blocks), source block headers (such as `:results svg`), unclosed
+blocks, markdown leftovers, and orphan RESULTS lines.
 
 Usage:
     python3 scripts/lint_lessons.py [page-stem ...]
@@ -17,8 +17,24 @@ import sys
 from pathlib import Path
 
 PAGES = Path(__file__).resolve().parent.parent / "apps/site/src/pages"
-ALLOWED_DIRECTIVES = {"TITLE", "SUBTITLE", "NAME", "BEGIN_SRC", "END_SRC", "RESULTS"}
-BEGIN = re.compile(r"^#\+BEGIN_SRC\s+(\S+)\s*$", re.I)
+ALLOWED_DIRECTIVES = {
+    "TITLE",
+    "SUBTITLE",
+    "NAME",
+    "CAPTION",
+    "EXERCISE",
+    "CHECK",
+    "BEGIN_SRC",
+    "END_SRC",
+    "RESULTS",
+    "BEGIN_HINT",
+    "END_HINT",
+    "BEGIN_SOLUTION",
+    "END_SOLUTION",
+    "BEGIN_COMMENT",
+    "END_COMMENT",
+}
+BEGIN = re.compile(r"^#\+BEGIN_SRC\s+(\S+)(?:\s+(.*))?$", re.I)
 END = re.compile(r"^#\+END_SRC\s*$", re.I)
 RESULTS = re.compile(r"^#\+RESULTS:", re.I)
 
@@ -27,6 +43,7 @@ def lint(path: Path) -> list[str]:
     lines = path.read_text().splitlines()
     problems: list[str] = []
     in_src = False
+    in_comment = False
     lang = ""
     src_line = 0
     saw_title = False
@@ -38,6 +55,11 @@ def lint(path: Path) -> list[str]:
         if not saw_title and stripped.startswith("#+TITLE:"):
             saw_title = True
 
+        if in_comment:
+            if stripped.upper() == "#+END_COMMENT":
+                in_comment = False
+            continue
+
         if in_src:
             if END.match(stripped):
                 in_src = False
@@ -47,6 +69,11 @@ def lint(path: Path) -> list[str]:
                 if len(line) > 76:
                     problems.append(f"{n}: diagram line is {len(line)} columns; max 76")
             continue
+
+        if stripped.upper() == "#+BEGIN_COMMENT":
+            in_comment = True
+            continue
+
         m = BEGIN.match(stripped)
         if m:
             in_src = True
@@ -73,11 +100,11 @@ def lint(path: Path) -> list[str]:
             problems.append(f"{n}: heading deeper than ** will not render as a heading")
         if re.match(r"^\d+[.)]\s", stripped):
             problems.append(f"{n}: numbered lists are unsupported; use '- '")
-        if re.search(r"\[\[[^\]]*\]\[", stripped) or re.search(r"\[[^\]]+\]\([^)]+\)", stripped):
-            problems.append(f"{n}: links are unsupported; use a plain URL or a text block")
+        if re.search(r"\[[^\]]+\]\([^)]+\)", stripped):
+            problems.append(f"{n}: markdown links are unsupported; use [[slug]] or plain URL")
         if stripped.startswith("|"):
             if re.match(r"^[-+|: ]+$", stripped):
-                continue  # separator row: org uses |---+---|, not |---|---|
+                continue
             cells = stripped.strip("|").split("|")
             if len(cells) < 2:
                 problems.append(f"{n}: single-column table row")
