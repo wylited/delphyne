@@ -10,6 +10,110 @@ Two clues tell you a problem is a DP candidate:
 - *Overlapping subproblems*: a naive recursion solves the exact same smaller question over and over again.
 - *Optimal substructure*: the best answer to the whole problem is built directly from the best answers to smaller subproblems.
 
+* What actually matters
+
+- Every DP solution reduces to four explicit choices: *state definition*, *recurrence*, *base cases*, and *evaluation order* (topological order of subproblem dependencies).
+- When compressing 2D DP to a 1D array, loop direction encodes item reuse: *backwards* reads the previous row (0/1 Knapsack, use once), while *forwards* reads the current row (Unbounded Knapsack and Coin Change, unlimited reuse).
+- Builds directly on [[trees-heaps]] for memoized state trees, contrasts with [[sorting-binary-search]] when local greedy choices fail, and generalizes to DAG shortest paths in [[graphs]].
+
+#+CAPTION: The 4-step DP bridge and how 1D loop direction separates 0/1 from unbounded transitions.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+#import "@preview/cetz:0.5.2": canvas, draw
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let red = rgb("#B3402E")
+#let red-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+#let mono = "DejaVu Sans Mono"
+
+#context {
+  let pad = (x: 7pt, y: 7pt)
+  let gapx = 22pt
+  let ahead = 5pt
+  let ahalf = 2pt
+
+  let body(n, title, sub) = [
+    #set align(center)
+    #text(size: 9pt, weight: "bold", fill: teal)[#n. #title] \
+    #text(size: 8pt, fill: muted, sub)
+  ]
+  let steps = (
+    body(1, [Define State], [meaning of #text(font: mono, size: 8pt)[dp[i]]]),
+    body(2, [Recurrence], [transition from smaller]),
+    body(3, [Base Cases], [#text(font: mono, size: 8pt)[dp[0] = 0], sentinel]),
+    body(4, [Eval Order], [deps computed first]),
+  )
+  let nat = steps.map(b => measure(block(inset: pad, b)))
+  let ws = calc.max(..nat.map(m => m.width))
+  let hs = calc.max(..nat.map(m => m.height))
+
+  let note1 = [
+    #set align(center)
+    #text(size: 9pt, weight: "bold", fill: red)[0/1 Knapsack: Loop Backwards] \
+    #text(font: mono)[for c in range(W, w - 1, -1):] \
+    #text(size: 8pt, fill: muted)[reads prev row; each item used at most once]
+  ]
+  let note2 = [
+    #set align(center)
+    #text(size: 9pt, weight: "bold", fill: teal)[Unbounded: Loop Forwards] \
+    #text(font: mono)[for a in range(coin, amount + 1):] \
+    #text(size: 8pt, fill: muted)[reads current row; unlimited reuse]
+  ]
+  let nats = (note1, note2).map(b => measure(block(inset: pad, b)))
+  let wn = calc.max(..nats.map(m => m.width))
+  let hn = calc.max(..nats.map(m => m.height))
+
+  let chain-w = 4 * ws + 3 * gapx
+  let wn = calc.max(wn, (chain-w - gapx) / 2)
+  let pair-w = 2 * wn + gapx
+  let pair-x = (chain-w - pair-w) / 2
+  let xl = pair-x + wn / 2
+  let xr = pair-x + wn + gapx + wn / 2
+  let x4c = 3 * (ws + gapx) + ws / 2
+  let ybot = -hs
+  let ymid = -hs / 2
+  let busy = ybot - 20pt
+  let ntop = ybot - 44pt
+
+  canvas({
+    import draw: *
+
+    let frame(x, y, w, h, shade, accent, thick: 1pt) = rect(
+      (x, y), (x + w, y - h), fill: shade, stroke: thick + accent, radius: 0pt,
+    )
+    for (i, b) in steps.enumerate() {
+      let x = i * (ws + gapx)
+      frame(x, 0pt, ws, hs, teal-bg, teal, thick: if i == 3 { 2pt } else { 1pt })
+      content((x + ws / 2, ymid), b, anchor: "center")
+    }
+    frame(pair-x, ntop, wn, hn, red-bg, red)
+    frame(pair-x + wn + gapx, ntop, wn, hn, teal-bg, teal)
+    content((xl, ntop - hn / 2), note1, anchor: "center")
+    content((xr, ntop - hn / 2), note2, anchor: "center")
+
+    // 1 -> 2 -> 3 -> 4
+    for i in range(3) {
+      let x0 = i * (ws + gapx) + ws
+      let x1 = (i + 1) * (ws + gapx)
+      line((x0, ymid), (x1 - ahead, ymid), stroke: 1pt + teal)
+      line((x1 - ahead, ymid - ahalf), (x1, ymid), (x1 - ahead, ymid + ahalf), close: true, fill: teal, stroke: none)
+    }
+    // 4 -> the two loop directions
+    line((x4c, ybot), (x4c, busy), (xl - 0.5pt, busy), stroke: 1pt + teal)
+    line((xl, busy), (xl, ntop + ahead), stroke: 1pt + red)
+    line((xl - ahalf, ntop + ahead), (xl, ntop), (xl + ahalf, ntop + ahead), close: true, fill: red, stroke: none)
+    line((xr, busy), (xr, ntop + ahead), stroke: 1pt + teal)
+    line((xr - ahalf, ntop + ahead), (xr, ntop), (xr + ahalf, ntop + ahead), close: true, fill: teal, stroke: none)
+
+    content((xl + 7pt, busy + 5.5pt), text(size: 8pt, fill: red)[use once], anchor: "south-west")
+    content((xr - 7pt, busy + 5.5pt), text(size: 8pt, fill: teal)[reuse], anchor: "south-east")
+  })
+}
+#+END_SRC
+
 * The four-step DP recipe
 
 Whenever you suspect DP in an interview, run the exact same four steps in order. Do not skip straight to a 2D array.
@@ -818,6 +922,97 @@ Interviewers evaluate your *communication of the state* almost as heavily as you
 - *Explaining Patience Sorting tails*: "Each =tails[k]= stores the smallest ending value of any increasing subsequence of length =k + 1=. Replacing a tail can break the order inside =tails= itself, so =tails= is not necessarily the actual LIS, but its length is always exact and a =parent= array lets us recover a real subsequence."
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-coin-change
+#+EXERCISE: Coin Change with bottom-up 1D DP
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+from typing import List
+
+
+def min_coins(coins: List[int], amount: int) -> int:
+    """Return the fewest coins needed to make amount, or -1 if impossible."""
+    # TODO: Use bottom-up 1D DP with sentinel amount + 1 and forward capacity loop.
+    raise NotImplementedError
+
+
+def _run_tests() -> None:
+    cases = [
+        ([1, 2, 5], 11, 3),
+        ([2], 3, -1),
+        ([1], 0, 0),
+        ([1, 3, 4], 6, 2),
+        ([5, 10], 3, -1),
+        ([2, 5, 10, 1], 27, 4),
+    ]
+    passed = 0
+    for coins, amount, expected in cases:
+        try:
+            got = min_coins(coins, amount)
+        except NotImplementedError:
+            print("TODO")
+            return
+        assert got == expected, f"coins={coins}, amount={amount}: got {got}, expected {expected}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Initialize =dp = [amount + 1] * (amount + 1)= with =dp[0] = 0= so impossible states stay strictly above =amount=. For each =coin=, iterate =a= forwards with =range(coin, amount + 1)= and relax =dp[a] = min(dp[a], dp[a - coin] + 1)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List
+
+
+def min_coins(coins: List[int], amount: int) -> int:
+    """Return the fewest coins needed to make amount, or -1 if impossible."""
+    inf = amount + 1
+    dp = [inf] * (amount + 1)
+    dp[0] = 0
+    for coin in coins:
+        for a in range(coin, amount + 1):
+            if dp[a - coin] + 1 < dp[a]:
+                dp[a] = dp[a - coin] + 1
+    return -1 if dp[amount] > amount else dp[amount]
+
+
+def _run_tests() -> None:
+    cases = [
+        ([1, 2, 5], 11, 3),
+        ([2], 3, -1),
+        ([1], 0, 0),
+        ([1, 3, 4], 6, 2),
+        ([5, 10], 3, -1),
+        ([2, 5, 10, 1], 27, 4),
+    ]
+    passed = 0
+    for coins, amount, expected in cases:
+        try:
+            got = min_coins(coins, amount)
+        except NotImplementedError:
+            print("TODO")
+            return
+        assert got == expected, f"coins={coins}, amount={amount}: got {got}, expected {expected}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Solve these four problems on a timer without peeking at solutions. For each one, write down your plain-English state, recurrence, and base cases *before* writing Python.
 

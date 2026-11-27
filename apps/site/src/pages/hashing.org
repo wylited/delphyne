@@ -5,6 +5,128 @@ Most interview problems that feel like =O(n^2)= brute force collapse to =O(n)= t
 
 This lesson opens the hood on hash tables, builds the core interview patterns on top of them, walks through both versions of LRU Cache, implements a resizing =HashMap= from scratch, and finishes with the security angle that catches even senior candidates off guard: hash flooding.
 
+* What actually matters
+
+- *Hash tables trade space for $O(1)$ average lookup*, turning nested $O(n^2)$ membership, complement, and prefix-sum checks (see [[arrays-windows]]) into single-pass scans.
+- *Canonical immutable keys* (=tuple=, =frozenset=, =str=) let you group equivalent objects cleanly with =collections.defaultdict= or =collections.Counter= without mutating inputs.
+- *Composite structures* pair a =dict= with an ordered structure — like a doubly linked list for an LRU Cache (or =collections.OrderedDict=) — to get $O(1)$ lookup, recency updates, and tail eviction together; see [[stacks-queues]] for other $O(1)$ endpoint structures.
+
+#+CAPTION: LRU Cache architecture combining O(1) dict lookup with O(1) doubly linked list updates and tail eviction.
+#+BEGIN_SRC typst :results svg
+#import "@preview/cetz:0.5.2": canvas
+
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let rust = rgb("#B3402E")
+#let rust-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+#let mono = "DejaVu Sans Mono"
+
+#let node-w = 60pt
+#let list-h = 28pt
+#let gap = 30pt
+#let row-y = 0pt
+#let dict-y = 62pt
+
+#let two(main, sub, fill: black) = context {
+  let s = text(size: 8pt, fill: fill, sub)
+  let w = calc.max(measure(main).width, measure(s).width)
+  stack(
+    dir: ttb,
+    spacing: 1pt,
+    box(width: w, align(center, main)),
+    box(width: w, align(center, s)),
+  )
+}
+
+#canvas({
+  import "@preview/cetz:0.5.2": draw
+  import draw: *
+
+  let xh = 0pt
+  let xb = xh + 44pt + gap
+  let xa = xb + node-w + gap
+  let xc = xa + node-w + gap
+  let xt = xc + node-w + gap
+  let cH = xh + 22pt
+  let cB = xb + node-w / 2
+  let cA = xa + node-w / 2
+  let cC = xc + node-w / 2
+  let cT = xt + 22pt
+  let node-top = row-y + list-h / 2
+  let node-bot = row-y - list-h / 2
+  let key-bot = dict-y - 11pt
+
+  let put-box(pos, body, w, h, fill: white, paint: muted, weight: 0.9pt) = {
+    rect(
+      (pos.at(0) - w / 2, pos.at(1) - h / 2),
+      (pos.at(0) + w / 2, pos.at(1) + h / 2),
+      fill: fill,
+      stroke: (paint: paint, thickness: weight),
+      radius: 3pt,
+    )
+    content(pos, body)
+  }
+
+  // dict row
+  content((35pt, dict-y), two([*dict*], [O(1) key -> node], fill: muted))
+  put-box((cB, dict-y), text(font: mono, "\"b\""), 24pt, 22pt, fill: teal-bg, paint: teal, weight: 1pt)
+  put-box((cA, dict-y), text(font: mono, "\"a\""), 24pt, 22pt, fill: teal-bg, paint: teal, weight: 1pt)
+  put-box((cC, dict-y), text(font: mono, "\"c\""), 24pt, 22pt, fill: rust-bg, paint: rust, weight: 1pt)
+  put-box((348pt, dict-y), two([*Evicted*], text(font: mono, "del dict[\"c\"]"), fill: rust), 80pt, 32pt, fill: rust-bg, paint: rust, weight: 1pt)
+
+  // list row
+  put-box((cH, row-y), [*HEAD*], 44pt, 22pt)
+  put-box((cB, row-y), two([*b : 2*], [MRU], fill: teal), node-w, list-h, fill: teal-bg, paint: teal, weight: 1.2pt)
+  put-box((cA, row-y), [*a : 1*], node-w, list-h)
+  put-box((cC, row-y), two([*c : 3*], [LRU], fill: rust), node-w, list-h, fill: rust-bg, paint: rust, weight: 1.2pt)
+  put-box((cT, row-y), [*TAIL*], 44pt, 22pt)
+
+  let head(end: false, start: false) = (
+    sep: 0pt,
+    ..if end { (end: ">") } else { () },
+    ..if start { (start: ">") } else { () },
+  )
+
+  // dict -> node pointers
+  for (cx, col) in ((cB, teal), (cA, teal), (cC, rust)) {
+    line(
+      (cx, key-bot), (cx, node-top),
+      mark: (end: ">", length: 4.6pt, width: 3.2pt),
+      stroke: (paint: col, thickness: 1pt, dash: "dashed"),
+    )
+  }
+
+  // doubly linked list
+  for (ax, bx) in ((xh + 44pt, xb), (xb + node-w, xa), (xa + node-w, xc), (xc + node-w, xt)) {
+    line(
+      (ax, row-y), (bx, row-y),
+      mark: (start: ">", end: ">", length: 4.6pt, width: 3.2pt),
+      stroke: (paint: muted, thickness: 0.9pt),
+    )
+  }
+
+  // eviction
+  line(
+    (xc + 40pt, node-top), (340pt, dict-y - 16pt),
+    mark: (end: ">", length: 4.6pt, width: 3.2pt),
+    stroke: (paint: rust, thickness: 1.1pt),
+  )
+  content((352pt, 26pt), text(size: 8pt, fill: rust)[O(1) evict])
+
+  // move-to-front
+  bezier(
+    (cC, node-bot), (cB, node-bot), (248pt, -40pt), (140pt, -40pt),
+    mark: (end: ">", length: 4.6pt, width: 3.2pt),
+    stroke: (paint: teal, thickness: 1.1pt),
+  )
+  content((194pt, -51pt), text(size: 8pt, fill: teal)[O(1) move to front on get/put])
+})
+#+END_SRC
+
 * How a Hash Table Actually Works
 
 At its core, a hash table is a plain array paired with a deterministic function that turns a key into an array index.
@@ -731,6 +853,90 @@ With 2,000 distinct sequential keys, every key lands in its own empty bucket (=0
 | "O(1) lookup plus recency eviction" | Map + doubly linked list | =dict= + dummy =head= and =tail= nodes | =O(1)= per op | =O(n)= per op |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-group-anagrams
+#+EXERCISE: Group Anagrams by Canonical Key
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+from collections import defaultdict
+from typing import Dict, List, Tuple
+
+
+def group_anagrams(words: List[str]):
+    """Group anagrams together; return each group sorted and the outer list sorted."""
+    # TODO: Group words using an immutable canonical tuple key in a defaultdict(list).
+    return None
+
+
+tests = [
+    (
+        ["eat", "tea", "tan", "ate", "nat", "bat"],
+        [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]],
+    ),
+    ([""], [[""]]),
+    (["a"], [["a"]]),
+    (
+        ["ab", "ba", "abc", "cab", "bca", "xyz"],
+        [["ab", "ba"], ["abc", "bca", "cab"], ["xyz"]],
+    ),
+    (["", "", "b"], [["", ""], ["b"]]),
+    ([], []),
+]
+
+if group_anagrams(tests[0][0]) is None:
+    print("TODO")
+else:
+    passed = sum(group_anagrams(words) == want for words, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Two strings are anagrams if and only if they share the same canonical signature, such as =tuple(sorted(word))= (or a 26-element character-count tuple). Bucket words into a =defaultdict(list)= keyed by that tuple, then sort each group and the outer list.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import defaultdict
+from typing import Dict, List, Tuple
+
+
+def group_anagrams(words: List[str]) -> List[List[str]]:
+    """Group anagrams together; return each group sorted and the outer list sorted."""
+    groups: Dict[Tuple[str, ...], List[str]] = defaultdict(list)
+    for word in words:
+        key = tuple(sorted(word))
+        groups[key].append(word)
+    return sorted(sorted(group) for group in groups.values())
+
+
+tests = [
+    (
+        ["eat", "tea", "tan", "ate", "nat", "bat"],
+        [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]],
+    ),
+    ([""], [[""]]),
+    (["a"], [["a"]]),
+    (
+        ["ab", "ba", "abc", "cab", "bca", "xyz"],
+        [["ab", "ba"], ["abc", "bca", "cab"], ["xyz"]],
+    ),
+    (["", "", "b"], [["", ""], ["b"]]),
+    ([], []),
+]
+
+if group_anagrams(tests[0][0]) is None:
+    print("TODO")
+else:
+    passed = sum(group_anagrams(words) == want for words, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Solve these four problems under timed conditions without looking up solutions. Write clean, bug-free Python and state both average and worst-case time complexity plus space complexity out loud.
 

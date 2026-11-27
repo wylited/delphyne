@@ -1,6 +1,103 @@
 #+TITLE: String Pattern Matching: KMP, Z, Rabin-Karp, Tries, and Aho-Corasick
 #+SUBTITLE: Never re-scan what you already matched, and know when Python's str.find is enough
 
+* What actually matters
+
+- Naive substring search degrades to $O(n dot m)$ on repetitive inputs like ="aaaa...b"= because it rewinds the text index =i= on every mismatch; KMP precomputes =lps[k]= (longest proper prefix of =pattern[:k+1]= that is also a suffix) so =i= never moves backward, giving guaranteed $O(n + m)$ time.
+- On a full match (=j == len(pattern)=), record start index =i - j + 1= and fall back via =j = lps[j - 1]= instead of resetting =j = 0= so overlapping matches are never skipped.
+- Reach for KMP on single-pattern exact search or periodicity checks, a rolling hash for fixed-length substring hashing, and a Trie when querying many prefixes simultaneously; see [[strings-fundamentals]] and [[trees-heaps]].
+
+#+CAPTION: KMP fallback jumps j via lps[j - 1] on mismatch while text index i stays fixed.
+#+BEGIN_SRC typst :results svg
+#import "@preview/cetz:0.5.2": canvas, draw
+
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let red = rgb("#B3402E")
+#let red-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+#let mono = "DejaVu Sans Mono"
+
+#let w = 44pt
+#let h = 27pt
+#let gap = 20pt
+#let pitch = w + gap
+#let span = 5 * pitch + w
+#let cx(k) = k * pitch + w / 2
+
+#let subs = ("\"\"", "\"a\"", "\"ab\"", "\"aba\"", "\"abab\"", "\"ababa\"")
+#let subfill = (muted, muted, muted, teal, muted, red)
+#let subweight = (0.8pt, 0.8pt, 0.8pt, 1.4pt, 0.8pt, 1.4pt)
+#let subcolor = (teal, teal, teal, teal, teal, red)
+#let boxfill = (teal-bg, teal-bg, teal-bg, teal-bg, teal-bg, red-bg)
+#let letters = ("a", "b", "a", "b", "a")
+
+#let body(k) = block(inset: 0pt, above: 0pt, below: 0pt)[
+  #align(center)[#text(weight: "bold", size: 9pt)[j = #k] \ #text(font: mono, size: 8pt, fill: subfill.at(k), subs.at(k))]
+]
+
+#align(center, block[
+  #canvas({
+    import draw: *
+    for k in range(6) {
+      rect(
+        (k * pitch, 0pt),
+        (k * pitch + w, h),
+        fill: boxfill.at(k),
+        stroke: (paint: subcolor.at(k), thickness: subweight.at(k)),
+        radius: 3pt,
+      )
+      content((cx(k), h / 2), body(k), anchor: "center")
+    }
+    for k in range(5) {
+      line(
+        (k * pitch + w, h / 2),
+        ((k + 1) * pitch, h / 2),
+        stroke: (paint: teal, thickness: 0.8pt),
+        mark: (end: ">", fill: teal, scale: 0.7),
+      )
+      content(
+        ((k + 1) * pitch - gap / 2, h / 2 + 5.5pt),
+        text(font: mono, size: 8pt, letters.at(k)),
+        anchor: "south",
+      )
+    }
+    // fallback: mismatch at j = 5 drops j to lps[4] = 3, text index i untouched
+    bezier(
+      (cx(5), 0pt),
+      (cx(3), 0pt),
+      (cx(5), -32pt),
+      (cx(3), -32pt),
+      stroke: (paint: red, thickness: 1.1pt),
+      mark: (end: ">", fill: red, scale: 0.7),
+    )
+    content(
+      ((cx(3) + cx(5)) / 2, -30pt),
+      text(fill: red, size: 8pt)[mismatch vs #text(font: mono, "c"): #text(font: mono, "j = lps[4] = 3")],
+      anchor: "north",
+    )
+  })
+  #v(11pt)
+  #block(
+    width: span,
+    inset: (x: 8pt, y: 6pt),
+    fill: luma(248),
+    stroke: 0.6pt + muted,
+    radius: 0pt,
+    above: 0pt,
+    below: 0pt,
+    align(left)[
+      #text(size: 8.5pt)[Pattern #text(font: mono, "\"ababaca\"") #text(fill: muted)[|] #text(font: mono, "lps = [0, 0, 1, 2, 3, 0, 1]")] \
+      #text(size: 8pt, fill: muted)[Suffix #text(font: mono, "\"aba\"") of #text(font: mono, "\"ababa\"") is already matched, so text index #text(font: mono, "i") never moves] \
+      #text(size: 8pt, fill: muted)[backward -> #text(font: mono, "O(n + m)")]
+    ],
+  )
+])
+#+END_SRC
+
 * Why string pattern matching trips people up
 
 Most engineers hear "KMP" or "Aho-Corasick" and immediately think of a wall of cryptic index arithmetic. That reputation is undeserved. Every algorithm in this lesson is built on one simple refusal: *stop throwing away work you already did*.
@@ -597,6 +694,130 @@ Interviewers love when you can explain the core idea in 30 seconds before touchi
 "Aho-Corasick is a Trie with KMP failure links glued onto it. I first insert all patterns into a Trie, then run a BFS from the root to give every node a failure link pointing to the longest proper suffix of that node that still exists in the Trie, and I inherit any completed pattern outputs along that link. During the scan, I stream the text character by character, following failure links on a miss without ever rewinding, which finds every match of every pattern in =O(n + total pattern length + matches)=."
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-kmp-search
+#+EXERCISE: KMP prefix table and overlapping match search
+#+CHECK: PASS: 7/7
+#+BEGIN_SRC python
+def build_lps(pattern: str):
+    """Return the KMP longest-proper-prefix-suffix array for pattern."""
+    # TODO: build lps in O(m)
+    return None
+
+
+def kmp_find_all(text: str, pattern: str):
+    """Return all start indices of pattern in text (including overlaps) in O(n + m)."""
+    # TODO: scan text with lps fallback on mismatch and after full match
+    return None
+
+
+def _run_tests():
+    if build_lps("aba") is None or kmp_find_all("aba", "a") is None:
+        print("TODO")
+        return
+    lps_cases = [
+        ("ababaca", [0, 0, 1, 2, 3, 0, 1]),
+        ("aaaa", [0, 1, 2, 3]),
+        ("abcd", [0, 0, 0, 0]),
+    ]
+    find_cases = [
+        ("aaaaa", "aa", [0, 1, 2, 3]),
+        ("ababcababa", "aba", [0, 5, 7]),
+        ("abcdef", "gh", []),
+        ("abc", "abcd", []),
+    ]
+    passed = 0
+    total = len(lps_cases) + len(find_cases)
+    for pat, want in lps_cases:
+        got = build_lps(pat)
+        assert got == want, f"build_lps({pat!r}): got {got!r}, want {want!r}"
+        passed += 1
+    for text, pat, want in find_cases:
+        got = kmp_find_all(text, pat)
+        assert got == want, f"kmp_find_all({text!r}, {pat!r}): got {got!r}, want {want!r}"
+        passed += 1
+    print(f"PASS: {passed}/{total}")
+
+
+_run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Maintain the matched prefix length =j=: while =j > 0= and the current character disagrees with =pattern[j]=, fall back with =j = lps[j - 1]=; after recording a full match at =i - j + 1=, also set =j = lps[j - 1]= to preserve overlaps.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def build_lps(pattern: str) -> list:
+    """Return the KMP longest-proper-prefix-suffix array for pattern."""
+    lps = [0] * len(pattern)
+    length = 0
+    i = 1
+    while i < len(pattern):
+        if pattern[i] == pattern[length]:
+            length += 1
+            lps[i] = length
+            i += 1
+        elif length > 0:
+            length = lps[length - 1]
+        else:
+            lps[i] = 0
+            i += 1
+    return lps
+
+
+def kmp_find_all(text: str, pattern: str) -> list:
+    """Return all start indices of pattern in text (including overlaps) in O(n + m)."""
+    if not pattern or len(pattern) > len(text):
+        return []
+    lps = build_lps(pattern)
+    matches = []
+    j = 0
+    for i, ch in enumerate(text):
+        while j > 0 and ch != pattern[j]:
+            j = lps[j - 1]
+        if ch == pattern[j]:
+            j += 1
+            if j == len(pattern):
+                matches.append(i - j + 1)
+                j = lps[j - 1]
+    return matches
+
+
+def _run_tests():
+    lps_cases = [
+        ("ababaca", [0, 0, 1, 2, 3, 0, 1]),
+        ("aaaa", [0, 1, 2, 3]),
+        ("abcd", [0, 0, 0, 0]),
+    ]
+    find_cases = [
+        ("aaaaa", "aa", [0, 1, 2, 3]),
+        ("ababcababa", "aba", [0, 5, 7]),
+        ("abcdef", "gh", []),
+        ("abc", "abcd", []),
+    ]
+    passed = 0
+    total = len(lps_cases) + len(find_cases)
+    for pat, want in lps_cases:
+        got = build_lps(pat)
+        assert got == want, f"build_lps({pat!r}): got {got!r}, want {want!r}"
+        passed += 1
+    for text, pat, want in find_cases:
+        got = kmp_find_all(text, pat)
+        assert got == want, f"kmp_find_all({text!r}, {pat!r}): got {got!r}, want {want!r}"
+        passed += 1
+    print(f"PASS: {passed}/{total}")
+
+
+_run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 7/7
+#+END_SOLUTION
 
 Set a timer for each problem. Write clean, bug-free Python 3.9 without looking back at the code above, and test edge cases (empty string, single character, all identical characters, overlapping matches).
 

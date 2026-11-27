@@ -5,6 +5,84 @@ String questions look harmless in the first two minutes of an interview. You rea
 
 This lesson builds the mental model and the core patterns you need so string problems feel routine: why Python strings behave the way they do, character counting and anagrams, two pointers in constant space, run-length encoding with safe decoding, the string rotation trick, and the Unicode details that separate a good answer from a senior one.
 
+* What actually matters
+
+- Python =str= objects are immutable sequences of Unicode code points, so repeated =s += ch= inside a loop can copy the growing prefix in $O(n^2)$ time; collect pieces in a =list= and call ="".join(parts)= once for $O(n)$ total work.
+- Slicing =s[a:b]= copies $O(b - a)$ characters, so pass index bounds =(lo, hi)= to recursive helpers or use two pointers instead of slicing on every call; see [[arrays-windows]].
+- Encode explicitly with =s.encode("utf-8")= when crossing I/O, hashing, or wire boundaries where byte length differs from =len(s)=; see [[bits-bytes]] and [[strings-patterns]].
+
+#+CAPTION: Repeated string concatenation copies O(n^2) characters versus O(n) list buffering and join.
+#+BEGIN_SRC typst :results svg
+#import "@preview/cetz:0.5.2": canvas, draw
+
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let red = rgb("#B3402E")
+#let red-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+
+// layout constants (pt): uniform box height, aligned chain ends
+#let H = 34pt
+#let L = 86pt
+#let gapG = 18pt
+#let x0 = L + gapG
+#let w1 = 86pt
+#let w2 = 103pt
+#let w3 = 57pt
+#let g1 = 46pt
+#let g2 = 48pt
+#let endx = x0 + w1 + g1 + w2 + g2 + w3
+#let chain = endx - x0
+#let wA = 51pt
+#let gA = (chain - 4 * wA) / 3
+#let yB = 0pt
+#let yA = H + 24pt
+
+#let cell(x, y, w, h, body, fill: none, stroke: none) = {
+  draw.rect((x, y), (x + w, y + h), radius: 3pt, fill: fill, stroke: stroke)
+  draw.content((x + w / 2, y + h / 2), body, anchor: "center")
+}
+
+#let arrow(x1, x2, y, col, lbl) = {
+  draw.line(
+    (x1, y),
+    (x2, y),
+    stroke: (paint: col, thickness: 0.8pt),
+    mark: (end: ">", fill: col, scale: 0.75),
+  )
+  draw.content(((x1 + x2) / 2, y + 8pt), [#text(size: 8pt, fill: col)[#lbl]], anchor: "south")
+}
+
+#canvas({
+  import draw: *
+
+  // row B: list buffering, one join at the end
+  cell(x0, yB, w1, H, [#raw("parts.append(ch)") \ #text(fill: muted, size: 8pt)[$O(1)$ amortized]], fill: teal-bg, stroke: (paint: teal, thickness: 0.8pt))
+  cell(x0 + w1 + g1, yB, w2, H, [#raw("[\"a\", \"b\", \"c\", \"d\"]") \ #text(fill: muted, size: 8pt)[pointer buffer]], fill: teal-bg, stroke: (paint: teal, thickness: 0.8pt))
+  cell(endx - w3, yB, w3, H, [#raw("\"abcd\"") \ #text(fill: teal, size: 8pt)[1 exact alloc]], fill: teal-bg, stroke: (paint: teal, thickness: 0.8pt))
+
+  arrow(x0 + w1, x0 + w1 + g1, yB + H / 2, teal, [n appends])
+  arrow(endx - w3 - g2, endx - w3, yB + H / 2, teal, [single pass])
+
+  // row A: repeated concatenation
+  cell(x0, yA, wA, H, [#raw("\"a\"") \ #text(fill: muted, size: 8pt)[1 char]], fill: red-bg, stroke: (paint: red, thickness: 0.8pt))
+  cell(x0 + wA + gA, yA, wA, H, [#raw("\"ab\"") \ #text(fill: muted, size: 8pt)[copy 2]], fill: red-bg, stroke: (paint: red, thickness: 0.8pt))
+  cell(x0 + 2 * (wA + gA), yA, wA, H, [#raw("\"abc\"") \ #text(fill: muted, size: 8pt)[copy 3]], fill: red-bg, stroke: (paint: red, thickness: 0.8pt))
+  cell(endx - wA, yA, wA, H, [#raw("\"abcd\"") \ #text(fill: red, size: 8pt)[1+2+...+n]], fill: red-bg, stroke: (paint: red, thickness: 0.8pt))
+
+  arrow(x0 + wA, x0 + wA + gA, yA + H / 2, red, [alloc])
+  arrow(x0 + 2 * wA + gA, x0 + 2 * wA + 2 * gA, yA + H / 2, red, [alloc])
+  arrow(endx - wA - gA, endx - wA, yA + H / 2, red, [alloc])
+
+  // left labels
+  draw.content((0pt, yA + H / 2), align(left)[*Repeated* #raw("s += ch") \ #text(fill: red, size: 8pt)[$O(n^2)$ copies]], anchor: "west")
+  draw.content((0pt, yB + H / 2), align(left)[*List +* #raw("\"\".join(parts)") \ #text(fill: teal, size: 8pt)[$O(n)$ total work]], anchor: "west")
+})
+#+END_SRC
+
 * Why Strings Trip People Up in Python
 
 Before writing any algorithm, keep three facts about Python's =str= type in the front of your head. Almost every accidental performance bug on strings comes from forgetting one of these three.
@@ -563,6 +641,88 @@ Use this cheat sheet to translate your mental model straight into clean Python d
 | Test cyclic string rotation | ~len(a) == len(b) and b in (a + a)~ | =O(n)= in 3.10+ (KMP for 3.9) |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-rle-join
+#+EXERCISE: Linear-time run-length encoding
+#+CHECK: PASS: 5/5
+#+BEGIN_SRC python
+def rle_encode(s: str):
+    """Return run-length encoded string (e.g. 'aaabbc' -> 'a3b2c1') in O(n)."""
+    # TODO: collect run tokens in a list and combine with "".join
+    return None
+
+
+def _run_tests():
+    if rle_encode("aaabbc") is None:
+        print("TODO")
+        return
+    cases = [
+        ("", ""),
+        ("a", "a1"),
+        ("aaabbc", "a3b2c1"),
+        ("abbaaa", "a1b2a3"),
+        ("a" * 20000 + "b" * 3, "a20000b3"),
+    ]
+    passed = 0
+    for text, want in cases:
+        got = rle_encode(text)
+        assert got == want, f"rle_encode({text[:20]!r}): got {got!r}, want {want!r}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+_run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Track the active =run_char= and =run_len= in a single pass, flushing =f"{run_char}{run_len}"= into a =list= whenever the character changes and once after the loop, then return ="".join(parts)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def rle_encode(s: str) -> str:
+    """Return run-length encoded string (e.g. 'aaabbc' -> 'a3b2c1') in O(n)."""
+    if not s:
+        return ""
+    parts = []
+    run_char = s[0]
+    run_len = 1
+    for ch in s[1:]:
+        if ch == run_char:
+            run_len += 1
+        else:
+            parts.append(f"{run_char}{run_len}")
+            run_char = ch
+            run_len = 1
+    parts.append(f"{run_char}{run_len}")
+    return "".join(parts)
+
+
+def _run_tests():
+    cases = [
+        ("", ""),
+        ("a", "a1"),
+        ("aaabbc", "a3b2c1"),
+        ("abbaaa", "a1b2a3"),
+        ("a" * 20000 + "b" * 3, "a20000b3"),
+    ]
+    passed = 0
+    for text, want in cases:
+        got = rle_encode(text)
+        assert got == want, f"rle_encode({text[:20]!r}): got {got!r}, want {want!r}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+_run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
 
 Set a timer and code each of these from scratch without looking back at the lesson. Say your complexity and edge cases out loud before typing.
 

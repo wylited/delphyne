@@ -5,6 +5,109 @@ When you have been vibecoding with AI tools for a while, the hardest part of cod
 
 You do not need a rigid, minute-by-minute corporate interview script. A few lightweight engineering habits are enough to turn any problem into clean Python without guessing or panicking.
 
+* What actually matters
+
+- Interviewers grade how reliably you converge on a clean, verified solution, not how fast you start typing. Spend the first three minutes pinning down constraints, edge cases, and the brute-force bottleneck before touching code.
+- State one concrete loop or data-structure invariant out loud before implementing; when a test fails, return to that invariant instead of guessing patches at random (see [[drills]] for pattern selection and [[arrays-windows]] for pointer invariants).
+- Always finish with the 6-shape smoke test (empty, single element, duplicates, already-sorted/reversed, boundary values, and a small random case) or a 10-line differential test against your brute-force baseline.
+
+#+CAPTION: The 4-step hand-coding rhythm with a calm-debug feedback loop back to the invariant.
+#+BEGIN_SRC typst :results svg
+#import "@preview/fletcher:0.5.8" as fletcher: diagram, node, edge
+
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let step-fill = rgb("#F2F8F6")
+#let step-stroke = 0.9pt + rgb("#1A9988")
+#let dbg-fill = rgb("#FDF3F1")
+#let dbg-stroke = 0.9pt + rgb("#B3402E")
+#let muted = luma(130)
+
+#diagram(
+  spacing: (14pt, 40pt),
+  node-corner-radius: 4pt,
+  edge-stroke: 0.9pt + muted,
+  label-sep: 10pt,
+
+  node(
+    (0, 0),
+    [*1. Restate &\
+     Edge Cases*\
+     #text(size: 8pt)[constraints, types,\ 6 input shapes]],
+    fill: step-fill,
+    stroke: step-stroke,
+    width: 100pt,
+    inset: 6pt,
+    name: <s1>,
+  ),
+  node(
+    (1, 0),
+    [*2. Brute Force &\
+     Bottleneck*\
+     #text(size: 8pt)[correct baseline,\ name repeated work]],
+    fill: step-fill,
+    stroke: step-stroke,
+    width: 100pt,
+    inset: 6pt,
+    name: <s2>,
+  ),
+  node(
+    (2, 0),
+    [*3. Invariant &\
+     Building Blocks*\
+     #text(size: 8pt)[state invariant,\ pick 1-2 primitives]],
+    fill: step-fill,
+    stroke: step-stroke,
+    width: 100pt,
+    inset: 6pt,
+    name: <s3>,
+  ),
+  node(
+    (3, 0),
+    [*4. Code &\
+     6-Shape Test*\
+     #text(size: 8pt)[clean helpers,\ trace edge shapes]],
+    fill: step-fill,
+    stroke: step-stroke,
+    width: 100pt,
+    inset: 6pt,
+    name: <s4>,
+  ),
+  node(
+    (2.5, 1),
+    [*Calm-Debug Loop*\
+     reproduce small case -> locate broken invariant\
+     -> patch cleanly],
+    fill: dbg-fill,
+    stroke: dbg-stroke,
+    width: 200pt,
+    inset: 6pt,
+    name: <dbg>,
+  ),
+
+  edge(<s1>, <s2>, "->"),
+  edge(<s2>, <s3>, "->"),
+  edge(<s3>, <s4>, "->"),
+  edge(
+    <s4>,
+    <dbg>,
+    "->",
+    stroke: 0.9pt + rgb("#B3402E"),
+    label: text(fill: rgb("#B3402E"), size: 8pt)[mismatch],
+    label-side: left,
+  ),
+  edge(
+    <dbg>,
+    <s3>,
+    "->",
+    stroke: 0.9pt + rgb("#B3402E"),
+    label: text(fill: rgb("#B3402E"), size: 8pt)[repair invariant],
+    label-side: left,
+  ),
+)
+#+END_SRC
+
 * The 4-step coding rhythm
 
 Keep your workflow short and repeatable instead of improvising under a clock:
@@ -419,6 +522,185 @@ print("int hashes:", hash(42) == 42, hash(-1) == -2)
 : safe config rejects bool: None
 : safe config rejects empty: None
 : int hashes: True True
+
+* Practice
+
+** Interactive check: Tiny Differential Test Harness
+
+#+NAME: ex-differential-dedup-test
+#+EXERCISE: Differential Test: Two-Pointer Dedup vs Brute Force
+#+CHECK: PASS: 5/5
+#+BEGIN_SRC python
+import random
+
+
+def dedup_ref(nums):
+    """Brute-force reference for deduplicating a sorted list."""
+    return sorted(set(nums))
+
+
+def dedup_fast(nums):
+    """Correct O(n) two-pointer deduplicator for a sorted list."""
+    if not nums:
+        return []
+    a = list(nums)
+    write = 1
+    for read in range(1, len(a)):
+        if a[read] != a[write - 1]:
+            a[write] = a[read]
+            write += 1
+    return a[:write]
+
+
+def dedup_buggy(nums):
+    """Subtly buggy deduplicator: off-by-one drops the last unique element."""
+    if not nums:
+        return []
+    out = [nums[0]]
+    for i in range(1, len(nums) - 1):
+        if nums[i] != out[-1]:
+            out.append(nums[i])
+    return out
+
+
+def run_diff_test(candidate, n_trials=50, seed=0):
+    """Compare candidate against dedup_ref on n_trials seeded random sorted lists.
+
+    Use rng = random.Random(seed). On each trial, generate a sorted list of length
+    rng.randint(0, 15) with values in rng.randint(-4, 4).
+    Return (True, None) if all trials match, or (False, nums) on the first mismatch.
+    """
+    # TODO: implement seeded differential test against dedup_ref
+    return None
+
+
+def _run_tests():
+    calls = 0
+
+    def tracked_fast(nums):
+        nonlocal calls
+        calls += 1
+        return dedup_fast(nums)
+
+    res_fast = run_diff_test(tracked_fast, 50, 0)
+    if res_fast is None:
+        print("TODO")
+        return
+
+    passed = 0
+    total = 5
+    if res_fast == (True, None):
+        passed += 1
+    if calls == 50:
+        passed += 1
+    ok_bug, cex1 = run_diff_test(dedup_buggy, 50, 0)
+    if (not ok_bug) and isinstance(cex1, list) and cex1 == sorted(cex1):
+        passed += 1
+    if (not ok_bug) and cex1 is not None and dedup_buggy(list(cex1)) != dedup_ref(cex1):
+        passed += 1
+    ok_bug2, cex2 = run_diff_test(dedup_buggy, 50, 0)
+    if (ok_bug, cex1) == (ok_bug2, cex2):
+        passed += 1
+
+    print(f"PASS: {passed}/{total}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Instantiate a local =rng = random.Random(seed)= so every run is deterministic, and pass =list(nums)= to =candidate= so an in-place implementation cannot mutate the counterexample before you compare it to =dedup_ref(nums)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import random
+
+
+def dedup_ref(nums):
+    """Brute-force reference for deduplicating a sorted list."""
+    return sorted(set(nums))
+
+
+def dedup_fast(nums):
+    """Correct O(n) two-pointer deduplicator for a sorted list."""
+    if not nums:
+        return []
+    a = list(nums)
+    write = 1
+    for read in range(1, len(a)):
+        if a[read] != a[write - 1]:
+            a[write] = a[read]
+            write += 1
+    return a[:write]
+
+
+def dedup_buggy(nums):
+    """Subtly buggy deduplicator: off-by-one drops the last unique element."""
+    if not nums:
+        return []
+    out = [nums[0]]
+    for i in range(1, len(nums) - 1):
+        if nums[i] != out[-1]:
+            out.append(nums[i])
+    return out
+
+
+def run_diff_test(candidate, n_trials=50, seed=0):
+    """Compare candidate against dedup_ref on n_trials seeded random sorted lists.
+
+    Use rng = random.Random(seed). On each trial, generate a sorted list of length
+    rng.randint(0, 15) with values in rng.randint(-4, 4).
+    Return (True, None) if all trials match, or (False, nums) on the first mismatch.
+    """
+    rng = random.Random(seed)
+    for _ in range(n_trials):
+        n = rng.randint(0, 15)
+        nums = sorted(rng.randint(-4, 4) for _ in range(n))
+        if candidate(list(nums)) != dedup_ref(nums):
+            return False, nums
+    return True, None
+
+
+def _run_tests():
+    calls = 0
+
+    def tracked_fast(nums):
+        nonlocal calls
+        calls += 1
+        return dedup_fast(nums)
+
+    res_fast = run_diff_test(tracked_fast, 50, 0)
+    if res_fast is None:
+        print("TODO")
+        return
+
+    passed = 0
+    total = 5
+    if res_fast == (True, None):
+        passed += 1
+    if calls == 50:
+        passed += 1
+    ok_bug, cex1 = run_diff_test(dedup_buggy, 50, 0)
+    if (not ok_bug) and isinstance(cex1, list) and cex1 == sorted(cex1):
+        passed += 1
+    if (not ok_bug) and cex1 is not None and dedup_buggy(list(cex1)) != dedup_ref(cex1):
+        passed += 1
+    ok_bug2, cex2 = run_diff_test(dedup_buggy, 50, 0)
+    if (ok_bug, cex1) == (ok_bug2, cex2):
+        passed += 1
+
+    print(f"PASS: {passed}/{total}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
 
 * Sources
 

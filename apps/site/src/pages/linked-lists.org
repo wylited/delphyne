@@ -3,6 +3,134 @@
 
 Linked list interviews rarely fail because the algorithm is mysterious. They fail because one careless assignment overwrites a =.next= pointer before you saved it, and half the list silently vanishes into garbage collection. The fix is not memorizing twenty tricks. It is pointer discipline: draw the boxes and arrows first, name your pointers clearly, and check every boundary before touching code.
 
+* What actually matters
+
+- *Three-pointer rewiring is the core mutation invariant:* before overwriting =curr.next = prev=, always save =nxt = curr.next= so you never drop the remaining suffix; advance =prev, curr = curr, nxt= in lockstep for $O(n)$ time and $O(1)$ space.
+- *A sentinel =dummy= node removes every head edge case:* anchoring =dummy.next = head= makes inserting, deleting, or partitioning at index 0 identical to mutating any interior node, and you return =dummy.next=.
+- *Fast and slow pointers replace extra memory for structure queries:* pair this with [[arrays-windows]] for cycle detection and midpoint splits, and compare pointer-chasing layouts with array-backed trees in [[trees-heaps]].
+
+#+CAPTION: Three-pointer in-place reversal invariant (top) and sentinel dummy node eliminating head special cases (bottom).
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+#import "@preview/cetz:0.5.2": canvas, draw
+
+#let accent = rgb("#1A9988")
+#let accent-fill = rgb("#F2F8F6")
+#let neg = rgb("#B3402E")
+#let neg-fill = rgb("#FDF3F1")
+#let mute = luma(130)
+#let mono = "DejaVu Sans Mono"
+#let nw = 26pt
+#let nh = 24pt
+
+// Filled arrowhead whose tip sits exactly on `p` (angle in cetz's y-up frame).
+#let tip(p, a, col) = draw.line(
+  p,
+  (p.at(0) - 4.2pt * calc.cos(a) - 1.9pt * calc.sin(a),
+   p.at(1) - 4.2pt * calc.sin(a) + 1.9pt * calc.cos(a)),
+  (p.at(0) - 4.2pt * calc.cos(a) + 1.9pt * calc.sin(a),
+   p.at(1) - 4.2pt * calc.sin(a) - 1.9pt * calc.cos(a)),
+  close: true,
+  fill: col,
+  stroke: none,
+)
+
+#align(left)[*1. In-place reversal invariant*]
+#v(4pt)
+#context align(center, canvas({
+  import draw: *
+  let xs = (43pt, 123pt, 203pt, 283pt)
+  let wn = measure(text(fill: mute)[None]).width
+  let specs = (
+    (accent-fill, accent, 1.2pt),
+    (neg-fill, neg, 1.2pt),
+    (white, mute, 1pt),
+    (white, mute, 1pt),
+  )
+  for (i, x) in xs.enumerate() {
+    let (f, s, sw) = specs.at(i)
+    rect((x - nw / 2, -nh / 2), (x + nw / 2, nh / 2), radius: 4pt, fill: f, stroke: sw + s)
+    content((x, 0pt), [*#str(i + 1)*])
+  }
+  content((0pt, 0pt), text(fill: mute)[None])
+
+  line((xs.at(0) - nw / 2, 0pt), (wn / 2 + 6pt, 0pt), stroke: 1.2pt + accent)
+  tip((wn / 2 + 6pt, 0pt), 180deg, accent)
+
+  content((xs.at(0), 32pt), text(fill: accent)[*#raw("prev")*])
+  content((xs.at(1), 32pt), text(fill: neg)[*#raw("curr")*])
+  content((xs.at(2), 32pt), text(fill: mute)[*#raw("nxt")*])
+  line((xs.at(0), 24pt), (xs.at(0), 12.4pt), stroke: 1pt + accent)
+  line((xs.at(1), 24pt), (xs.at(1), 12.4pt), stroke: 1pt + neg)
+  line((xs.at(2), 24pt), (xs.at(2), 12.4pt), stroke: 1pt + mute)
+  tip((xs.at(0), 12.4pt), -90deg, accent)
+  tip((xs.at(1), 12.4pt), -90deg, neg)
+  tip((xs.at(2), 12.4pt), -90deg, mute)
+
+  bezier(
+    (xs.at(1), -nh / 2), (xs.at(0), -nh / 2 - 0.6pt),
+    (xs.at(1), -50pt), (xs.at(0), -50pt),
+    stroke: 1.4pt + accent,
+  )
+  tip((xs.at(0), -nh / 2 - 0.6pt), 90deg, accent)
+  content(((xs.at(0) + xs.at(1)) / 2, -52pt), text(size: 8pt, fill: accent)[#raw("curr.next = prev")])
+
+  line(
+    (xs.at(1) + nw / 2, 0pt), (xs.at(2) - nw / 2, 0pt),
+    stroke: (paint: neg, thickness: 1pt, dash: "dashed"),
+  )
+  tip((xs.at(2) - nw / 2, 0pt), 0deg, neg)
+  content(((xs.at(1) + xs.at(2)) / 2, -22pt), text(size: 8pt, fill: neg)[saved in #raw("nxt")])
+
+  line((xs.at(2) + nw / 2, 0pt), (xs.at(3) - nw / 2, 0pt), stroke: 1pt + mute)
+  tip((xs.at(3) - nw / 2, 0pt), 0deg, mute)
+}))
+
+#align(left)[*2. Sentinel #raw("dummy") -> #raw("head") eliminates head special cases*]
+#v(16pt)
+#context align(center, canvas({
+  import draw: *
+  let wd = measure(text(font: mono)[dummy]).width + 12pt
+  let wh = measure([*head* (1)]).width + 12pt
+  let gap = 50pt
+  let xd = wd / 2
+  let xh = wd + gap + wh / 2
+  let xm = wd + gap + wh + gap + nw / 2
+  let xn = xm + nw / 2 + gap + nw / 2
+
+  rect((0pt, -nh / 2), (wd, nh / 2), radius: 4pt, fill: accent-fill, stroke: 1.2pt + accent)
+  content((xd, 0pt), [*#raw("dummy")*])
+  rect((wd + gap, -nh / 2), (wd + gap + wh, nh / 2), radius: 4pt, fill: neg-fill, stroke: 1.2pt + neg)
+  content((xh, 0pt), [*head* (1)])
+  rect((xm - nw / 2, -nh / 2), (xm + nw / 2, nh / 2), radius: 4pt, fill: white, stroke: 1pt + mute)
+  content((xm, 0pt), [*2*])
+  rect((xn - nw / 2, -nh / 2), (xn + nw / 2, nh / 2), radius: 4pt, fill: white, stroke: 1pt + mute)
+  content((xn, 0pt), [*3*])
+
+  line(
+    (wd, 0pt), (wd + gap, 0pt),
+    stroke: (paint: neg, thickness: 1pt, dash: "dashed"),
+  )
+  tip((wd + gap, 0pt), 0deg, neg)
+  line((wd + gap + wh, 0pt), (xm - nw / 2, 0pt), stroke: 1pt + mute)
+  tip((xm - nw / 2, 0pt), 0deg, mute)
+  line((xm + nw / 2, 0pt), (xn - nw / 2, 0pt), stroke: 1pt + mute)
+  tip((xn - nw / 2, 0pt), 0deg, mute)
+
+  bezier(
+    (xd, nh / 2), (xm, nh / 2 + 0.6pt),
+    (xd, 52pt), (xm, 52pt),
+    stroke: 1.4pt + accent,
+  )
+  tip((xm, nh / 2 + 0.6pt), -90deg, accent)
+  content(
+    ((xn + nw / 2) / 2, -30pt),
+    text(size: 8pt, fill: accent)[delete head: #raw("prev.next = prev.next.next"), return #raw("dummy.next")],
+  )
+}))
+#+END_SRC
+
 * Why linked lists exist and the dummy head superpower
 
 A Python =list= stores object references in a contiguous array. Indexing =arr[i]= takes O(1) time, and hardware caches love scanning it. The trade-off is that inserting or deleting at the front costs O(n) because every element after it shifts. A singly linked list flips that trade-off: nodes live anywhere on the heap, random access costs O(n), and splicing a node in or out takes O(1) once you hold the predecessor.
@@ -778,6 +906,157 @@ for name, spec in cases:
 | Fast pops on both ends in prod | Standard library deque | =collections.deque= | O(1) per end op |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-reverse-linked-list
+#+EXERCISE: Reverse a singly linked list in-place
+#+CHECK: PASS: 5/5
+#+BEGIN_SRC python
+from typing import List, Optional
+
+
+class ListNode:
+    def __init__(self, val: int, nxt: Optional["ListNode"] = None) -> None:
+        self.val = val
+        self.next = nxt
+
+
+def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
+    # Reverse the singly linked list in-place in O(n) time and O(1) space.
+    raise NotImplementedError
+
+
+def _build(vals: List[int]) -> Optional[ListNode]:
+    dummy = ListNode(0)
+    tail = dummy
+    for v in vals:
+        tail.next = ListNode(v)
+        tail = tail.next
+    return dummy.next
+
+
+def _collect_nodes(head: Optional[ListNode]) -> List[ListNode]:
+    nodes: List[ListNode] = []
+    seen = set()
+    curr = head
+    while curr is not None:
+        if id(curr) in seen:
+            raise AssertionError("cycle detected")
+        seen.add(id(curr))
+        nodes.append(curr)
+        curr = curr.next
+    return nodes
+
+
+def _run_tests() -> None:
+    cases = [
+        [],
+        [42],
+        [1, 2],
+        [1, 2, 3, 4, 5],
+        [-3, 0, 7, 7, 2],
+    ]
+    passed = 0
+    try:
+        for vals in cases:
+            head = _build(vals)
+            orig_ids = [id(n) for n in _collect_nodes(head)]
+            rev = reverse_list(head)
+            rev_nodes = _collect_nodes(rev)
+            assert [n.val for n in rev_nodes] == list(reversed(vals))
+            assert [id(n) for n in rev_nodes] == list(reversed(orig_ids))
+            passed += 1
+    except NotImplementedError:
+        print("TODO")
+        return
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Maintain the invariant that =prev= is the head of the already-reversed prefix and =curr= is the next unvisited node. Before setting =curr.next = prev=, save =nxt = curr.next= in a local variable so you can advance both pointers without losing the tail.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List, Optional
+
+
+class ListNode:
+    def __init__(self, val: int, nxt: Optional["ListNode"] = None) -> None:
+        self.val = val
+        self.next = nxt
+
+
+def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
+    prev: Optional[ListNode] = None
+    curr = head
+    while curr is not None:
+        nxt = curr.next
+        curr.next = prev
+        prev = curr
+        curr = nxt
+    return prev
+
+
+def _build(vals: List[int]) -> Optional[ListNode]:
+    dummy = ListNode(0)
+    tail = dummy
+    for v in vals:
+        tail.next = ListNode(v)
+        tail = tail.next
+    return dummy.next
+
+
+def _collect_nodes(head: Optional[ListNode]) -> List[ListNode]:
+    nodes: List[ListNode] = []
+    seen = set()
+    curr = head
+    while curr is not None:
+        if id(curr) in seen:
+            raise AssertionError("cycle detected")
+        seen.add(id(curr))
+        nodes.append(curr)
+        curr = curr.next
+    return nodes
+
+
+def _run_tests() -> None:
+    cases = [
+        [],
+        [42],
+        [1, 2],
+        [1, 2, 3, 4, 5],
+        [-3, 0, 7, 7, 2],
+    ]
+    passed = 0
+    try:
+        for vals in cases:
+            head = _build(vals)
+            orig_ids = [id(n) for n in _collect_nodes(head)]
+            rev = reverse_list(head)
+            rev_nodes = _collect_nodes(rev)
+            assert [n.val for n in rev_nodes] == list(reversed(vals))
+            assert [id(n) for n in rev_nodes] == list(reversed(orig_ids))
+            passed += 1
+    except NotImplementedError:
+        print("TODO")
+        return
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
 
 Set a timer for each problem. Draw the pointer diagram on paper before writing a single line of code, and test your solution by hand on an empty list, a one-node list, and a two-node list.
 

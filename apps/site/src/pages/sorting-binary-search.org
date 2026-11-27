@@ -5,6 +5,96 @@ Sorting and binary search are the two highest-leverage tools in a coding intervi
 
 Most candidates trip over binary search for one reason: they memorize three fragile variations with different loop conditions and pray they do not infinite-loop. In this lesson, we will build real intuition for how sorting engines work under the hood, unlock Python's Timsort superpowers and interval sweep-lines, and replace every ad-hoc binary search with one bulletproof template that works on arrays and answer spaces alike.
 
+* What actually matters
+
+- Binary search is not just for sorted arrays: any monotonic predicate that flips once from =False= to =True= over an answer space supports $O(log R)$ boundary search.
+- Maintain a tight invariant with =lo < hi= and =mid = (lo + hi) // 2=: when =pred(mid)= is =True=, keep =mid= (=hi = mid=); when =False=, discard =mid= (=lo = mid + 1=).
+- Pairs with [[arrays-windows]] for sorted-sequence scans and [[trees-heaps]] when partial ordering beats a full $O(n log n)$ sort.
+
+#+CAPTION: Monotonic predicate boundary search locating the first True value with lo < hi.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+#import "@preview/cetz:0.5.2"
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let red = rgb("#B3402E")
+#let red-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+#let mono = "DejaVu Sans Mono"
+
+#let cellw = 60pt
+#let cellh = 32pt
+#let gap = 14pt
+#let pitch = cellw + gap
+#let cx(i) = i * pitch + cellw / 2
+#let cell-top = 100pt
+#let cell-bot = cell-top - cellh
+
+#let ann-pad = 10pt
+#let ann-w(header, code, sub) = {
+  let a = measure(text(header, font: mono, weight: "bold", size: 9pt)).width
+  let b = measure(text(code, font: mono, size: 9pt)).width
+  let c = measure(text(sub, size: 8pt)).width
+  calc.max(a, b, c) + 2 * ann-pad
+}
+
+#let cells = (
+  (0, "F", "0", red, red-bg, 1pt),
+  (1, "F", "1", red, red-bg, 1pt),
+  (2, "F", "2", red, red-bg, 1pt),
+  (3, "T (ans)", "3", teal, teal-bg, 2pt),
+  (4, "T", "4", teal, teal-bg, 1pt),
+  (5, "T", "5", teal, teal-bg, 1pt),
+)
+
+#context {
+  let fw = ann-w("pred(mid) == False", "lo = mid + 1", "discard left half + mid")
+  let tw = ann-w("pred(mid) == True", "hi = mid", "keep mid; loop while lo < hi")
+  cetz.canvas({
+    import cetz.draw: *
+
+    for (i, letter, idx, col, bg, sw) in cells {
+      let x0 = i * pitch
+      rect((x0, cell-bot), (x0 + cellw, cell-top), fill: bg, stroke: sw + col)
+      content((x0 + cellw / 2, (cell-top + cell-bot) / 2), stack(
+        dir: ttb, spacing: 2pt,
+        align(center, text(letter, weight: "bold", fill: col, size: 9pt)),
+        align(center, text(idx, fill: luma(140), size: 8pt, font: mono)),
+      ))
+    }
+
+    content((cx(0), 46pt), text("lo", font: mono))
+    content((cx(2), 46pt), text("mid = (lo + hi) // 2", font: mono))
+    content((cx(5), 46pt), text("hi", font: mono))
+    for i in (0, 2, 5) {
+      line((cx(i), 58pt), (cx(i), 68pt), stroke: 1pt + muted, mark: (end: "stealth", scale: 0.85))
+    }
+
+    line((cx(2), 38pt), (cx(2), 34pt), stroke: 1pt + muted)
+    circle((cx(2), 34pt), radius: 1.4pt, fill: muted, stroke: none)
+    line((cx(2), 34pt), (124pt, 34pt), (124pt, 25pt), stroke: 1pt + red, mark: (end: "stealth", scale: 0.85))
+    line((cx(2), 34pt), (299pt, 34pt), (299pt, 25pt), stroke: 1pt + teal, mark: (end: "stealth", scale: 0.85))
+
+    rect((124pt - fw / 2, -25pt), (124pt + fw / 2, 25pt), fill: red-bg, stroke: 1pt + red)
+    content((124pt, 0pt), stack(
+      dir: ttb, spacing: 4pt,
+      align(center, text("pred(mid) == False", font: mono, weight: "bold", fill: red, size: 9pt)),
+      align(center, text("lo = mid + 1", font: mono, size: 9pt)),
+      align(center, text("discard left half + mid", size: 8pt, fill: muted)),
+    ))
+    rect((299pt - tw / 2, -25pt), (299pt + tw / 2, 25pt), fill: teal-bg, stroke: 1pt + teal)
+    content((299pt, 0pt), stack(
+      dir: ttb, spacing: 4pt,
+      align(center, text("pred(mid) == True", font: mono, weight: "bold", fill: teal, size: 9pt)),
+      align(center, text("hi = mid", font: mono, size: 9pt)),
+      align(center, text("keep mid; loop while lo < hi", size: 8pt, fill: muted)),
+    ))
+  })
+}
+#+END_SRC
+
 * Sorting by Hand: Knowing How the Engine Works
 
 In Python interviews, you should almost always call =sorted()= or =list.sort()= when you just need a sorted list. So why study sorting algorithms at all? Because interviewers rarely ask you to sort for sorting's sake. They ask you to *modify* a sorting step: count inversions during a merge, partition elements around a pivot in =O(n)= time, or find the k-th largest element without sorting the whole array.
@@ -801,6 +891,108 @@ In an interview, saying *why* your binary search terminates and cannot miss the 
 - *Pitching parametric search*: "Notice that the input is not sorted, but the feasibility function =can_ship(cap)= is monotone: if a ship of capacity =c= can finish in =D= days, any larger capacity can too. So I will write an =O(n)= greedy feasibility check first, bound the answer between =max(weights)= and =sum(weights)= where the upper bound is guaranteed feasible, and binary search over the capacity in =O(n log S)= time."
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-ship-capacity
+#+EXERCISE: Minimum ship capacity within D days
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+from typing import List
+
+
+def min_ship_capacity(weights: List[int], days: int) -> int:
+    """Return the least ship capacity to ship all weights in order within days."""
+    # TODO: Binary search over [max(weights), sum(weights)] using a greedy day-count check.
+    raise NotImplementedError
+
+
+def _run_tests() -> None:
+    cases = [
+        ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5, 15),
+        ([3, 2, 2, 4, 1, 4], 3, 6),
+        ([1, 2, 3, 1, 1], 4, 3),
+        ([10], 1, 10),
+        ([5, 5, 5, 5], 4, 5),
+        ([5, 5, 5, 5], 1, 20),
+    ]
+    passed = 0
+    for weights, days, expected in cases:
+        try:
+            got = min_ship_capacity(weights, days)
+        except NotImplementedError:
+            print("TODO")
+            return
+        assert got == expected, f"weights={weights}, days={days}: got {got}, expected {expected}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Search the monotonic answer range =[max(weights), sum(weights)]= with =while lo < hi= and =mid = (lo + hi) // 2=. Use a greedy helper =can_ship(cap)= that counts required days in one pass; shrink =hi = mid= when feasible and =lo = mid + 1= otherwise.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List
+
+
+def min_ship_capacity(weights: List[int], days: int) -> int:
+    """Return the least ship capacity to ship all weights in order within days."""
+    def can_ship(cap: int) -> bool:
+        used_days = 1
+        load = 0
+        for w in weights:
+            if load + w > cap:
+                used_days += 1
+                load = w
+            else:
+                load += w
+        return used_days <= days
+
+    lo, hi = max(weights), sum(weights)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if can_ship(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def _run_tests() -> None:
+    cases = [
+        ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5, 15),
+        ([3, 2, 2, 4, 1, 4], 3, 6),
+        ([1, 2, 3, 1, 1], 4, 3),
+        ([10], 1, 10),
+        ([5, 5, 5, 5], 4, 5),
+        ([5, 5, 5, 5], 1, 20),
+    ]
+    passed = 0
+    for weights, days, expected in cases:
+        try:
+            got = min_ship_capacity(weights, days)
+        except NotImplementedError:
+            print("TODO")
+            return
+        assert got == expected, f"weights={weights}, days={days}: got {got}, expected {expected}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Set a timer for each problem and code it from scratch without looking back at the templates above. Speak your loop invariant out loud before you hit run.
 

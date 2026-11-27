@@ -5,6 +5,91 @@ After months of vibecoding with AI assistants, you probably still recognize clea
 
 You do not need to grind 1,000 LeetCode problems or memorize rigid interview scripts to get that fluency back. Almost every classic DSA problem is just two or three small Python building blocks bridged together around one clear invariant. This course focuses on those building blocks and how they compose.
 
+* What actually matters
+
+- Every interview solution starts as a clear brute force; optimization is just spotting the repeated work and replacing it with the right primitive from [[python-reflexes]].
+- Most $O(n^2) -> O(n)$ leaps need at most two standard-library containers and one loop invariant that stays true on every step.
+- Verify the speedup against input constraints before coding using the growth rules in [[complexity]], then reuse the same reflex across [[hashing]] and [[arrays-windows]].
+
+#+CAPTION: The three-step bridge from a brute-force baseline to an optimal interview solution.
+#+BEGIN_SRC typst :results svg
+#import "@preview/cetz:0.5.2": canvas
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let rust = rgb("#B3402E")
+#let rust-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+
+#let box-inset-x = 9pt
+#let box-h = 70pt
+#let gap = 40pt
+#let titles = ("Brute force", "Bottleneck", "2 Primitives + 1 Invariant", "Target")
+#let subs = ([$O(n^2)$ baseline], [repeated scan], [stdlib tools + loop rule], [$O(n)$ / $O(n log n)$])
+#let subfills = (rust, muted, teal, teal)
+#let fills = (rust-bg, white, teal-bg, teal-bg)
+#let strokes = ((rust, 0.9pt), (muted, 0.9pt), (teal, 0.9pt), (teal, 1.2pt))
+#let widths = (78pt, 78pt, 108pt, 78pt)
+
+#let content-w = (i) => widths.at(i) - 2 * box-inset-x
+#let title-text = (i) => block(width: content-w(i))[
+  #set par(leading: 0.55em)
+  *#titles.at(i)*
+]
+#context {
+  let title-h = range(4)
+    .map(i => measure(title-text(i)).height)
+    .fold(0pt, (a, b) => calc.max(a, b))
+  let bodies = range(4).map(i => grid(
+    columns: 1,
+    rows: (title-h, auto),
+    row-gutter: 4pt,
+    grid.cell(align: center + bottom, title-text(i)),
+    grid.cell(block(
+      width: content-w(i),
+      align(center, text(size: 8pt, fill: subfills.at(i))[#subs.at(i)]),
+    )),
+  ))
+
+  canvas({
+    import "@preview/cetz:0.5.2": draw
+    import draw: *
+    let mid = box-h / 2
+    let xs = ()
+    let x = 0pt
+    for w in widths {
+      xs.push(x)
+      x += w + gap
+    }
+    for i in range(4) {
+      let x0 = xs.at(i)
+      let w = widths.at(i)
+      rect(
+        (x0, mid - box-h / 2), (x0 + w, mid + box-h / 2),
+        fill: fills.at(i),
+        stroke: (paint: strokes.at(i).at(0), thickness: strokes.at(i).at(1)),
+      )
+      content((x0 + w / 2, mid), bodies.at(i))
+      if i < 3 {
+        line(
+          (x0 + w, mid), (x0 + w + gap, mid),
+          mark: (end: ">"),
+          stroke: (paint: muted, thickness: 0.9pt),
+        )
+        content(
+          (x0 + w + gap / 2, mid + 11pt),
+          text(size: 8pt, fill: if i == 0 { muted } else { teal })[#(
+            ("profile", "replace", "drops to").at(i)
+          )],
+        )
+      }
+    }
+  })
+}
+#+END_SRC
+
 * How to use this refresher
 
 Every Python block in this site runs in its own fresh interpreter with standard library imports only.
@@ -334,6 +419,82 @@ Answer these in your head before jumping in. Any hesitation points straight to t
 | "Find the minimum ship capacity to deliver packages in =d= days" with ~capacity <= 10^9~. What pattern? | Binary search on the monotonic answer space in =O(n * log(max_cap))= | =sorting-binary-search= |
 
 * Four short warm-up drills
+
+
+** Interactive check
+
+#+NAME: ex-start-first-repeat
+#+EXERCISE: First repeating character in one pass
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+import sys
+from typing import Optional
+
+def first_repeat(s: str) -> Optional[str]:
+    # TODO: return the character whose second occurrence appears earliest,
+    # or None if all characters are unique.
+    return NotImplemented
+
+if first_repeat("abca") is NotImplemented:
+    print("TODO")
+    sys.exit(0)
+
+tests = [
+    ("abca", "a"),
+    ("abcb", "b"),
+    ("abba", "b"),
+    ("aa", "a"),
+    ("abcdef", None),
+    ("", None),
+]
+passed = 0
+for s, expected in tests:
+    got = first_repeat(s)
+    assert got == expected, f"first_repeat({s!r}) = {got!r}, expected {expected!r}"
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Maintain a =set= named =seen= with the invariant that it holds every character strictly before the current index. The first character already in =seen= is guaranteed to have the earliest second occurrence.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import sys
+from typing import Optional
+
+def first_repeat(s: str) -> Optional[str]:
+    seen = set()
+    for ch in s:
+        if ch in seen:
+            return ch
+        seen.add(ch)
+    return None
+
+if first_repeat("abca") is NotImplemented:
+    print("TODO")
+    sys.exit(0)
+
+tests = [
+    ("abca", "a"),
+    ("abcb", "b"),
+    ("abba", "b"),
+    ("aa", "a"),
+    ("abcdef", None),
+    ("", None),
+]
+passed = 0
+for s, expected in tests:
+    got = first_repeat(s)
+    assert got == expected, f"first_repeat({s!r}) = {got!r}, expected {expected!r}"
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Try these without autocomplete to wake up your hand-coding reflexes:
 

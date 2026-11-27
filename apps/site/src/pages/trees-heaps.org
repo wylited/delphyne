@@ -5,6 +5,108 @@ Trees and heaps show up in almost every coding interview loop because they test 
 
 Work through this lesson in order. Every pattern pairs an invariant with an ASCII picture, a standalone Python implementation tested on tricky edge cases, and a short spoken script you can adapt out loud with your interviewer.
 
+* What actually matters
+
+- *A Python =heapq= min-heap is just a plain 0-indexed =list=:* index arithmetic (=left = 2i + 1=, =right = 2i + 2=, =parent = (i - 1) // 2=) gives $O(1)$ root peeks at =heap[0]=, $O(log n)$ pushes/pops, and $O(n)$ in-place =heapq.heapify= without allocating node objects like [[linked-lists]].
+- *Top-K queries use a size-=k= min-heap, not a full sort:* keeping the =k= largest elements seen so far means =heap[0]= is always the kth largest boundary, dropping time from $O(n log n)$ to $O(n log k)$ and space to $O(k)$.
+- *Negate keys for max-heaps and attach tie-breakers for tuples:* when storing =(priority, payload)= pairs (such as Dijkstra in [[graphs]]), ensure the second tuple element is comparable or insert a monotonic counter so Python never compares unorderable objects.
+
+#+CAPTION: Binary min-heap tree and its exact 0-indexed Python list layout with parent/child index arithmetic.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+#import "@preview/fletcher:0.5.8" as fletcher: diagram, node, edge
+#import "@preview/cetz:0.5.2": canvas, draw
+
+#align(left)[*1. Complete binary min-heap tree (node value and index = i)*]
+#v(4pt)
+#diagram(
+  spacing: (10mm, 9mm),
+  node-stroke: 1pt + luma(130),
+  edge-stroke: 1pt + luma(130),
+
+  node((3, 0), [*2*\ #text(size: 8pt, fill: rgb("#1A9988"))[i=0]], name: <t0>, shape: fletcher.shapes.circle, fill: rgb("#F2F8F6"), stroke: 1.4pt + rgb("#1A9988"), inset: 5pt),
+  node((1.5, 1), [*5*\ #text(size: 8pt, fill: rgb("#B3402E"))[i=1]], name: <t1>, shape: fletcher.shapes.circle, fill: rgb("#FDF3F1"), stroke: 1.4pt + rgb("#B3402E"), inset: 5pt),
+  node((4.5, 1), [*4*\ #text(size: 8pt, fill: luma(130))[i=2]], name: <t2>, shape: fletcher.shapes.circle, fill: white, stroke: 1pt + luma(130), inset: 5pt),
+  node((0.75, 2), [*9*\ #text(size: 8pt, fill: rgb("#1A9988"))[i=3]], name: <t3>, shape: fletcher.shapes.circle, fill: rgb("#F2F8F6"), stroke: 1.2pt + rgb("#1A9988"), inset: 5pt),
+  node((2.25, 2), [*7*\ #text(size: 8pt, fill: rgb("#1A9988"))[i=4]], name: <t4>, shape: fletcher.shapes.circle, fill: rgb("#F2F8F6"), stroke: 1.2pt + rgb("#1A9988"), inset: 5pt),
+  node((3.75, 2), [*8*\ #text(size: 8pt, fill: luma(130))[i=5]], name: <t5>, shape: fletcher.shapes.circle, fill: white, stroke: 1pt + luma(130), inset: 5pt),
+  node((5.25, 2), [*6*\ #text(size: 8pt, fill: luma(130))[i=6]], name: <t6>, shape: fletcher.shapes.circle, fill: white, stroke: 1pt + luma(130), inset: 5pt),
+
+  edge(<t0>, <t1>, "->", stroke: 1.2pt + rgb("#B3402E")),
+  edge(<t0>, <t2>, "->", stroke: 1pt + luma(130)),
+  edge(<t1>, <t3>, "->", stroke: 1.2pt + rgb("#1A9988")),
+  edge(<t1>, <t4>, "->", stroke: 1.2pt + rgb("#1A9988")),
+  edge(<t2>, <t5>, "->", stroke: 1pt + luma(130)),
+  edge(<t2>, <t6>, "->", stroke: 1pt + luma(130)),
+)
+
+#v(4pt)
+#align(left)[*2. Backing 0-indexed Python #raw("list") layout*]
+#v(4pt)
+#let accent = rgb("#1A9988")
+#let accent-fill = rgb("#F2F8F6")
+#let emphasis = rgb("#B3402E")
+#let emphasis-fill = rgb("#FDF3F1")
+
+#canvas(length: 1pt, {
+  import draw: *
+  let bw = 32
+  let bh = 26
+  let pitch = 50
+  let x0(k) = k * pitch
+  let cx(k) = x0(k) + bw / 2
+  let top = bh
+
+  // curve from p0 up and over to p2 with quadratic control c, arrow tip at p2
+  let arc(p0, p2, c, color) = {
+    let dx = p2.at(0) - c.at(0)
+    let dy = p2.at(1) - c.at(1)
+    let d = calc.sqrt(dx * dx + dy * dy)
+    let ux = dx / d
+    let uy = dy / d
+    let back(p, t) = (p.at(0) - ux * t, p.at(1) - uy * t)
+    bezier(p0, back(p2, 5.5), c, stroke: 1.2pt + color)
+    let b = back(p2, 6)
+    let h = 2.25
+    line(
+      p2,
+      (b.at(0) - uy * h, b.at(1) + ux * h),
+      (b.at(0) + uy * h, b.at(1) - ux * h),
+      close: true, fill: color, stroke: none,
+    )
+  }
+
+  let boxes = (
+    (value: "2", fill: accent-fill, stroke: 1.4pt + accent),
+    (value: "5", fill: emphasis-fill, stroke: 1.4pt + emphasis),
+    (value: "4", fill: white, stroke: 1pt + luma(130)),
+    (value: "9", fill: accent-fill, stroke: 1.2pt + accent),
+    (value: "7", fill: accent-fill, stroke: 1.2pt + accent),
+    (value: "8", fill: white, stroke: 1pt + luma(130)),
+    (value: "6", fill: white, stroke: 1pt + luma(130)),
+  )
+  for (k, b) in boxes.enumerate() {
+    rect((x0(k), 0), (x0(k) + bw, bh), radius: 3pt, fill: b.fill, stroke: b.stroke)
+    content((cx(k), bh / 2), text(size: 9pt, weight: "bold")[#b.value])
+    let idx-fill = if k == 1 { emphasis } else if k in (3, 4) { accent } else { luma(130) }
+    let idx-weight = if k in (1, 3, 4) { "bold" } else { "regular" }
+    content((cx(k), -11), text(size: 8pt, weight: idx-weight, fill: idx-fill)[#str(k)])
+  }
+
+  // parent: i=1 -> i=0
+  arc((cx(1) - 10, top), (cx(0), top), (36, 34), emphasis)
+  // left child: i=1 -> i=3
+  arc((cx(1) + 10, top), (cx(3), top), (120, 58), accent)
+  // right child: i=1 -> i=4
+  arc((cx(1) - 10, top), (cx(4), top), (141, 82), accent)
+
+  content((46, 65), text(font: "DejaVu Sans Mono", size: 8pt, fill: emphasis)[#("parent=(i-1)//2")])
+  content((110, 65), text(font: "DejaVu Sans Mono", size: 8pt, fill: accent)[#("left=2i+1")])
+  content((164, 65), text(font: "DejaVu Sans Mono", size: 8pt, fill: accent)[#("right=2i+2")])
+})
+#+END_SRC
+
 * Thinking in tree recursion
 
 The fastest way to stall on a tree problem is trying to trace five levels of recursion in your head. Nobody scales past two or three frames mentally. Instead, *trust the recursive leap of faith* by defining a crisp contract for a single node.
@@ -1266,6 +1368,94 @@ Use this quick lookup table when translating an interview prompt into a concrete
 | Live median of a data stream | Two heaps | Negated max-heap =low= and min-heap =high=, =O(log n)= |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-kth-largest-heap
+#+EXERCISE: Kth largest element with a size-k min-heap
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+import heapq
+from typing import List
+
+
+def find_kth_largest(nums: List[int], k: int) -> int:
+    # Return the kth largest element in O(n log k) time using a size-k min-heap.
+    raise NotImplementedError
+
+
+def _run_tests() -> None:
+    cases = [
+        ([3, 2, 1, 5, 6, 4], 2, 5),
+        ([3, 2, 3, 1, 2, 4, 5, 5, 6], 4, 4),
+        ([10, 4, 7, 2, 9], 1, 10),
+        ([10, 4, 7, 2, 9], 5, 2),
+        ([-5, -1, -3, -2], 2, -2),
+        ([7], 1, 7),
+    ]
+    passed = 0
+    try:
+        for nums, k, expected in cases:
+            assert find_kth_largest(list(nums), k) == expected
+            passed += 1
+    except NotImplementedError:
+        print("TODO")
+        return
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Keep a min-heap of at most =k= elements holding the =k= largest values seen so far. Use =heapq.heappush= until =len(heap) == k=, then call =heapq.heapreplace= whenever a new element exceeds =heap[0]=; after one pass, =heap[0]= is the kth largest.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import heapq
+from typing import List
+
+
+def find_kth_largest(nums: List[int], k: int) -> int:
+    heap: List[int] = []
+    for x in nums:
+        if len(heap) < k:
+            heapq.heappush(heap, x)
+        elif x > heap[0]:
+            heapq.heapreplace(heap, x)
+    return heap[0]
+
+
+def _run_tests() -> None:
+    cases = [
+        ([3, 2, 1, 5, 6, 4], 2, 5),
+        ([3, 2, 3, 1, 2, 4, 5, 5, 6], 4, 4),
+        ([10, 4, 7, 2, 9], 1, 10),
+        ([10, 4, 7, 2, 9], 5, 2),
+        ([-5, -1, -3, -2], 2, -2),
+        ([7], 1, 7),
+    ]
+    passed = 0
+    try:
+        for nums, k, expected in cases:
+            assert find_kth_largest(list(nums), k) == expected
+            passed += 1
+    except NotImplementedError:
+        print("TODO")
+        return
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Solve these four problems under a timer without peeking at solutions. State your invariant and complexity out loud before writing the first line of code.
 

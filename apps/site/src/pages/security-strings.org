@@ -3,6 +3,100 @@
 
 This page trains the string work behind a security interview: hostile bytes arrive as logs, URLs, headers, and identifiers, and you have minutes to turn them into counts and a decision. Each section parses naively, names the invariant, then makes the parse linear and the validation explicit.
 
+* What actually matters
+
+- Treat every external payload as untrusted bytes at the ingress boundary: enforce a size cap, decode UTF-8 strictly once (=errors="strict"=), then canonicalize and validate before constructing typed values.
+- Never compare secrets, tokens, or message authentication codes with ~==~: standard string comparison short-circuits on the first mismatched byte and leaks timing information; always use =hmac.compare_digest=.
+- Connects to [[strings-fundamentals]] for Unicode normalization and encoding semantics, and [[hashing]] for digest properties and keyed authentication.
+
+#+CAPTION: Fail-closed trust-boundary pipeline from untrusted bytes to a validated typed value.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+#import "@preview/cetz:0.5.2": canvas
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let red = rgb("#B3402E")
+#let red-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+
+#let row-w(r) = measure(text(size: r.size, weight: r.weight)[#r.t]).width
+
+#let rows-stack(rows) = stack(
+  dir: ttb,
+  spacing: 3pt,
+  ..rows.map(r => text(size: r.size, weight: r.weight, fill: r.fill)[#r.t]),
+)
+
+#let hpad = 8pt
+#let vpad = 6pt
+#let gapx = 20pt
+#let gapy = 26pt
+
+#let stages = (
+  (rows: ((t: "Untrusted", size: 9pt, weight: "bold", fill: red), (t: "Bytes", size: 9pt, weight: "bold", fill: red)), fill: red-bg, stroke: red, thick: 1pt),
+  (rows: ((t: "Size Cap", size: 9pt, weight: "bold", fill: teal), (t: "bound memory", size: 8pt, weight: "regular", fill: muted)), fill: teal-bg, stroke: teal, thick: 1pt),
+  (rows: ((t: "Strict UTF-8", size: 9pt, weight: "bold", fill: teal), (t: "decode once", size: 8pt, weight: "regular", fill: muted)), fill: teal-bg, stroke: teal, thick: 1pt),
+  (rows: ((t: "Canonicalize", size: 9pt, weight: "bold", fill: teal), (t: "& validate", size: 8pt, weight: "regular", fill: muted)), fill: teal-bg, stroke: teal, thick: 1pt),
+  (rows: ((t: "Safe Typed", size: 9pt, weight: "bold", fill: teal), (t: "Value", size: 9pt, weight: "bold", fill: teal)), fill: teal-bg, stroke: teal, thick: 2pt),
+)
+
+#let rejects = (
+  (src: 1, why: "oversize"),
+  (src: 2, why: "bad encoding"),
+  (src: 3, why: "fails schema"),
+)
+
+#context {
+  let box-h = 36pt
+  let box-w = stages.map(s => calc.max(..s.rows.map(row-w)) + 2 * hpad)
+  let centers = {
+    let out = ()
+    let x = 0pt
+    for w in box-w {
+      out.push(x + w / 2)
+      x += w + gapx
+    }
+    out
+  }
+
+  let reject-rows = rejects.map(r => (
+    (t: "Reject", size: 9pt, weight: "regular", fill: red),
+    (t: r.why, size: 8pt, weight: "regular", fill: muted),
+  ))
+  let reject-w = calc.max(..reject-rows.map(rows => calc.max(..rows.map(row-w)))) + 2 * hpad
+  let reject-h = 36pt
+  let reject-y = -box-h / 2 - gapy - reject-h / 2
+  let fail-y = -box-h / 2 - gapy / 2
+
+  canvas({
+    import "@preview/cetz:0.5.2": draw
+    import draw: *
+
+    for (i, s) in stages.enumerate() {
+      let w = box-w.at(i)
+      let x = centers.at(i)
+      rect((x - w / 2, box-h / 2), (x + w / 2, -box-h / 2), fill: s.fill, stroke: s.thick + s.stroke, radius: 3pt, name: "p" + str(i))
+      let body = block(width: w, height: box-h, align(center + horizon, rows-stack(s.rows)))
+      content((x, 0pt), body)
+    }
+    for i in range(stages.len() - 1) {
+      line("p" + str(i) + ".east", "p" + str(i + 1) + ".west", stroke: 1pt + teal, mark: (end: ">"))
+    }
+
+    for (j, r) in rejects.enumerate() {
+      let x = centers.at(r.src)
+      rect((x - reject-w / 2, reject-y + reject-h / 2), (x + reject-w / 2, reject-y - reject-h / 2), fill: red-bg, stroke: 1pt + red, radius: 3pt, name: "r" + str(j))
+      let body = block(width: reject-w, height: reject-h, align(center + horizon, rows-stack(reject-rows.at(j))))
+      content((x, reject-y), body)
+      line("p" + str(r.src) + ".south", "r" + str(j) + ".north", stroke: 1pt + red, mark: (end: ">"))
+      content((x + 8pt, fail-y), text(size: 8pt, fill: red)[fail], anchor: "west")
+    }
+  })
+}
+#+END_SRC
+
 * 1. A log-parsing pipeline
 
 *Problem.* You receive an auth log as bytes. Count events, events per user, and failed logins per source address. The file may contain one invalid UTF-8 byte; the remaining 10^7 lines must still parse.
@@ -841,6 +935,107 @@ for ip, count, start, end in offenders:
 - Quoted grammar: a one-pass scanner; ~csv.reader~ with ~escapechar~ is the reference.
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-hmac-verify
+#+EXERCISE: Constant-time HMAC-SHA256 hex verifier
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+import hashlib
+import hmac
+
+
+def verify_hmac_sha256(secret: bytes, payload: bytes, signature_hex: str) -> bool:
+    """Verify lowercase HMAC-SHA256 hex digest in constant time; return False on non-ASCII."""
+    # TODO: Encode signature_hex as strict ASCII (failing closed) and use hmac.compare_digest.
+    raise NotImplementedError
+
+
+def _run_tests() -> None:
+    secret = b"webhook-secret-key"
+    payload = b'{"event":"invoice.paid","amount":4200}'
+    valid_sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    empty_sig = hmac.new(secret, b"", hashlib.sha256).hexdigest()
+
+    cases = [
+        (secret, payload, valid_sig, True),
+        (secret, b'{"event":"invoice.paid","amount":9900}', valid_sig, False),
+        (b"wrong-secret", payload, valid_sig, False),
+        (secret, payload, valid_sig[:-4], False),
+        (secret, payload, valid_sig[:-1] + "\u00e9", False),
+        (secret, b"", empty_sig, True),
+    ]
+    passed = 0
+    for sec, body, sig, expected in cases:
+        try:
+            got = verify_hmac_sha256(sec, body, sig)
+        except NotImplementedError:
+            print("TODO")
+            return
+        assert got is expected, f"sig={sig!r}: got {got}, expected {expected}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Encode =signature_hex= with =signature_hex.encode("ascii")= inside a =try/except (AttributeError, UnicodeEncodeError)= block that returns =False= on failure. Compute the expected digest with =hmac.new(secret, payload, hashlib.sha256).hexdigest().encode("ascii")= and compare both byte strings via =hmac.compare_digest=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import hashlib
+import hmac
+
+
+def verify_hmac_sha256(secret: bytes, payload: bytes, signature_hex: str) -> bool:
+    """Verify lowercase HMAC-SHA256 hex digest in constant time; return False on non-ASCII."""
+    try:
+        provided = signature_hex.encode("ascii")
+    except (AttributeError, UnicodeEncodeError):
+        return False
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest().encode("ascii")
+    return hmac.compare_digest(expected, provided)
+
+
+def _run_tests() -> None:
+    secret = b"webhook-secret-key"
+    payload = b'{"event":"invoice.paid","amount":4200}'
+    valid_sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    empty_sig = hmac.new(secret, b"", hashlib.sha256).hexdigest()
+
+    cases = [
+        (secret, payload, valid_sig, True),
+        (secret, b'{"event":"invoice.paid","amount":9900}', valid_sig, False),
+        (b"wrong-secret", payload, valid_sig, False),
+        (secret, payload, valid_sig[:-4], False),
+        (secret, payload, valid_sig[:-1] + "\u00e9", False),
+        (secret, b"", empty_sig, True),
+    ]
+    passed = 0
+    for sec, body, sig, expected in cases:
+        try:
+            got = verify_hmac_sha256(sec, body, sig)
+        except NotImplementedError:
+            print("TODO")
+            return
+        assert got is expected, f"sig={sig!r}: got {got}, expected {expected}"
+        passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 - *Field splitter.* Given a line with comma separators, double-quoted fields, and backslash escapes, return the fields and the index of the first malformed escape. Example: ~a,"b,c","d\"e"~ gives three fields. Constraints: O(n), no regex, quotes may contain newlines. 15 minutes.
 - *CIDR aggregator.* Merge overlapping and adjacent IPv4 networks, then return the smallest sorted list. Example: ~10.0.0.0/25~ and ~10.0.0.128/25~ merge to ~10.0.0.0/24~. Constraints: n up to 10^5, reject host bits set. 20 minutes.

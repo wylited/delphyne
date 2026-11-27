@@ -5,6 +5,116 @@ Most candidates freeze on graph problems for one reason: the prompt never uses t
 
 This lesson builds those core patterns from first principles: unweighted BFS/DFS, bipartite 2-coloring, multi-source BFS, 0-1 BFS, topological sort and cycle detection (directed and undirected), Union-Find with MSTs, Dijkstra, and Bellman-Ford. For each one, we will focus on the exact invariant that makes it work, the edge cases that trip up candidates, and the short Python template you can write calmly under time pressure.
 
+* What actually matters
+
+- *Edge properties dictate the exact algorithm:* unweighted shortest paths use BFS with =collections.deque=, 0/1 weights use 0-1 BFS (=appendleft= for 0, =append= for 1), and non-negative weights require Dijkstra with =heapq= (see [[trees-heaps]]).
+- *Mark nodes =visited= on enqueue, never on dequeue:* adding each neighbor to =visited= the moment you push it onto the =deque= prevents duplicate frontier entries and keeps BFS strictly $O(V + E)$ (building on queue mechanics from [[stacks-queues]]).
+- *Structure problems split into DAG ordering vs. dynamic connectivity:* reach for Kahn's in-degree =deque= when edges encode prerequisites, and Union-Find with path compression + union by rank when edges arrive dynamically.
+
+#+CAPTION: Graph algorithm decision map from edge properties to exact Python stdlib primitive.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+#import "@preview/cetz:0.5.2": canvas
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let rust = rgb("#B3402E")
+#let rust-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+
+#let rows = (
+  ([*Unweighted*], [*BFS* (#raw("deque")) — $O(V + E)$]),
+  ([*0 / 1 weights*], [*0-1 BFS* (#raw("deque") #raw("appendleft")/#raw("append")) — $O(V + E)$]),
+  ([*Non-negative weights*], [*Dijkstra* (#raw("heapq")) — $O((V + E) log V)$]),
+  ([*DAG ordering*], [*Kahn's in-degree* (#raw("deque")) — $O(V + E)$]),
+  ([*Dynamic connectivity*], [*Union-Find* (path compression + rank) — $O(alpha(N))$]),
+)
+
+#context {
+  let hpad = 7pt
+  let vpad = 7pt
+  let gap = 38pt
+  let channel = 42pt
+  let bus-gap = channel / 2
+  let pitch-gap = 15pt
+
+  let l1 = [*Graph problem*]
+  let l2 = text(size: 8pt, fill: muted)[Check edge type]
+  let w-root-text = calc.max(measure(l1).width, measure(l2).width)
+  let h-root-text = measure(l1).height + 5pt + measure(l2).height
+  let root-body = stack(
+    dir: ttb,
+    spacing: 5pt,
+    box(width: w-root-text, align(center, l1)),
+    box(width: w-root-text, align(center, l2)),
+  )
+
+  let sizes = rows.map(r => (measure(r.at(0)), measure(r.at(1))))
+  let lw = sizes.map(s => s.at(0).width)
+  let aw = sizes.map(s => s.at(1).width)
+  let w-root = w-root-text + 2 * hpad
+  let w-lab = calc.max(..lw) + 2 * hpad
+  let w-alg = calc.max(..aw) + 2 * hpad
+  let h-root = h-root-text + 2 * vpad
+  let h-row = calc.max(..sizes.map(s => s.at(0).height), ..sizes.map(s => s.at(1).height)) + 2 * vpad
+  let pitch = h-row + pitch-gap
+
+  let c1 = w-root / 2
+  let c2 = w-root + channel + w-lab / 2
+  let c3 = w-root + channel + w-lab + gap
+  let mid = -2 * pitch
+
+  canvas({
+    import "@preview/cetz:0.5.2": draw
+    import draw: *
+
+    let head = 5.5pt
+    let half = 2.7pt
+
+    let head-tip(b, paint: muted, weight: 1pt) = {
+      line(
+        (b.at(0) - head, b.at(1) + half),
+        b,
+        (b.at(0) - head, b.at(1) - half),
+        stroke: (paint: paint, thickness: weight, join: "round"),
+      )
+    }
+
+    let straight(a, b, paint: muted, weight: 1pt) = {
+      line(a, (b.at(0) - head, b.at(1)), stroke: (paint: paint, thickness: weight))
+      head-tip(b, paint: paint, weight: weight)
+    }
+
+    let box(pos, w, h, body, fill: white, paint: muted, weight: 1pt, r: 4pt) = {
+      rect(
+        (pos.at(0) - w / 2, pos.at(1) - h / 2),
+        (pos.at(0) + w / 2, pos.at(1) + h / 2),
+        fill: fill,
+        stroke: (paint: paint, thickness: weight),
+        radius: r,
+      )
+      content(pos, body)
+    }
+
+    box((c1, mid), w-root, h-root, root-body, fill: rust-bg, paint: rust, weight: 1.4pt, r: 5pt)
+
+    let bus = w-root + bus-gap
+    line((w-root, mid), (bus, mid), stroke: (paint: muted, thickness: 1pt))
+    line((bus, 0pt), (bus, -4 * pitch), stroke: (paint: muted, thickness: 1pt, cap: "square"))
+
+    for (i, r) in rows.enumerate() {
+      let y = -i * pitch
+      let wa = aw.at(i) + 2 * hpad
+      box((c2, y), w-lab, h-row, r.at(0))
+      box((c3 + wa / 2, y), wa, h-row, r.at(1), fill: teal-bg, paint: teal, weight: 1.2pt)
+      straight((bus, y), (c2 - w-lab / 2, y), paint: muted, weight: 1pt)
+      straight((c2 + w-lab / 2, y), (c3, y), paint: teal, weight: 1.2pt)
+    }
+  })
+}
+#+END_SRC
+
 * Seeing graphs everywhere
 
 A graph is just two sets: vertices (nodes) and edges (connections between nodes). Before writing a single line of traversal code, ask three clarifying questions out loud:
@@ -885,6 +995,122 @@ When you read a graph problem, pause for 30 seconds and classify it before codin
 | Guard Bellman-Ford relaxation | ~if dist[u] != inf and dist[u] + w < dist[v]:~ |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-bfs-shortest-path
+#+EXERCISE: Shortest path in an unweighted graph with BFS
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+from collections import deque
+from typing import Dict, List
+
+
+def shortest_path_hops(graph: Dict[str, List[str]], start: str, target: str) -> int:
+    # Return the minimum number of edges from start to target, or -1 if unreachable.
+    raise NotImplementedError
+
+
+def _run_tests() -> None:
+    g = {
+        "A": ["B", "C"],
+        "B": ["A", "D", "E"],
+        "C": ["A", "F"],
+        "D": ["B"],
+        "E": ["B", "F"],
+        "F": ["C", "E", "G"],
+        "G": ["F"],
+        "X": ["Y"],
+        "Y": ["X"],
+    }
+    cases = [
+        (g, "A", "A", 0),
+        (g, "A", "C", 1),
+        (g, "A", "F", 2),
+        (g, "A", "G", 3),
+        (g, "A", "X", -1),
+        (g, "D", "G", 4),
+    ]
+    passed = 0
+    try:
+        for adj, start, target, expected in cases:
+            assert shortest_path_hops(adj, start, target) == expected
+            passed += 1
+    except NotImplementedError:
+        print("TODO")
+        return
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Explore the graph layer by layer with =collections.deque= storing =(node, dist)= pairs so the first time you reach =target= is guaranteed to be the shortest hop count. Add each neighbor to a =visited= =set= immediately when enqueueing it to avoid revisiting cycles.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import deque
+from typing import Deque, Dict, List, Set, Tuple
+
+
+def shortest_path_hops(graph: Dict[str, List[str]], start: str, target: str) -> int:
+    if start == target:
+        return 0
+    visited: Set[str] = {start}
+    queue: Deque[Tuple[str, int]] = deque([(start, 0)])
+    while queue:
+        node, dist = queue.popleft()
+        for nxt in graph.get(node, []):
+            if nxt == target:
+                return dist + 1
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append((nxt, dist + 1))
+    return -1
+
+
+def _run_tests() -> None:
+    g = {
+        "A": ["B", "C"],
+        "B": ["A", "D", "E"],
+        "C": ["A", "F"],
+        "D": ["B"],
+        "E": ["B", "F"],
+        "F": ["C", "E", "G"],
+        "G": ["F"],
+        "X": ["Y"],
+        "Y": ["X"],
+    }
+    cases = [
+        (g, "A", "A", 0),
+        (g, "A", "C", 1),
+        (g, "A", "F", 2),
+        (g, "A", "G", 3),
+        (g, "A", "X", -1),
+        (g, "D", "G", 4),
+    ]
+    passed = 0
+    try:
+        for adj, start, target, expected in cases:
+            assert shortest_path_hops(adj, start, target) == expected
+            passed += 1
+    except NotImplementedError:
+        print("TODO")
+        return
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Solve these four problems on a timer without looking at solutions. Before writing code, say your algorithm choice and complexity out loud.
 

@@ -1,6 +1,55 @@
 #+TITLE: Timed Drills: 24 Classic Interview Problems
 #+SUBTITLE: Statement, hint, clean readable Python solution, and how to explain it out loud
 
+* What actually matters
+
+- Most interview prompts telegraph their data structure in the first two sentences: spot the structural cue (contiguity, shortest steps, ordered extremes, overlapping subproblems, or monotonic feasibility) before writing a line of code.
+- Carry at most two candidate building blocks per cue so you can test the simpler invariant first and pivot cleanly if constraints tighten (see [[arrays-windows]], [[graphs]], [[trees-heaps]], [[stacks-queues]], [[dp]], and [[sorting-binary-search]]).
+- Once a pattern clicks, pair it with the 4-step verification rhythm from [[interview-playbook]] so edge cases and off-by-one bugs never derail a right idea.
+
+#+CAPTION: Prompt-cue routing map: match the structural signal in the prompt to the two highest-leverage building blocks.
+#+BEGIN_SRC typst :results svg
+#import "@preview/fletcher:0.5.8" as fletcher: diagram, node, edge
+
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let cue-fill = rgb("#FDF3F1")
+#let cue-stroke = 0.8pt + rgb("#B3402E")
+#let block-fill = rgb("#F2F8F6")
+#let block-stroke = 0.8pt + rgb("#1A9988")
+#let muted = luma(130)
+
+#diagram(
+  spacing: (40pt, 10pt),
+  node-corner-radius: 4pt,
+  edge-stroke: 1pt + muted,
+
+  node((0, 0), text(weight: "bold", fill: rgb("#B3402E"))[What you see in the prompt], stroke: none),
+  node((1, 0), text(weight: "bold", fill: rgb("#1A9988"))[2 building blocks to reach for], stroke: none),
+
+  node((0, 1), [*Contiguous subarray / substring*\ #text(size: 8pt)[window sum, distinct count, longest span]], fill: cue-fill, stroke: cue-stroke, width: 175pt, height: 33pt, inset: 7pt, name: <c1>),
+  node((1, 1), [*Sliding Window*  /  *Prefix Sum + dict*], fill: block-fill, stroke: block-stroke, width: 195pt, height: 33pt, inset: 7pt, name: <b1>),
+  edge(<c1>, <b1>, "->"),
+
+  node((0, 2), [*Shortest path / min steps*\ #text(size: 8pt)[grid moves, state transitions, weights]], fill: cue-fill, stroke: cue-stroke, width: 175pt, height: 33pt, inset: 7pt, name: <c2>),
+  node((1, 2), [*BFS* (unweighted)  /  *Dijkstra* (weighted)], fill: block-fill, stroke: block-stroke, width: 195pt, height: 33pt, inset: 7pt, name: <b2>),
+  edge(<c2>, <b2>, "->"),
+
+  node((0, 3), [*Ordered extremes / top-k / spans*\ #text(size: 8pt)[running median, next greater, scheduling]], fill: cue-fill, stroke: cue-stroke, width: 175pt, height: 33pt, inset: 7pt, name: <c3>),
+  node((1, 3), [*Heap (#raw("heapq"))*  /  *Monotonic Stack*], fill: block-fill, stroke: block-stroke, width: 195pt, height: 33pt, inset: 7pt, name: <b3>),
+  edge(<c3>, <b3>, "->"),
+
+  node((0, 4), [*Optimal substructure / count ways*\ #text(size: 8pt)[min cost, knapsack, subsequence match]], fill: cue-fill, stroke: cue-stroke, width: 175pt, height: 33pt, inset: 7pt, name: <c4>),
+  node((1, 4), [*1D / 2D DP*  /  *Memoized DFS*], fill: block-fill, stroke: block-stroke, width: 195pt, height: 33pt, inset: 7pt, name: <b4>),
+  edge(<c4>, <b4>, "->"),
+
+  node((0, 5), [*Monotonic feasibility*\ #text(size: 8pt)[minimize the maximum, k-th threshold]], fill: cue-fill, stroke: cue-stroke, width: 175pt, height: 33pt, inset: 7pt, name: <c5>),
+  node((1, 5), [*Binary Search on Answer*  /  *Greedy Check*], fill: block-fill, stroke: block-stroke, width: 195pt, height: 33pt, inset: 7pt, name: <b5>),
+  edge(<c5>, <b5>, "->"),
+)
+#+END_SRC
+
 * How to use these drills
 
 Set a timer before reading past the hint. Treat each problem like a live interview: restate the problem in your own words, list two edge cases, state your time and space targets, and write clean code before scrolling past the stop marker.
@@ -1456,6 +1505,105 @@ print("all 5 tests passed")
 | Code quality | Tangled logic or silent bugs | Clean, readable, passes main cases | Idiomatic Python, zero hacks, clean helpers |
 | Testing and edge cases | Relies on interviewer to spot bugs | Traces happy path and 1 edge case | Dry-runs tricky traps before running code |
 | Complexity analysis | Wrong or missing bounds | Correct time, overlooks space | Exact time and space with trade-off notes |
+
+* Practice
+
+** Interactive check: Merge Overlapping Intervals
+
+#+NAME: ex-merge-intervals
+#+EXERCISE: Merge Overlapping Intervals in O(n log n)
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+def merge_intervals(intervals):
+    """Merge all overlapping or touching [start, end] intervals.
+
+    Return a sorted list of non-overlapping (start, end) tuples in O(n log n) time.
+    """
+    # TODO: sort by start time, then sweep and merge against merged[-1]
+    return None
+
+
+def _run_tests():
+    if merge_intervals([(1, 3), (2, 6)]) is None:
+        print("TODO")
+        return
+
+    cases = [
+        ([], []),
+        ([(5, 7)], [(5, 7)]),
+        ([(1, 3), (2, 6), (8, 10), (15, 18)], [(1, 6), (8, 10), (15, 18)]),
+        ([(1, 4), (4, 5)], [(1, 5)]),
+        ([(1, 10), (2, 3), (4, 8)], [(1, 10)]),
+        ([(6, 8), (1, 9), (2, 4), (4, 7)], [(1, 9)]),
+    ]
+    passed = 0
+    for inp, expected in cases:
+        got = [tuple(iv) for iv in merge_intervals(list(inp))]
+        if got == expected:
+            passed += 1
+        else:
+            print(f"FAIL on {inp}: expected {expected}, got {got}")
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+Sort first with =sorted(intervals, key=lambda x: (x[0], x[1]))= so every new interval's start is non-decreasing. Maintain the invariant that =merged= holds disjoint sorted intervals, updating =merged[-1][1] = max(merged[-1][1], end)= whenever =start <= merged[-1][1]=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def merge_intervals(intervals):
+    """Merge all overlapping or touching [start, end] intervals.
+
+    Return a sorted list of non-overlapping (start, end) tuples in O(n log n) time.
+    """
+    if not intervals:
+        return []
+    ordered = sorted(intervals, key=lambda x: (x[0], x[1]))
+    merged = [list(ordered[0])]
+    for start, end in ordered[1:]:
+        if start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1][1] = end
+        else:
+            merged.append([start, end])
+    return [tuple(iv) for iv in merged]
+
+
+def _run_tests():
+    if merge_intervals([(1, 3), (2, 6)]) is None:
+        print("TODO")
+        return
+
+    cases = [
+        ([], []),
+        ([(5, 7)], [(5, 7)]),
+        ([(1, 3), (2, 6), (8, 10), (15, 18)], [(1, 6), (8, 10), (15, 18)]),
+        ([(1, 4), (4, 5)], [(1, 5)]),
+        ([(1, 10), (2, 3), (4, 8)], [(1, 10)]),
+        ([(6, 8), (1, 9), (2, 4), (4, 7)], [(1, 9)]),
+    ]
+    passed = 0
+    for inp, expected in cases:
+        got = [tuple(iv) for iv in merge_intervals(list(inp))]
+        if got == expected:
+            passed += 1
+        else:
+            print(f"FAIL on {inp}: expected {expected}, got {got}")
+    print(f"PASS: {passed}/{len(cases)}")
+
+
+if __name__ == "__main__":
+    _run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 * Sources
 

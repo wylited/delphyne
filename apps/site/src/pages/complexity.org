@@ -1,6 +1,59 @@
 #+TITLE: Complexity Analysis: Sizing Code Before You Write It
 #+SUBTITLE: Operation counting, amortization, hidden Python costs, and constraint budgets
 
+* What actually matters
+
+- Input size $n$ tells you the required complexity ceiling before you write a line of code: $n <= 10^5$ rules out $O(n^2)$ and demands $O(n)$ or $O(n log n)$.
+- The biggest leap in interviews is collapsing a nested scan into a single pass using a hash table from [[python-reflexes]] and [[hashing]].
+- Count both *time* and *auxiliary space* honestly, including hidden container copies and recursion stacks (see [[start]]).
+
+#+CAPTION: Operation growth across common interview complexity classes as input size $n$ increases.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#import "@preview/lilaq:0.6.0" as lq
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let rust = rgb("#B3402E")
+#let muted = luma(120)
+#let xs = lq.linspace(1, 20, num: 80)
+
+#let curves = (
+  (label: [$O(1)$], stroke: 1.3pt + muted, f: x => 1),
+  (label: [$O(log n)$], stroke: (paint: teal, thickness: 1.3pt, dash: "dashed"), f: x => calc.log(x, base: 2)),
+  (label: [$O(n)$], stroke: 1.6pt + teal, f: x => x),
+  (label: [$O(n log n)$], stroke: (paint: rust, thickness: 1.4pt, dash: "dashed"), f: x => x * calc.log(x, base: 2)),
+  (label: [$O(n^2)$], stroke: 1.8pt + rust, f: x => x * x),
+)
+
+// legend key: short stroke sample, then the class label
+#let key(stroke) = box(width: 18pt, height: 0pt, stroke: (top: stroke))
+
+#show: lq.set-tick(pad: 0.7em)
+
+#grid(
+  columns: 1,
+  row-gutter: 8pt,
+  lq.diagram(
+    width: 14.6cm,
+    height: 7.4cm,
+    xlim: (1, 20),
+    ylim: (0, 100),
+    xlabel: [Input size $n$],
+    ylabel: [Operations],
+    legend: none,
+    ..curves.map(c => lq.plot(xs, xs.map(c.f), mark: none, stroke: c.stroke)),
+  ),
+  // center the key row on the plot frame, not on the diagram box
+  align(center, move(dx: 13.8pt, grid(
+    columns: curves.len(),
+    column-gutter: 14pt,
+    align: horizon,
+    ..curves.map(c => [#key(c.stroke)#h(6pt)#c.label]),
+  ))),
+)
+#+END_SRC
+
 * Why interviewers obsess over complexity
 
 When you test a solution on a five-element example on a whiteboard, almost any algorithm feels instant. An =O(n^2)= nested loop does 25 steps; an =O(n log n)= sort does about 12. On toy inputs, bad algorithms hide behind fast CPUs.
@@ -505,6 +558,82 @@ Keep your explanation conversational, concrete, and grounded in what the code ac
 - *Multi-variable input (graphs or strings):* "Let =V= be the number of nodes and =E= be the number of edges. BFS visits each reachable node once and inspects each edge in its adjacency list at most twice in an undirected graph, so time is =O(V + E)= and auxiliary space is =O(V)= for the visited set and queue."
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-complexity-two-sum-count
+#+EXERCISE: Count two-sum pairs in O(n)
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+import sys
+from typing import List
+
+def count_two_sum_pairs(nums: List[int], target: int) -> int:
+    # TODO: count index pairs (i, j) with i < j and nums[i] + nums[j] == target
+    # in O(n) time using a dict of frequencies seen so far.
+    return NotImplemented
+
+if count_two_sum_pairs([1, 2], 3) is NotImplemented:
+    print("TODO")
+    sys.exit(0)
+
+tests = [
+    ([1, 5, 7, -1, 5], 6, 3),
+    ([2, 2, 2, 2], 4, 6),
+    ([1, 2, 3], 10, 0),
+    ([], 5, 0),
+    ([3], 6, 0),
+    ([1, 2] * 25000, 3, 625000000),
+]
+passed = 0
+for nums, target, expected in tests:
+    got = count_two_sum_pairs(nums, target)
+    assert got == expected, f"count_two_sum_pairs(..., {target}) = {got!r}, expected {expected!r}"
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Store a =dict= mapping each value to how many times it appeared strictly to the left of the current index. Before recording =x=, add =seen.get(target - x, 0)= so every valid pair =(i, j)= with =i < j= is counted once in $O(1)$.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import sys
+from typing import List
+
+def count_two_sum_pairs(nums: List[int], target: int) -> int:
+    seen = {}
+    pairs = 0
+    for x in nums:
+        pairs += seen.get(target - x, 0)
+        seen[x] = seen.get(x, 0) + 1
+    return pairs
+
+if count_two_sum_pairs([1, 2], 3) is NotImplemented:
+    print("TODO")
+    sys.exit(0)
+
+tests = [
+    ([1, 5, 7, -1, 5], 6, 3),
+    ([2, 2, 2, 2], 4, 6),
+    ([1, 2, 3], 10, 0),
+    ([], 5, 0),
+    ([3], 6, 0),
+    ([1, 2] * 25000, 3, 625000000),
+]
+passed = 0
+for nums, target, expected in tests:
+    got = count_two_sum_pairs(nums, target)
+    assert got == expected, f"count_two_sum_pairs(..., {target}) = {got!r}, expected {expected!r}"
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Set a timer for each problem and write your analysis on paper before checking anything in code. Do not skip the space complexity.
 

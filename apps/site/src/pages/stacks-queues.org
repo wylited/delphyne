@@ -1,6 +1,82 @@
 #+TITLE: Stacks, Queues, and Monotonic Structures
 #+SUBTITLE: Matching nesting, evaluating expressions, and finding next-greater elements in O(n)
 
+* What actually matters
+
+- *Use =list= for stacks and =collections.deque= for queues*: =list.append= and =list.pop= are $O(1)$ amortized, whereas =list.pop(0)= is $O(n)$; =deque.popleft= keeps FIFO queues and BFS in [[graphs]] strictly $O(1)$.
+- *Monotonic stacks* maintain elements in sorted order so each incoming value resolves all smaller (or larger) waiting indices immediately — every element is pushed once and popped at most once, giving $O(n)$ total time.
+- *Store indices, not raw values*, on the stack whenever you need distances, spans, or positions to write answers directly into the output array; pair monotonic deques with [[arrays-windows]] for sliding-window maximums and [[hashing]] when mapping resolved values by key.
+
+#+CAPTION: Monotonic decreasing stack resolving next greater elements in O(n) amortized time when 5 arrives after [7, 2, 1].
+#+BEGIN_SRC typst :results svg
+#import "@preview/cetz:0.5.2"
+
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let rust = rgb("#B3402E")
+#let rust-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+
+#let bw = 58pt
+#let bh = 22pt
+#let cardw = 86pt
+#let g1 = 96pt
+#let g2 = 44pt
+#let ax = 0pt
+#let bx = ax + bw + g1
+#let cx = bx + cardw + g2
+#let r0 = 0pt
+#let r1 = -26pt
+#let r2 = -52pt
+
+#cetz.canvas({
+  import cetz.draw: *
+
+  // column headers
+  content((ax + bw / 2, 24pt), text(weight: "bold")[Stack before 5])
+  content((cx + bw / 2, 24pt), text(weight: "bold")[Stack after push])
+
+  // stack before 5
+  rect((ax, r0 - bh / 2), (ax + bw, r0 + bh / 2), radius: 4pt, stroke: (paint: rust, thickness: 1.1pt), fill: rust-bg)
+  content((ax + bw / 2, r0), [#text(weight: "bold")[1] #text(size: 8pt, fill: rust)[top]])
+
+  rect((ax, r1 - bh / 2), (ax + bw, r1 + bh / 2), radius: 4pt, stroke: (paint: rust, thickness: 1.1pt), fill: rust-bg)
+  content((ax + bw / 2, r1), [#text(weight: "bold")[2]])
+
+  rect((ax, r2 - bh / 2), (ax + bw, r2 + bh / 2), radius: 4pt, stroke: (paint: muted, thickness: 0.9pt), fill: white)
+  content((ax + bw / 2, r2), [#text(weight: "bold")[7] #text(size: 8pt, fill: muted)[base]])
+
+  // incoming element panel
+  rect((bx, 6pt), (bx + cardw, -58pt), radius: 4pt, stroke: (paint: teal, thickness: 1.3pt), fill: teal-bg)
+  content((bx + cardw / 2, -18pt), text(weight: "bold")[Incoming: 5])
+  content((bx + cardw / 2, -31pt), text(size: 8pt, fill: teal)[pop while top < 5])
+
+  // comparisons into the incoming panel
+  line((ax + bw, r0), (bx, r0), stroke: (paint: rust, thickness: 1pt), mark: (end: "stealth", fill: rust, scale: 0.55))
+  content((ax + bw + 12pt, r0 + 8pt), text(size: 8pt, fill: rust)[1 < 5 → pop, NGE = 5], anchor: "west")
+
+  line((ax + bw, r1), (bx, r1), stroke: (paint: rust, thickness: 1pt), mark: (end: "stealth", fill: rust, scale: 0.55))
+  content((ax + bw + 12pt, r1 + 8pt), text(size: 8pt, fill: rust)[2 < 5 → pop, NGE = 5], anchor: "west")
+
+  line((ax + bw, r2), (bx, r2), stroke: (paint: muted, thickness: 0.9pt, dash: "dashed"), mark: (end: "stealth", fill: muted, scale: 0.55))
+  content((ax + bw + 12pt, r2 + 8pt), text(size: 8pt, fill: muted)[7 ≥ 5 → stop], anchor: "west")
+
+  // push into the new stack
+  line((bx + cardw, r0), (cx, r0), stroke: (paint: teal, thickness: 1.1pt), mark: (end: "stealth", fill: teal, scale: 0.55))
+  content(((bx + cardw + cx) / 2, r0 + 8pt), text(size: 8pt, fill: teal)[push 5])
+
+  // stack after push
+  rect((cx, r0 - bh / 2), (cx + bw, r0 + bh / 2), radius: 4pt, stroke: (paint: teal, thickness: 1.2pt), fill: teal-bg)
+  content((cx + bw / 2, r0), [#text(weight: "bold")[5] #text(size: 8pt, fill: teal)[top]])
+
+  rect((cx, r1 - bh / 2), (cx + bw, r1 + bh / 2), radius: 4pt, stroke: (paint: muted, thickness: 0.9pt), fill: white)
+  content((cx + bw / 2, r1), [#text(weight: "bold")[7] #text(size: 8pt, fill: muted)[base]])
+})
+#+END_SRC
+
 * Why stacks and queues show up everywhere
 
 When a problem asks you to process a stream of items and you only ever care about the *most recent* unfinished item, reach for a *stack*. When you only ever care about the *oldest* waiting item, reach for a *queue*. That single distinction handles bracket matching, undo histories, expression parsers, and breadth-first search.
@@ -703,6 +779,78 @@ Interviewers grade clarity of thought as much as working code. Practice deliveri
 - *Monotonic deque vs heap (Sliding Window Maximum)*: "A max-heap with lazy deletion works in O(n * log n), but we can get O(n) with a monotonic decreasing deque of indices. At each step I drop the front index if it fell out of the window, and I drop any back indices whose values are less than or equal to the current element because they are both smaller and expire sooner — they can never win a future window. That keeps the window maximum at =dq[0]= in O(1), and each index enters and leaves the deque at most once."
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-next-greater-element
+#+EXERCISE: Next Greater Element to the Right
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+from typing import List
+
+
+def next_greater(nums: List[int]):
+    """For each index i, return the first value > nums[i] to its right, or -1."""
+    # TODO: Maintain a monotonic decreasing stack of unresolved indices.
+    return None
+
+
+tests = [
+    ([2, 1, 5, 3, 6], [5, 5, 6, 6, -1]),
+    ([7, 2, 1, 5], [-1, 5, 5, -1]),
+    ([5, 4, 3, 2, 1], [-1, -1, -1, -1, -1]),
+    ([1, 2, 3, 4], [2, 3, 4, -1]),
+    ([2, 2, 2, 3], [3, 3, 3, -1]),
+    ([], []),
+]
+
+if next_greater(tests[0][0]) is None:
+    print("TODO")
+else:
+    passed = sum(next_greater(nums) == want for nums, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Keep a =list= stack of indices whose values are strictly decreasing from bottom to top. When =x = nums[i]= is greater than =nums[stack[-1]]=, pop that index and record =ans[idx] = x= before pushing =i=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List
+
+
+def next_greater(nums: List[int]) -> List[int]:
+    """For each index i, return the first value > nums[i] to its right, or -1."""
+    ans = [-1] * len(nums)
+    stack: List[int] = []
+    for i, x in enumerate(nums):
+        while stack and nums[stack[-1]] < x:
+            ans[stack.pop()] = x
+        stack.append(i)
+    return ans
+
+
+tests = [
+    ([2, 1, 5, 3, 6], [5, 5, 6, 6, -1]),
+    ([7, 2, 1, 5], [-1, 5, 5, -1]),
+    ([5, 4, 3, 2, 1], [-1, -1, -1, -1, -1]),
+    ([1, 2, 3, 4], [2, 3, 4, -1]),
+    ([2, 2, 2, 3], [3, 3, 3, -1]),
+    ([], []),
+]
+
+if next_greater(tests[0][0]) is None:
+    print("TODO")
+else:
+    passed = sum(next_greater(nums) == want for nums, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Set a timer and solve each problem from scratch without looking back at the code above. State the time and space complexity out loud before running tests.
 

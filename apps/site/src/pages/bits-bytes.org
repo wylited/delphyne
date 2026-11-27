@@ -5,6 +5,100 @@ Most Python interviews live at the level of lists, dicts, and graphs. Then, out 
 
 The good news is that a small toolkit of bitwise patterns covers almost every question you will ever see. The catch is that Python integers do not behave like 32-bit C integers, and binary wire formats punish careless assumptions about byte order, buffer copies, or frame lengths. This lesson walks through the mental models, visual bit traces, and exact Python idioms you need to handle both algorithmic bit tricks and systems-style binary protocols with confidence.
 
+* What actually matters
+
+- Three bit idioms cover most interview problems: test bit =k= with =x & (1 << k)=, clear the lowest set bit with =x & (x - 1)= (which also tests powers of two), and cancel duplicate pairs with XOR (=a ^ a == 0= and =a ^ 0 == a=).
+- Python =int= has arbitrary precision rather than 32-bit or 64-bit wraparound, so mask explicitly with =x & 0xFFFFFFFF= when simulating fixed-width two's complement arithmetic.
+- Always specify byte order explicitly when serializing integers via =int.to_bytes(4, "big")= (network order, MSB at lowest address) versus ="little"= (x86/ARM64, LSB at lowest address); see [[strings-fundamentals]] and [[hashing]].
+
+#+CAPTION: Bit positions, bitmask test, lowest-set-bit clear, and endianness of 0x12345678.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let red = rgb("#B3402E")
+#let red-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+#let faint = luma(248)
+
+#let bit-w = 26pt
+#let bit-h = 18pt
+#let byte-w = 57pt
+#let label-w = 76pt
+#let gap = 5pt
+
+#let bit-cell(val, bg: white, edge: luma(150), fg: black) = rect(
+  width: bit-w,
+  height: bit-h,
+  fill: bg,
+  stroke: 0.8pt + edge,
+  inset: 0pt,
+)[#align(center + horizon)[#text(fill: fg, weight: "bold")[#val]]]
+
+#let hdr-cell(val) = align(center + horizon)[#text(fill: muted, size: 8pt)[#val]]
+
+#let mono-font = "DejaVu Sans Mono"
+#let code(s, size: 9pt) = text(font: mono-font, size: size, s)
+
+#let byte-cell(val, bg: faint, edge: luma(150)) = rect(
+  width: byte-w,
+  height: 20pt,
+  fill: bg,
+  stroke: 0.8pt + edge,
+  inset: 0pt,
+)[#align(center + horizon)[#code(val)]]
+
+#stack(
+  dir: ttb,
+  spacing: 14pt,
+
+  grid(
+    columns: (label-w, bit-w, bit-w, bit-w, bit-w, bit-w, bit-w, bit-w, bit-w),
+    gutter: gap,
+    align: (right + horizon, center + horizon, center + horizon, center + horizon, center + horizon, center + horizon, center + horizon, center + horizon, center + horizon),
+
+    [#text(fill: muted, size: 8pt)[bit index k]],
+    hdr-cell[7], hdr-cell[6], hdr-cell[5], hdr-cell[4],
+    hdr-cell[3], hdr-cell[2], hdr-cell[1], hdr-cell[0],
+
+    [#code("x = 88")],
+    bit-cell(0), bit-cell(1), bit-cell(0), bit-cell(1, bg: teal-bg, edge: teal, fg: teal),
+    bit-cell(1, bg: red-bg, edge: red, fg: red), bit-cell(0), bit-cell(0), bit-cell(0),
+
+    [#text(fill: teal)[#code("x & (1 << 4)")]],
+    bit-cell(0), bit-cell(0), bit-cell(0), bit-cell(1, bg: teal-bg, edge: teal, fg: teal),
+    bit-cell(0), bit-cell(0), bit-cell(0), bit-cell(0),
+
+    [#text(fill: red)[#code("x & (x - 1)")]],
+    bit-cell(0), bit-cell(1), bit-cell(0), bit-cell(1),
+    bit-cell(0, bg: red-bg, edge: red, fg: red), bit-cell(0), bit-cell(0), bit-cell(0),
+  ),
+
+  grid(
+    columns: (label-w, byte-w, byte-w, byte-w, byte-w),
+    gutter: gap,
+    align: (right + horizon, center + horizon, center + horizon, center + horizon, center + horizon),
+
+    [#text(fill: muted, size: 8pt)[#code("0x12345678", size: 8pt) addr]],
+    hdr-cell[+0], hdr-cell[+1], hdr-cell[+2], hdr-cell[+3],
+
+    [*Big-endian* \ #text(fill: muted, size: 8pt)[MSB first]],
+    byte-cell("0x12", bg: teal-bg, edge: teal),
+    byte-cell("0x34"),
+    byte-cell("0x56"),
+    byte-cell("0x78", bg: red-bg, edge: red),
+
+    [*Little-endian* \ #text(fill: muted, size: 8pt)[LSB first]],
+    byte-cell("0x78", bg: red-bg, edge: red),
+    byte-cell("0x56"),
+    byte-cell("0x34"),
+    byte-cell("0x12", bg: teal-bg, edge: teal),
+  ),
+)
+#+END_SRC
+
 * Thinking -> Python
 
 Keep this mapping in your head when translating a bit-level idea into clean Python.
@@ -628,6 +722,113 @@ print("stdlib mismatch:   ", hmac.compare_digest(expected, tampered))
 How to explain this out loud: "Standard ~==~ short-circuits on the first mismatched byte, which creates a timing side-channel an attacker can exploit to guess a MAC one byte at a time. In production Python I always use =hmac.compare_digest=, which runs in C and inspects all bytes regardless of where a mismatch occurs — conceptually the same as accumulating ~diff |= x ^ y~ across the whole buffer and checking ~diff == 0~ at the end."
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-xor-popcount
+#+EXERCISE: Single number with XOR and Kernighan popcount
+#+CHECK: PASS: 8/8
+#+BEGIN_SRC python
+def single_number(nums):
+    """Return the unique integer when every other integer appears twice."""
+    # TODO: fold nums with XOR in O(n) time and O(1) space
+    return None
+
+
+def popcount(n: int):
+    """Return the number of 1-bits in non-negative integer n without int.bit_count()."""
+    # TODO: clear the lowest set bit repeatedly with n &= n - 1
+    return None
+
+
+def _run_tests():
+    if single_number([1]) is None or popcount(1) is None:
+        print("TODO")
+        return
+    single_cases = [
+        ([4, 1, 2, 1, 2], 4),
+        ([7], 7),
+        ([-3, 5, -3], 5),
+        ([0, 99, 0], 99),
+    ]
+    pop_cases = [
+        (0, 0),
+        (1, 1),
+        (0b10110100, 4),
+        ((1 << 32) - 1, 32),
+    ]
+    passed = 0
+    total = len(single_cases) + len(pop_cases)
+    for nums, want in single_cases:
+        got = single_number(nums)
+        assert got == want, f"single_number({nums!r}): got {got!r}, want {want!r}"
+        passed += 1
+    for n, want in pop_cases:
+        got = popcount(n)
+        assert got == want, f"popcount({n!r}): got {got!r}, want {want!r}"
+        passed += 1
+    print(f"PASS: {passed}/{total}")
+
+
+_run_tests()
+#+END_SRC
+
+#+BEGIN_HINT
+XOR is associative, commutative, and self-inverse (=x ^ x == 0=), so accumulating =acc ^= x= cancels every pair. For =popcount=, each iteration of =n &= n - 1= strips exactly one set bit, so the loop runs once per 1-bit.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def single_number(nums) -> int:
+    """Return the unique integer when every other integer appears twice."""
+    acc = 0
+    for x in nums:
+        acc ^= x
+    return acc
+
+
+def popcount(n: int) -> int:
+    """Return the number of 1-bits in non-negative integer n without int.bit_count()."""
+    count = 0
+    while n:
+        n &= n - 1
+        count += 1
+    return count
+
+
+def _run_tests():
+    single_cases = [
+        ([4, 1, 2, 1, 2], 4),
+        ([7], 7),
+        ([-3, 5, -3], 5),
+        ([0, 99, 0], 99),
+    ]
+    pop_cases = [
+        (0, 0),
+        (1, 1),
+        (0b10110100, 4),
+        ((1 << 32) - 1, 32),
+    ]
+    passed = 0
+    total = len(single_cases) + len(pop_cases)
+    for nums, want in single_cases:
+        got = single_number(nums)
+        assert got == want, f"single_number({nums!r}): got {got!r}, want {want!r}"
+        passed += 1
+    for n, want in pop_cases:
+        got = popcount(n)
+        assert got == want, f"popcount({n!r}): got {got!r}, want {want!r}"
+        passed += 1
+    print(f"PASS: {passed}/{total}")
+
+
+_run_tests()
+#+END_SRC
+
+#+RESULTS:
+: PASS: 8/8
+#+END_SOLUTION
 
 Solve these four problems under a timer without looking at solutions. Write tests for edge cases including zero, negative inputs, and truncated buffers.
 

@@ -5,6 +5,135 @@ Most array and string interview questions begin the same way: a brute-force nest
 
 When you step up to a whiteboard, name the invariant before you write a single line of Python. Interviewers listen for sentences like "everything to the left of =write= is already deduplicated" or "my prefix map stores every prefix sum seen strictly before index =j=". Once the invariant is crisp, the code almost writes itself, and edge cases stop being guesswork.
 
+* What actually matters
+
+- *Sliding window* works when expanding =right= makes a constraint monotonically harder (or easier) and shrinking =left= restores validity — each pointer moves at most =n= times, giving $O(n)$ total work.
+- *Prefix sums* break the monotonicity requirement: when arrays contain negative numbers, a sliding window cannot know whether shrinking =left= helps, so pair =prefix[r] - prefix[l] = sum(a[l:r])= with a frequency map from [[hashing]].
+- Seed every prefix-sum map with ={0: 1}= so subarrays starting at index =0= are counted without special cases; for range queries on monotonic answers, combine with [[sorting-binary-search]] or monotonic deques in [[stacks-queues]].
+
+#+CAPTION: Sliding-window pointer invariant and prefix-sum range identity.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let rust = rgb("#B3402E")
+#let rust-bg = rgb("#FDF3F1")
+#let muted = luma(130)
+#let edge = luma(165)
+
+#let box-w = 340pt
+
+#stack(
+  dir: ttb,
+  spacing: 16pt,
+  [
+    #text(weight: "bold")[1. Sliding Window Invariant (non-negative / monotonic constraint)]
+    #v(8pt)
+    #grid(
+      columns: (56.6pt,) * 6,
+      align: center,
+      [#text(fill: rust, size: 8pt)[shrunk]],
+      [#text(fill: teal, weight: "bold", size: 8pt)[left]],
+      [#text(fill: teal, size: 8pt)[window]],
+      [#text(fill: teal, weight: "bold", size: 8pt)[right]],
+      [], [],
+    )
+    #v(1pt)
+    #table(
+      columns: (56.6pt,) * 6,
+      align: center + horizon,
+      inset: (x: 5pt, y: 6pt),
+      stroke: (x, y) => if y != 0 { none } else {
+        let base = 0.7pt + edge
+        let acc = 1.2pt + teal
+        let red = 1.2pt + rust
+        (
+          top: if x == 0 { red } else if x <= 3 { acc } else { base },
+          bottom: if x == 0 { red } else if x <= 3 { acc } else { base },
+          left: if x == 0 { red } else if x == 1 or x == 4 { acc } else { base },
+          right: if x == 5 { base } else { none },
+        )
+      },
+      fill: (x, y) => if y == 0 {
+        if x >= 1 and x <= 3 { teal-bg }
+        else if x == 0 { rust-bg }
+        else { none }
+      } else { none },
+      [#text(fill: rust)[2]], [*1*], [*5*], [*2*], [#text(fill: muted)[3]], [#text(fill: muted)[2]],
+      [#text(fill: muted, size: 8pt)[0]],
+      [#text(fill: muted, size: 8pt)[1]],
+      [#text(fill: muted, size: 8pt)[2]],
+      [#text(fill: muted, size: 8pt)[3]],
+      [#text(fill: muted, size: 8pt)[4]],
+      [#text(fill: muted, size: 8pt)[5]],
+    )
+    #v(2pt)
+    #grid(
+      columns: (auto, auto, auto, auto, auto),
+      gutter: 15pt,
+      align: center + horizon,
+      rect(fill: teal-bg, stroke: 0.9pt + teal, radius: 4pt, inset: (x: 9pt, y: 5pt))[
+        *Expand* #raw("right")
+      ],
+      [#text(fill: muted)[->]],
+      rect(fill: rust-bg, stroke: 0.9pt + rust, radius: 4pt, inset: (x: 9pt, y: 5pt))[
+        *Shrink* #raw("left") while invalid
+      ],
+      [#text(fill: muted)[->]],
+      rect(fill: teal-bg, stroke: 0.9pt + teal, radius: 4pt, inset: (x: 9pt, y: 5pt))[
+        *Update* answer
+      ],
+    )
+  ],
+  [
+    #text(weight: "bold")[2. Prefix Sum Identity (works with negative values)]
+    #v(7pt)
+    #table(
+      columns: (46pt,) + (49pt,) * 6,
+      align: center + horizon,
+      inset: 5pt,
+      stroke: (x, y) => if x == 0 { none } else {
+        let base = 0.7pt + edge
+        let acc = 1.2pt + teal
+        (
+          top: if y == 0 and x >= 2 and x <= 4 { acc } else { base },
+          bottom: if y == 2 { base } else { none },
+          left: if y == 0 and (x == 2 or x == 5) { acc } else { base },
+          right: if x == 6 { base } else { none },
+        )
+      },
+      fill: (x, y) => if y == 0 and x >= 2 and x <= 4 { teal-bg }
+        else if y == 1 and x == 2 { rust-bg }
+        else if y == 1 and x == 5 { teal-bg }
+        else { none },
+      [#text(fill: muted, size: 8pt)[#raw("a[i]")]],
+      [2], [*1*], [*5*], [*2*], [3], [],
+      [#text(fill: muted, size: 8pt)[#raw("P[i]")]],
+      [0], [#text(fill: rust, weight: "bold")[2]], [3], [8], [#text(fill: teal, weight: "bold")[10]], [13],
+      [#text(fill: muted, size: 8pt)[index]],
+      [#text(fill: muted, size: 8pt)[0]],
+      [#text(fill: rust, size: 8pt)[l = 1]],
+      [#text(fill: muted, size: 8pt)[2]],
+      [#text(fill: muted, size: 8pt)[3]],
+      [#text(fill: teal, size: 8pt)[r = 4]],
+      [#text(fill: muted, size: 8pt)[5]],
+    )
+    #v(6pt)
+    #rect(width: box-w, fill: teal-bg, stroke: 0.8pt + teal, radius: 4pt, inset: 6pt)[
+      #align(center)[
+        #raw("prefix[r] - prefix[l] = sum(a[l:r])")
+        #h(10pt)
+        #text(fill: muted)[=>]
+        #h(10pt)
+        #text(fill: teal, weight: "bold")[P[4]] - #text(fill: rust, weight: "bold")[P[1]] = 10 - 2 = *8* = 1 + 5 + 2
+      ]
+    ]
+  ],
+)
+#+END_SRC
+
 * 1D Prefix Sums
 
 Think of a prefix sum as *pay once, query forever*. Suppose a teammate hands you an array of daily sales and asks for the total between day =lo= and day =hi=. If they ask once, you just sum the slice. If they ask ten thousand times, recounting from scratch turns into =O(q * n)= work. Instead, you build a running odometer =P= in one =O(n)= pass, and every range sum becomes a single subtraction in =O(1)= time.
@@ -1112,6 +1241,79 @@ Use this table during the first two minutes of a problem to map the constraint y
 | In-place matrix walk or transform | Boundary Fences or Flags | 4 fences with guards; row 0 and col 0 flags | =O(m * n)= time, =O(1)= space |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-subarray-sum-k
+#+EXERCISE: Count Subarrays Summing to K
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+from typing import Dict, List
+
+
+def subarray_sum(nums: List[int], k: int):
+    """Return the number of contiguous subarrays whose elements sum to k."""
+    # TODO: Track running prefix sums in a dict seeded with {0: 1}.
+    return None
+
+
+tests = [
+    ([1, 1, 1], 2, 2),
+    ([1, 2, 3], 3, 2),
+    ([1, -1, 0], 0, 3),
+    ([-1, -1, 1], 0, 1),
+    ([0, 0, 0], 0, 6),
+    ([3, 4, 7, 2, -3, 1, 4, 2], 7, 4),
+]
+
+if subarray_sum(tests[0][0], tests[0][1]) is None:
+    print("TODO")
+else:
+    passed = sum(subarray_sum(nums, k) == want for nums, k, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+A subarray ending at the current index sums to =k= whenever a previous prefix sum equaled =prefix - k=. Store seen prefix-sum frequencies in a =dict= initialized to ={0: 1}= so subarrays starting at index =0= are counted in $O(n)$ time.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import Dict, List
+
+
+def subarray_sum(nums: List[int], k: int) -> int:
+    """Return the number of contiguous subarrays whose elements sum to k."""
+    counts: Dict[int, int] = {0: 1}
+    prefix = 0
+    total = 0
+    for x in nums:
+        prefix += x
+        total += counts.get(prefix - k, 0)
+        counts[prefix] = counts.get(prefix, 0) + 1
+    return total
+
+
+tests = [
+    ([1, 1, 1], 2, 2),
+    ([1, 2, 3], 3, 2),
+    ([1, -1, 0], 0, 3),
+    ([-1, -1, 1], 0, 1),
+    ([0, 0, 0], 0, 6),
+    ([3, 4, 7, 2, -3, 1, 4, 2], 7, 4),
+]
+
+if subarray_sum(tests[0][0], tests[0][1]) is None:
+    print("TODO")
+else:
+    passed = sum(subarray_sum(nums, k) == want for nums, k, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Solve each problem from a blank editor with a timer running. State your invariant out loud before typing, and test empty, single-element, duplicate, and negative edge cases before you stop the clock.
 

@@ -3,6 +3,70 @@
 
 In a coding interview, your brain should be focused on the algorithm, not fighting the language. You do not need to memorize obscure standard-library trivia, but you do need accurate reflexes for how Python stores data, what each operation costs, and where the runtime will quietly surprise you. Think of this lesson as a tour of the CPython machinery you actually touch under time pressure.
 
+* What actually matters
+
+- Every built-in container trades memory layout for one fast operation; picking the wrong one turns a clean loop into a hidden $O(n^2)$ trap (see [[complexity]]).
+- Never use =list.pop(0)= or =x in my_list= inside a loop: reach for =collections.deque= for queues and [[arrays-windows]], =dict=/=set= for [[hashing]], and =heapq= for [[trees-heaps]].
+- Treat container choice as a reflex from [[start]] so you spend coding time on the invariant, not debugging timeouts.
+
+#+CAPTION: Memory layout, hot operations, and hidden traps across Python's four core interview containers.
+#+BEGIN_SRC typst :results svg
+#set page(margin: 12pt)
+#set text(size: 9pt)
+
+#let teal = rgb("#1A9988")
+#let teal-bg = rgb("#F2F8F6")
+#let rust = rgb("#B3402E")
+#let rust-bg = rgb("#FDF3F1")
+
+#table(
+  columns: (auto, auto, auto, auto, auto),
+  inset: (x: 7pt, y: 8pt),
+  align: (left, left, center, center, left),
+  stroke: (x, y) => if y == 0 {
+    (bottom: 1.2pt + teal)
+  } else {
+    (bottom: 0.5pt + luma(220))
+  },
+  fill: (x, y) => if y == 0 {
+    teal-bg
+  } else if x == 2 {
+    teal-bg.lighten(45%)
+  } else if x == 3 {
+    rust-bg.lighten(35%)
+  } else {
+    none
+  },
+  table.header(
+    [*Container*],
+    [*Memory layout*],
+    [*Hot op*],
+    [*Trap op*],
+    [*Reach for it when*],
+  ),
+  [`list`],
+  [Contiguous pointer array],
+  text(fill: teal)[`append` / `pop()` $O(1)$],
+  text(fill: rust)[`pop(0)` / `in` $O(n)$],
+  [Stacks, indexing, sorting],
+  [`deque`],
+  [Doubly-linked blocks],
+  text(fill: teal)[`append` / `popleft()` $O(1)$],
+  text(fill: rust)[`d[i]` middle $O(n)$],
+  [Queues, BFS, windows],
+  [`dict` / `set`],
+  [Open-addressed hash table],
+  text(fill: teal)[`in` / `d[k]` $O(1)$ avg],
+  text(fill: rust)[Range scan $O(n)$],
+  [Lookups, counts, caches],
+  [`heapq`],
+  [Implicit binary min-heap],
+  text(fill: teal)[`push` / `pop` $O(log n)$],
+  text(fill: rust)[Arbitrary delete $O(n)$],
+  [Top-$k$, merge-$k$, Dijkstra],
+)
+#+END_SRC
+
 * Numbers, equality, and division traps
 
 ** Arbitrary-precision integers
@@ -691,6 +755,101 @@ When an algorithmic idea clicks, your hands should map it straight to the idioma
 | Avoid deep recursion crash | Explicit ~stack = [root]~ | Avoids 1000-frame =RecursionError= |
 
 * Drill
+
+
+** Interactive check
+
+#+NAME: ex-reflexes-deque-window
+#+EXERCISE: O(n) sliding window average with deque
+#+CHECK: PASS: 6/6
+#+BEGIN_SRC python
+import sys
+from collections import deque
+from typing import List
+
+def sliding_window_avg(nums: List[int], k: int) -> List[float]:
+    # TODO: return the average of every contiguous window of length k
+    # in O(n) time using collections.deque and a running sum.
+    return NotImplemented
+
+if sliding_window_avg([1, 3, 5], 2) is NotImplemented:
+    print("TODO")
+    sys.exit(0)
+
+tests = [
+    ([1, 3, 5, 7], 2, [2.0, 4.0, 6.0]),
+    ([10, 20, 30], 3, [20.0]),
+    ([4, -2, 6, 0], 1, [4.0, -2.0, 6.0, 0.0]),
+    ([1, 2], 5, []),
+    ([], 3, []),
+]
+passed = 0
+for nums, k, expected in tests:
+    got = sliding_window_avg(nums, k)
+    assert len(got) == len(expected) and all(abs(a - b) < 1e-9 for a, b in zip(got, expected)), (
+        f"sliding_window_avg({nums!r}, {k}) = {got!r}, expected {expected!r}"
+    )
+    passed += 1
+
+large = sliding_window_avg(list(range(1, 20001)), 5000)
+assert len(large) == 15001 and abs(large[0] - 2500.5) < 1e-9 and abs(large[-1] - 17500.5) < 1e-9
+passed += 1
+print(f"PASS: {passed}/{len(tests) + 1}")
+#+END_SRC
+
+#+BEGIN_HINT
+Keep a =collections.deque= holding at most =k= items alongside a running =total= that always equals the sum of the deque. When =len(window) > k=, subtract =window.popleft()= in $O(1)$ instead of shifting a =list= with =pop(0)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import sys
+from collections import deque
+from typing import List
+
+def sliding_window_avg(nums: List[int], k: int) -> List[float]:
+    if k <= 0 or k > len(nums):
+        return []
+    window = deque()
+    total = 0
+    out = []
+    for x in nums:
+        window.append(x)
+        total += x
+        if len(window) > k:
+            total -= window.popleft()
+        if len(window) == k:
+            out.append(total / k)
+    return out
+
+if sliding_window_avg([1, 3, 5], 2) is NotImplemented:
+    print("TODO")
+    sys.exit(0)
+
+tests = [
+    ([1, 3, 5, 7], 2, [2.0, 4.0, 6.0]),
+    ([10, 20, 30], 3, [20.0]),
+    ([4, -2, 6, 0], 1, [4.0, -2.0, 6.0, 0.0]),
+    ([1, 2], 5, []),
+    ([], 3, []),
+]
+passed = 0
+for nums, k, expected in tests:
+    got = sliding_window_avg(nums, k)
+    assert len(got) == len(expected) and all(abs(a - b) < 1e-9 for a, b in zip(got, expected)), (
+        f"sliding_window_avg({nums!r}, {k}) = {got!r}, expected {expected!r}"
+    )
+    passed += 1
+
+large = sliding_window_avg(list(range(1, 20001)), 5000)
+assert len(large) == 15001 and abs(large[0] - 2500.5) < 1e-9 and abs(large[-1] - 17500.5) < 1e-9
+passed += 1
+print(f"PASS: {passed}/{len(tests) + 1}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
 
 Solve these four problems on paper or in a bare editor without looking up docs. Focus on choosing the right container and writing bug-free Python on the first pass.
 
