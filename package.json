@@ -12,6 +12,8 @@
     "typst:check": "node apps/site/typst/cli.ts apps/site/src/pages",
     "test": "vitest run && pnpm test:smoke",
     "test:smoke": "bun packages/kernel-python/test/smoke.ts",
+    "didact:sync": "node scripts/sync-didact.mjs",
+    "didact:check": "node scripts/sync-didact.mjs --check",
     "lint": "eslint .",
     "verify": "python3 scripts/lint_lessons.py && python3 scripts/verify_lessons.py"
   },

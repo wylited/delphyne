@@ -86,3 +86,22 @@ scripts/verify_lessons.py runs every lesson block against local CPython
 ```
 
 Third-party licenses: `packages/kernel-python/THIRD-PARTY.md`.
+
+## Updating the didact framework
+
+`packages/core` and `packages/kernel-python` are vendored from a didact
+checkout (`../didact` by default, or `DIDACT_DIR`). The repo stays standalone:
+`pnpm install`, `pnpm build` and `pnpm test` never need didact.
+
+With a clean working tree and didact at the commit to adopt:
+
+```sh
+pnpm didact:sync      # copy core + kernel-python source and package files
+pnpm install
+pnpm test
+pnpm didact:check     # verify the copies match .didact-version
+```
+
+The sync owns `src/`, `vendor/`, `package.json` and `THIRD-PARTY.md`; this
+repo owns `test/`, `lesson/`, `apps/site/` and the typst pipeline. Edit the
+framework in didact and sync, not in the vendored copies.

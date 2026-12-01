@@ -70,3 +70,15 @@ If pnpm blocks a postinstall (e.g. esbuild), run
   src block is a static diagram only with `:results svg` or `:file`; without
   one it renders read-only. The 79 `diagram` blocks are deliberate ASCII.
 - No CDN: the engine is fetched same-origin from `vendor-python/`.
+
+## Updating the didact framework
+
+`packages/core` and `packages/kernel-python` are vendored from a didact
+checkout (`../didact` by default, or `DIDACT_DIR`). The repo is standalone:
+install, build and test never need didact.
+
+With a clean working tree, run `pnpm didact:sync`, then `pnpm install`,
+`pnpm test` and `pnpm didact:check`. The sync owns `src/`, `vendor/`,
+`package.json` and `THIRD-PARTY.md`; this repo owns `test/`, `lesson/`,
+`apps/site/` and the typst pipeline. Change the framework in didact and sync
+it here; do not patch the vendored copies.
