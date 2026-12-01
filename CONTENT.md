@@ -35,8 +35,16 @@ Supported nodes only:
 
 Inline markup, applied per paragraph/list item/table cell:
 
-- `*bold*`, `/italic/`, `=code=`, `~verbatim~`.
-- `$...$` inline math and `$$...$$` display math (Typst).
+- `*bold*`, `/italic/`, `=code=`, `~verbatim~`. Never use Markdown backticks
+  `` `...` ``, and use `~...~` (not `=...=`) whenever inline code contains `=`.
+- `$...$` inline math and `$$...$$` display math (Typst, NOT LaTeX):
+  - Never use LaTeX backslashes (`\le`, `\log`, `\times`, `\text`) or `{}`
+    grouping (`2^{53}` -> `2^(53)`).
+  - Quote any multi-letter variable name inside `$...$` (`$"text"$`,
+    `$"coins"$`) unless it is a built-in Typst math word (`log`, `min`, `max`,
+    `abs`, `binom`, `alpha`, `Sigma`, `infinity`, `times`, `dot`).
+  - Never put `|` inside an org table cell `| ... |` — use `$abs(a)$` instead
+    of `$|a|$`.
 - `[[slug]]` links another page; `[[*Heading]]` links a heading on this page.
   Never use Markdown links `[text](url)`.
 - No images, footnotes, LaTeX, blockquotes (`>`), numbered lists (`1.`), or `#`

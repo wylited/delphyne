@@ -1,0 +1,588 @@
+#+TITLE: Classes, Dataclasses, and OOP Design
+#+SUBTITLE: Structuring custom graphs, nodes, caches, and stateful interview designs cleanly in Python
+
+For short algorithm problems, a plain =dict= or =list= is fastest to type. When an interview asks you to design a stateful system — a custom graph, an LRU cache, a rate limiter, or a job scheduler — clean Python classes and =@dataclass= structs make your invariants explicit and prevent tuple-indexing bugs.
+
+* Classes, __init__, self, and __slots__
+
+Python classes look similar to C++ and Java, with three sharp differences:
+
+| Construct | Behavior | C++ / Java contrast |
+|---+---+---|
+| =def f(self, x):= | Explicit receiver parameter on every method | Like =this=, but must be written in the signature and omitted at call sites |
+| ~self.x = x~ in =__init__= | Creates an *instance* attribute on that object | Fields are created in =__init__=, not declared in the class body |
+| ~x = []~ in class body | Creates ONE *class* attribute shared by every instance | Acts like =static= — mutating it corrupts every instance |
+| ~__slots__ = ("val", "next")~ | Fixes allowed attributes; skips per-object =__dict__= | Saves memory and raises =AttributeError= on attribute typos |
+| =@property= | Exposes a zero-arg method as a read-only attribute (=obj.size=) | Clean getter syntax without =get_size()= boilerplate |
+| =_helper= / =_adj= | Single leading underscore signals "private by convention" | Python has no =private= keyword |
+
+#+NAME: oop-class-basics-demo
+#+BEGIN_SRC python
+from typing import List
+
+class BrokenBag:
+    items: List[int] = []  # TRAP: shared by every BrokenBag instance!
+
+class Node:
+    __slots__ = ("val", "neighbors")
+
+    def __init__(self, val: str) -> None:
+        self.val = val
+        self.neighbors: List[str] = []
+
+    def connect(self, other: str) -> None:
+        self.neighbors.append(other)
+
+    @property
+    def degree(self) -> int:
+        return len(self.neighbors)
+
+b1, b2 = BrokenBag(), BrokenBag()
+b1.items.append(42)
+print("broken shared list:", b1.items, b2.items)
+
+n1, n2 = Node("A"), Node("B")
+n1.connect("B")
+n1.connect("C")
+print("node A degree:", n1.degree, "node B degree:", n2.degree)
+#+END_SRC
+
+#+RESULTS:
+: broken shared list: [42] [42]
+: node A degree: 2 node B degree: 0
+
+*Trap:* Coming from Java or C++, it is natural to write ~items = []~ at the top of a class body as a field declaration. In Python that creates a *single* list shared across all instances, so ~b1.items.append(42)~ silently mutates ~b2.items~. Always initialize mutable attributes inside =__init__=.
+
+#+NAME: ex-oop-bounded-counter
+#+EXERCISE: BoundedCounter with __slots__ and @property
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+class BoundedCounter:
+    """Counter that increments up to limit, never shares state across instances."""
+    __slots__ = ("_limit", "_count")
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._count = 0
+
+    def inc(self) -> bool:
+        """Increment by 1 if below limit and return True; otherwise leave unchanged and return False."""
+        return None
+
+    def reset(self) -> None:
+        """Reset count back to 0."""
+        pass
+
+    @property
+    def remaining(self) -> int:
+        """How many increments remain before hitting limit."""
+        return None
+
+c1, c2 = BoundedCounter(2), BoundedCounter(3)
+if c1.inc() is None:
+    print("TODO")
+else:
+    assert c1.remaining == 1 and c2.remaining == 3
+    assert c1.inc() is True and c1.remaining == 0
+    assert c1.inc() is False and c1.remaining == 0
+    c1.reset()
+    assert c1.remaining == 2
+    print("PASS: 4/4")
+#+END_SRC
+
+#+BEGIN_HINT
+In =inc=, check ~if self._count >= self._limit: return False~, otherwise increment =self._count= and return =True=. In =reset=, set ~self._count = 0~. In =remaining=, return ~self._limit - self._count~.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+class BoundedCounter:
+    """Counter that increments up to limit, never shares state across instances."""
+    __slots__ = ("_limit", "_count")
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._count = 0
+
+    def inc(self) -> bool:
+        if self._count >= self._limit:
+            return False
+        self._count += 1
+        return True
+
+    def reset(self) -> None:
+        self._count = 0
+
+    @property
+    def remaining(self) -> int:
+        return self._limit - self._count
+
+c1, c2 = BoundedCounter(2), BoundedCounter(3)
+assert c1.inc() is True
+assert c1.remaining == 1 and c2.remaining == 3
+assert c1.inc() is True and c1.remaining == 0
+assert c1.inc() is False and c1.remaining == 0
+c1.reset()
+assert c1.remaining == 2
+print("PASS: 4/4")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* Dunder methods: __repr__, __eq__, __hash__, __lt__, and __len__
+
+Special double-underscore ("dunder") methods let your custom objects plug directly into Python's built-ins (=print=, =sorted=, =heapq=, =len=, =in=, =for=).
+
+| Method | Triggered by | Interview use |
+|---+---+---|
+| =__repr__(self) -> str= | =repr(x)=, =print([x])= | Readable debug output instead of =<Task object at 0x...>= |
+| =__eq__(self, other) -> bool= | ~a == b~ | Value equality (default compares memory address like =is=) |
+| =__hash__(self) -> int= | =dict= key, =set= member | Hash immutable fields with =hash((self.a, self.b))= |
+| =__lt__(self, other) -> bool= | =sorted(xs)=, =heapq= | Custom ordering directly on objects, no wrapper tuples |
+| =__len__(self) -> int= | =len(obj)= | Node count, cache size, or queue length |
+| =__contains__(self, x) -> bool= | =x in obj= | Fast $O(1)$ membership check on a custom container |
+| =__iter__(self)= | =for x in obj:= | Iterate nodes or entries directly |
+
+#+NAME: oop-dunder-demo
+#+BEGIN_SRC python
+import heapq
+from typing import List
+
+class Task:
+    __slots__ = ("priority", "name")
+
+    def __init__(self, priority: int, name: str) -> None:
+        self.priority = priority
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"Task({self.priority}, {self.name!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Task):
+            return NotImplemented
+        return (self.priority, self.name) == (other.priority, other.name)
+
+    def __lt__(self, other: "Task") -> bool:
+        # Lower priority number runs first; ties break alphabetically by name
+        return (self.priority, self.name) < (other.priority, other.name)
+
+heap: List[Task] = [Task(2, "backup"), Task(1, "pager"), Task(1, "alert")]
+heapq.heapify(heap)
+print("heap order:", [heapq.heappop(heap) for _ in range(3)])
+print("equal:", Task(1, "alert") == Task(1, "alert"))
+#+END_SRC
+
+#+RESULTS:
+: heap order: [Task(1, 'alert'), Task(1, 'pager'), Task(2, 'backup')]
+: equal: True
+
+*Trap:* The moment you define =__eq__= on a class without also defining =__hash__=, Python automatically sets ~__hash__ = None~, making instances unhashable (=TypeError= in a =set= or =dict=). Only implement =__hash__= when the hashed fields never mutate after insertion — or use ~@dataclass(frozen=True)~ below.
+
+#+NAME: ex-oop-comparable-job
+#+EXERCISE: Comparable Job class for heapq (higher priority first)
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+import heapq
+from typing import List
+
+class Job:
+    """Higher priority runs first; ties break alphabetically by name."""
+    __slots__ = ("priority", "name")
+
+    def __init__(self, priority: int, name: str) -> None:
+        self.priority = priority
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"Job({self.priority}, {self.name!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return None
+
+    def __lt__(self, other: "Job") -> bool:
+        return None
+
+probe = Job(1, "a") == Job(1, "a")
+if probe is None:
+    print("TODO")
+else:
+    jobs: List[Job] = [Job(5, "sync"), Job(10, "pager"), Job(10, "alert"), Job(1, "cleanup")]
+    heapq.heapify(jobs)
+    order = [heapq.heappop(jobs).name for _ in range(len(jobs))]
+    assert order == ["alert", "pager", "sync", "cleanup"], f"got {order}"
+    assert Job(5, "sync") == Job(5, "sync")
+    assert Job(5, "sync") != Job(5, "other")
+    assert sorted([Job(2, "b"), Job(2, "a"), Job(9, "z")])[0].name == "z"
+    print("PASS: 4/4")
+#+END_SRC
+
+#+BEGIN_HINT
+In =__lt__=, compare ~(-self.priority, self.name) < (-other.priority, other.name)~ so larger priority numbers sort first in Python's min-heap and =sorted()=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import heapq
+from typing import List
+
+class Job:
+    """Higher priority runs first; ties break alphabetically by name."""
+    __slots__ = ("priority", "name")
+
+    def __init__(self, priority: int, name: str) -> None:
+        self.priority = priority
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"Job({self.priority}, {self.name!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Job):
+            return NotImplemented
+        return (self.priority, self.name) == (other.priority, other.name)
+
+    def __lt__(self, other: "Job") -> bool:
+        return (-self.priority, self.name) < (-other.priority, other.name)
+
+jobs: List[Job] = [Job(5, "sync"), Job(10, "pager"), Job(10, "alert"), Job(1, "cleanup")]
+heapq.heapify(jobs)
+order = [heapq.heappop(jobs).name for _ in range(len(jobs))]
+assert order == ["alert", "pager", "sync", "cleanup"]
+assert Job(5, "sync") == Job(5, "sync")
+assert Job(5, "sync") != Job(5, "other")
+assert sorted([Job(2, "b"), Job(2, "a"), Job(9, "z")])[0].name == "z"
+print("PASS: 4/4")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* @dataclass: zero-boilerplate structs and immutable keys
+
+Writing =__init__=, =__repr__=, =__eq__=, =__hash__=, and =__lt__= by hand burns interview minutes. The standard-library =dataclasses= module generates all of them from typed field declarations.
+
+| Decorator / Helper | Generated methods | When to use |
+|---+---+---|
+| =@dataclass= | =__init__=, =__repr__=, =__eq__= | Plain mutable record (node, state, config) |
+| ~@dataclass(frozen=True)~ | Adds immutability + =__hash__= | Named =dict= keys or =set= elements (edges, coordinates) |
+| ~@dataclass(order=True)~ | Adds ~<, <=, >, >=~ in field order | Direct =heapq= / =sorted= items |
+| ~field(default_factory=list)~ | Calls =list()= per instance | Safe mutable default (never write ~xs: List[int] = []~) |
+| ~field(compare=False)~ | Excludes field from =__eq__= and =__lt__= | Attach unorderable payload dicts to heap items |
+
+#+NAME: oop-dataclass-demo
+#+BEGIN_SRC python
+import heapq
+from dataclasses import dataclass, field
+from typing import Dict, List
+
+@dataclass(frozen=True)
+class Edge:
+    u: str
+    v: str
+    weight: int = 1
+
+@dataclass(order=True)
+class HeapEntry:
+    dist: int
+    node: str
+    meta: Dict[str, str] = field(compare=False)
+
+seen_edges = {Edge("A", "B", 3), Edge("A", "B", 3)}
+print("unique edges:", seen_edges)
+
+pq: List[HeapEntry] = []
+heapq.heappush(pq, HeapEntry(5, "B", {"via": "A"}))
+heapq.heappush(pq, HeapEntry(2, "C", {"via": "A"}))
+heapq.heappush(pq, HeapEntry(2, "A", {"via": "start"}))
+print("pop order:", [(e.dist, e.node, e.meta["via"]) for e in [heapq.heappop(pq) for _ in range(3)]])
+#+END_SRC
+
+#+RESULTS:
+: unique edges: {Edge(u='A', v='B', weight=3)}
+: pop order: [(2, 'A', 'start'), (2, 'C', 'A'), (5, 'B', 'A')]
+
+*Trap:* =@dataclass= rejects mutable field defaults like ~neighbors: List[str] = []~ with =ValueError= — always write ~neighbors: List[str] = field(default_factory=list)~. And remember that ~field(compare=False)~ lets you attach a =dict= or custom object to a =heapq= entry without needing a manual tie-breaker counter.
+
+#+NAME: ex-oop-dataclass-heap
+#+EXERCISE: Frozen Edge key and orderable HeapItem dataclass
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+import heapq
+from dataclasses import dataclass, field
+from typing import Dict, List, Set
+
+# TODO: Add @dataclass(frozen=True) to Edge and @dataclass(order=True) to HeapItem
+# with meta excluded from comparisons via field(compare=False).
+class Edge:
+    u: str
+    v: str
+    weight: int = 1
+
+class HeapItem:
+    dist: int
+    node: str
+    meta: Dict[str, str]
+
+try:
+    e1, e2 = Edge("A", "B", 4), Edge("A", "B", 4)
+    s: Set[Edge] = {e1, e2}
+    h: List[HeapItem] = [
+        HeapItem(3, "B", {"src": "x"}),
+        HeapItem(3, "B", {"src": "y"}),
+        HeapItem(1, "A", {"src": "z"}),
+    ]
+    heapq.heapify(h)
+    first = heapq.heappop(h)
+    second = heapq.heappop(h)
+    assert len(s) == 1 and e1 == e2
+    assert first.dist == 1 and first.node == "A"
+    assert second.dist == 3 and second.node == "B"
+    assert HeapItem(2, "X", {"a": "1"}) == HeapItem(2, "X", {"a": "2"})
+    print("PASS: 4/4")
+except TypeError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Decorate =Edge= with ~@dataclass(frozen=True)~ and =HeapItem= with ~@dataclass(order=True)~, and annotate ~meta: Dict[str, str] = field(compare=False)~.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import heapq
+from dataclasses import dataclass, field
+from typing import Dict, List, Set
+
+@dataclass(frozen=True)
+class Edge:
+    u: str
+    v: str
+    weight: int = 1
+
+@dataclass(order=True)
+class HeapItem:
+    dist: int
+    node: str
+    meta: Dict[str, str] = field(compare=False)
+
+e1, e2 = Edge("A", "B", 4), Edge("A", "B", 4)
+s: Set[Edge] = {e1, e2}
+h: List[HeapItem] = [
+    HeapItem(3, "B", {"src": "x"}),
+    HeapItem(3, "B", {"src": "y"}),
+    HeapItem(1, "A", {"src": "z"}),
+]
+heapq.heapify(h)
+first = heapq.heappop(h)
+second = heapq.heappop(h)
+assert len(s) == 1 and e1 == e2
+assert first.dist == 1 and first.node == "A"
+assert second.dist == 3 and second.node == "B"
+assert HeapItem(2, "X", {"a": "1"}) == HeapItem(2, "X", {"a": "2"})
+print("PASS: 4/4")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* Structuring a custom OOP Graph
+
+On a quick 15-minute graph problem with integer nodes =0..n-1=, a plain =defaultdict(list)= is ideal. In a design round — or any problem with string node IDs, weighted edges, directed vs undirected switches, or multiple query methods — wrapping the representation in an explicit =Graph= class pays off immediately:
+
+- Represent each outgoing edge with a tiny ~@dataclass(frozen=True)~ =Edge(to, weight)= instead of raw =(v, w)= tuples, so callers read =edge.to= and =edge.weight= instead of =e[0]= and =e[1]=.
+- Keep the adjacency list private (=self._adj: Dict[str, List[Edge]]=) and expose small, explicit methods: =add_node=, =add_edge=, =neighbors=.
+- Implement =__len__=, =__contains__=, and =__iter__= so =len(g)=, =node in g=, and =for node in g:= work natively without leaking =_adj=.
+- Return a read-only =tuple= or empty list from =neighbors(u)= (using =self._adj.get(u, ())=) so querying a missing node never silently inserts a key into =_adj=.
+
+#+NAME: oop-graph-demo
+#+BEGIN_SRC python
+import heapq
+from dataclasses import dataclass
+from typing import Dict, Iterator, List, Optional, Tuple
+
+@dataclass(frozen=True)
+class Edge:
+    to: str
+    weight: int = 1
+
+class Graph:
+    def __init__(self, directed: bool = False) -> None:
+        self._directed = directed
+        self._adj: Dict[str, List[Edge]] = {}
+
+    def add_node(self, node: str) -> None:
+        self._adj.setdefault(node, [])
+
+    def add_edge(self, u: str, v: str, weight: int = 1) -> None:
+        self.add_node(u)
+        self.add_node(v)
+        self._adj[u].append(Edge(v, weight))
+        if not self._directed:
+            self._adj[v].append(Edge(u, weight))
+
+    def neighbors(self, u: str) -> Tuple[Edge, ...]:
+        return tuple(self._adj.get(u, ()))
+
+    def __len__(self) -> int:
+        return len(self._adj)
+
+    def __contains__(self, node: str) -> bool:
+        return node in self._adj
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._adj)
+
+    def shortest_distance(self, src: str, dst: str) -> Optional[int]:
+        if src not in self or dst not in self:
+            return None
+        dist: Dict[str, int] = {src: 0}
+        pq: List[Tuple[int, str]] = [(0, src)]
+        while pq:
+            d, u = heapq.heappop(pq)
+            if u == dst:
+                return d
+            if d > dist.get(u, d):
+                continue
+            for edge in self.neighbors(u):
+                nd = d + edge.weight
+                if nd < dist.get(edge.to, nd + 1):
+                    dist[edge.to] = nd
+                    heapq.heappush(pq, (nd, edge.to))
+        return None
+
+g = Graph(directed=True)
+g.add_edge("A", "B", 4)
+g.add_edge("A", "C", 1)
+g.add_edge("C", "B", 2)
+g.add_edge("B", "D", 1)
+print("nodes:", len(g), "has C:", "C" in g, "A edges:", g.neighbors("A"))
+print("A -> D:", g.shortest_distance("A", "D"), "D -> A:", g.shortest_distance("D", "A"))
+#+END_SRC
+
+#+RESULTS:
+: nodes: 4 has C: True A edges: (Edge(to='B', weight=4), Edge(to='C', weight=1))
+: A -> D: 4 D -> A: None
+
+Notice how readable =edge.to= and =edge.weight= are compared to unpacking anonymous tuples, and how =src not in self= works cleanly because =Graph= implements =__contains__=.
+
+#+NAME: ex-oop-weighted-graph
+#+EXERCISE: Build an explicit WeightedGraph with BFS reachability
+#+CHECK: PASS: 5/5
+#+BEGIN_SRC python
+from collections import deque
+from dataclasses import dataclass
+from typing import Deque, Dict, List, Set, Tuple
+
+@dataclass(frozen=True)
+class Edge:
+    to: str
+    weight: int = 1
+
+class WeightedGraph:
+    def __init__(self, directed: bool = False) -> None:
+        self._directed = directed
+        self._adj: Dict[str, List[Edge]] = {}
+
+    def add_edge(self, u: str, v: str, weight: int = 1) -> None:
+        pass
+
+    def neighbors(self, u: str) -> Tuple[Edge, ...]:
+        return None
+
+    def __len__(self) -> int:
+        return len(self._adj)
+
+    def __contains__(self, node: str) -> bool:
+        return node in self._adj
+
+    def bfs_reachable(self, start: str) -> List[str]:
+        """Return sorted list of all nodes reachable from start (empty list if start not in graph)."""
+        return None
+
+g = WeightedGraph(directed=False)
+g.add_edge("A", "B", 2)
+g.add_edge("B", "C", 5)
+if g.neighbors("A") is None or g.bfs_reachable("A") is None:
+    print("TODO")
+else:
+    assert len(g) == 3 and "C" in g and "Z" not in g
+    assert g.neighbors("A") == (Edge("B", 2),)
+    assert g.bfs_reachable("A") == ["A", "B", "C"]
+    assert g.bfs_reachable("Z") == []
+    dg = WeightedGraph(directed=True)
+    dg.add_edge("X", "Y", 1)
+    dg.add_edge("Y", "Z", 3)
+    assert dg.bfs_reachable("Y") == ["Y", "Z"] and dg.bfs_reachable("Z") == ["Z"]
+    print("PASS: 5/5")
+#+END_SRC
+
+#+BEGIN_HINT
+In =add_edge=, ensure both =u= and =v= exist via =self._adj.setdefault(..., [])=, append =Edge(v, weight)= to =self._adj[u]=, and if ~not self._directed~ also append =Edge(u, weight)= to =self._adj[v]=. In =bfs_reachable=, return =[]= if =start not in self=, then run a standard =deque= BFS marking =visited= on enqueue and return =sorted(visited)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import deque
+from dataclasses import dataclass
+from typing import Deque, Dict, List, Set, Tuple
+
+@dataclass(frozen=True)
+class Edge:
+    to: str
+    weight: int = 1
+
+class WeightedGraph:
+    def __init__(self, directed: bool = False) -> None:
+        self._directed = directed
+        self._adj: Dict[str, List[Edge]] = {}
+
+    def add_edge(self, u: str, v: str, weight: int = 1) -> None:
+        self._adj.setdefault(u, []).append(Edge(v, weight))
+        self._adj.setdefault(v, [])
+        if not self._directed:
+            self._adj[v].append(Edge(u, weight))
+
+    def neighbors(self, u: str) -> Tuple[Edge, ...]:
+        return tuple(self._adj.get(u, ()))
+
+    def __len__(self) -> int:
+        return len(self._adj)
+
+    def __contains__(self, node: str) -> bool:
+        return node in self._adj
+
+    def bfs_reachable(self, start: str) -> List[str]:
+        if start not in self:
+            return []
+        visited: Set[str] = {start}
+        q: Deque[str] = deque([start])
+        while q:
+            u = q.popleft()
+            for edge in self.neighbors(u):
+                if edge.to not in visited:
+                    visited.add(edge.to)
+                    q.append(edge.to)
+        return sorted(visited)
+
+g = WeightedGraph(directed=False)
+g.add_edge("A", "B", 2)
+g.add_edge("B", "C", 5)
+assert len(g) == 3 and "C" in g and "Z" not in g
+assert g.neighbors("A") == (Edge("B", 2),)
+assert g.bfs_reachable("A") == ["A", "B", "C"]
+assert g.bfs_reachable("Z") == []
+dg = WeightedGraph(directed=True)
+dg.add_edge("X", "Y", 1)
+dg.add_edge("Y", "Z", 3)
+assert dg.bfs_reachable("Y") == ["Y", "Z"] and dg.bfs_reachable("Z") == ["Z"]
+print("PASS: 5/5")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION

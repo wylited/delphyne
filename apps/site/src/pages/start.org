@@ -13,6 +13,7 @@ Part 1 covers the core Python APIs and language semantics that trip up C++, Java
 | 1 | [[strings-api]] | =str= splitting, searching, =re.findall=, =ord=/=chr=, =str.maketrans=, string patterns |
 | 1 | [[collections-api]] | =list=, =dict=, =set=, =deque=, =Counter=, =defaultdict= |
 | 1 | [[heapq-bisect-itertools]] | Min/max heaps, binary search with =bisect=, =functools=, =itertools= |
+| 1 | [[classes-oop]] | Classes, =__slots__=, dunders, =@dataclass=, explicit OOP graphs |
 | 2 | [[arrays-windows]] | Prefix sums, two pointers, sliding windows, interval merging |
 | 2 | [[hashing]] | Complement lookup, anagram grouping, consecutive runs, LRU cache |
 | 2 | [[stacks-queues]] | Bracket matching, Min Stack, monotonic stacks, sliding window max |

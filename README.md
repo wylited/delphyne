@@ -1,7 +1,7 @@
 # Python for Interviews
 
 A self-contained, executable Python interview course for programmers who
-already know how to code: 13 org-mode lessons built around exact API
+already know how to code: 14 org-mode lessons built around exact API
 signatures, cross-language traps, and interleaved interactive micro-drills.
 Every code block runs in CPython (Pyodide/WebAssembly) in the browser with no
 server and no network calls at runtime.
@@ -41,6 +41,7 @@ Deploying: serve `apps/site/dist` from any static host. Vite is configured with
 | `strings-api` | `split`/`strip`/`join`, `find`/`replace`/`startswith`, `ord`/`chr`, `str.maketrans`/`translate`, core string patterns |
 | `collections-api` | `list.sort` vs `sorted`, `dict`/`set` ops, `defaultdict` & `Counter` traps, `deque` |
 | `heapq-bisect-itertools` | `heapq` min/max-heaps & tie-breaking, `bisect` & `first_true`, `lru_cache`, `cmp_to_key`, `accumulate`, `groupby` |
+| `classes-oop` | `__init__`/`self`/`__slots__`, dunder methods, `@dataclass` (`frozen`/`order`/`field`), explicit OOP `Graph` |
 
 ### Part 2 — High-Frequency Interview Patterns
 

@@ -15,6 +15,7 @@ const PAGE_ORDER = [
   'strings-api',
   'collections-api',
   'heapq-bisect-itertools',
+  'classes-oop',
   'arrays-windows',
   'hashing',
   'stacks-queues',
