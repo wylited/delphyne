@@ -1,0 +1,350 @@
+#+TITLE: heapq, bisect, functools, and itertools
+#+SUBTITLE: Standard-library power tools for priority queues, binary search, memoization, and prefix sums
+
+Four standard-library modules replace most hand-rolled interview boilerplate. Each has a Python calling convention that differs sharply from C++ or Java.
+
+* heapq: min-heaps, max-heaps, and tie-breaking
+
+=heapq= provides module functions that maintain a min-heap directly inside a plain =list=. Both =heappushpop= and =heapreplace= combine a push and a pop in a single $O(log n)$ bubble-up/down pass (faster than calling =heappush= and =heappop= separately): =heappushpop(h, item)= pushes first (so it may return =item= itself if =item <= h[0]=), while =heapreplace(h, item)= pops the old minimum first and then pushes =item=.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =heapq.heapify(x)= | =None= | $O(n)$ | Turns list =x= into a min-heap in place; *returns None* |
+| =heapq.heappush(h, item)= | =None= | $O(log n)$ | Push =item= onto min-heap =h= |
+| =heapq.heappop(h)= | smallest | $O(log n)$ | Pop minimum; raises =IndexError= if empty |
+| =heapq.heappushpop(h, item)= | smallest | $O(log n)$ | Push then pop in one pass (may return =item=) |
+| =heapq.heapreplace(h, item)= | old min | $O(log n)$ | Pop old min then push (=h= must be non-empty) |
+| =h[0]= | smallest | $O(1)$ | Peek minimum without popping |
+
+#+BEGIN_SRC python
+import heapq
+h = [5, 1, 8, 3]
+ret = heapq.heapify(h)
+heapq.heappush(h, 2)
+print("heapify:", ret, "peek:", h[0], "pop:", heapq.heappop(h))
+print("pushpop(0):", heapq.heappushpop(h, 0), "replace(4):", heapq.heapreplace(h, 4))
+max_h = [-x for x in [5, 1, 8, 3]]
+heapq.heapify(max_h)
+print("max pop:", -heapq.heappop(max_h), -heapq.heappop(max_h))
+# Tie-breaker counter prevents TypeError when priorities match and payloads are dicts
+tasks = []
+for seq, (prio, payload) in enumerate([(1, {"id": "a"}), (1, {"id": "b"})]):
+    heapq.heappush(tasks, (prio, seq, payload))
+print("tie-broken:", [heapq.heappop(tasks)[2]["id"] for _ in range(2)])
+#+END_SRC
+#+RESULTS:
+: heapify: None peek: 1 pop: 1
+: pushpop(0): 0 replace(4): 2
+: max pop: 8 5
+: tie-broken: ['a', 'b']
+
+*Trap:* Unlike C++ =std::priority_queue= (a max-heap class), =heapq= is a *min-heap* of functions over a plain =list=. Negate numbers (=-val=) for a max-heap. Pushing =(prio, payload_dict)= crashes with =TypeError= on equal priorities because Python compares tuples element by element and dicts do not support =<=; insert a unique counter =(prio, seq, payload)= instead.
+
+#+NAME: ex-heap-k-largest
+#+EXERCISE: Return the k largest elements in descending order
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+import heapq
+from typing import List
+def k_largest(nums: List[int], k: int) -> List[int]:
+    # Return the k largest elements in descending order using heapq.
+    return None
+tests = [
+    ([3, 2, 1, 5, 6, 4], 2, [6, 5]),
+    ([3, 2, 3, 1, 2, 4, 5, 5, 6], 4, [6, 5, 5, 4]),
+    ([-1, -5, -2, -3], 2, [-1, -2]),
+    ([7, 8], 0, []),
+]
+for nums, k, want in tests:
+    got = k_largest(nums, k)
+    if got is None:
+        print("TODO")
+        break
+    assert got == want, f"got {got}, want {want}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Keep a min-heap of size =k= with =heappush= and =heappushpop=, then return =sorted(heap, reverse=True)= (or pop =k= times from a negated max-heap).
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+import heapq
+from typing import List
+def k_largest(nums: List[int], k: int) -> List[int]:
+    if k <= 0:
+        return []
+    heap: List[int] = []
+    for x in nums:
+        if len(heap) < k:
+            heapq.heappush(heap, x)
+        else:
+            heapq.heappushpop(heap, x)
+    return sorted(heap, reverse=True)
+tests = [
+    ([3, 2, 1, 5, 6, 4], 2, [6, 5]),
+    ([3, 2, 3, 1, 2, 4, 5, 5, 6], 4, [6, 5, 5, 4]),
+    ([-1, -5, -2, -3], 2, [-1, -2]),
+    ([7, 8], 0, []),
+]
+for nums, k, want in tests:
+    assert k_largest(nums, k) == want
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* bisect: binary search on sorted arrays and answers
+
+=bisect= searches sorted lists in $O(log n)$ without off-by-one bugs. When you instead want the smallest integer =x= in =[lo, hi)= where a yes/no check =ok(x)= flips once from =False= to =True= (like finding the smallest square =x * x >= 30=), use the 6-line =first_true= loop below.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =bisect_left(a, x, lo=0, hi=len(a))= | =int= | $O(log n)$ | First index =i= in =[lo, hi)= with =a[i] >= x= (C++ =lower_bound=) |
+| =bisect_right(a, x, lo=0, hi=len(a))= | =int= | $O(log n)$ | First index =i= in =[lo, hi)= with =a[i] > x= (C++ =upper_bound=) |
+| =bisect.insort(a, x)= | =None= | $O(n)$ | Binary-searches then shifts list tail; *not* $O(log n)$ |
+
+#+BEGIN_SRC python
+from bisect import bisect_left, bisect_right
+a = [1, 2, 2, 2, 5, 9]
+lo, hi = bisect_left(a, 2), bisect_right(a, 2)
+print("range of 2:", (lo, hi), "count:", hi - lo)
+print("subrange [2:5] for 2:", bisect_left(a, 2, 2, 5))
+idx = bisect_left(a, 99)  # past-the-end: returns len(a) == 6
+print("exists 99:", idx < len(a) and a[idx] == 99)
+def first_true(lo: int, hi: int, ok) -> int:
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ok(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+print("first x^2 >= 30:", first_true(0, 100, lambda x: x * x >= 30))
+#+END_SRC
+#+RESULTS:
+: range of 2: (1, 4) count: 3
+: subrange [2:5] for 2: 2
+: exists 99: False
+: first x^2 >= 30: 6
+
+*Trap:* Always check =idx < len(a)= before indexing =a[idx]= — when =x= is larger than every element, =bisect_left= returns =len(a)=. Also, =bisect.insort= is $O(n)$ because list insertion shifts elements right, and the =key== parameter on =bisect_left=/=bisect_right= is Python 3.10+ only.
+
+#+NAME: ex-bisect-range-count
+#+EXERCISE: Count target occurrences and find minimum shipping capacity
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from bisect import bisect_left, bisect_right
+from typing import List
+def count_target(nums: List[int], target: int) -> int:
+    # Return count of target in sorted nums in O(log n).
+    return None
+def min_capacity(weights: List[int], days: int) -> int:
+    # Return minimum daily capacity to ship weights in order within days.
+    return None
+tests = [
+    ([1, 2, 2, 2, 5], 2, 3, [1, 2, 3, 4, 5], 2, 9),
+    ([1, 3, 5], 4, 0, [3, 2, 2, 4, 1, 4], 3, 6),
+    ([], 7, 0, [10], 1, 10),
+    ([5, 5, 5], 5, 3, [1, 2, 3, 1, 1], 4, 3),
+]
+for nums, target, want_cnt, weights, days, want_cap in tests:
+    c, cap = count_target(nums, target), min_capacity(weights, days)
+    if c is None or cap is None:
+        print("TODO")
+        break
+    assert c == want_cnt and cap == want_cap, f"got {(c, cap)}, want {(want_cnt, want_cap)}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Use =bisect_right(nums, target) - bisect_left(nums, target)= for =count_target=, and binary search =[max(weights), sum(weights) + 1)= with =first_true= for =min_capacity=.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from bisect import bisect_left, bisect_right
+from typing import List
+def count_target(nums: List[int], target: int) -> int:
+    return bisect_right(nums, target) - bisect_left(nums, target)
+def min_capacity(weights: List[int], days: int) -> int:
+    def ok(cap: int) -> bool:
+        used, cur = 1, 0
+        for w in weights:
+            if cur + w > cap:
+                used, cur = used + 1, 0
+            cur += w
+        return used <= days
+    lo, hi = max(weights), sum(weights) + 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ok(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+tests = [
+    ([1, 2, 2, 2, 5], 2, 3, [1, 2, 3, 4, 5], 2, 9),
+    ([1, 3, 5], 4, 0, [3, 2, 2, 4, 1, 4], 3, 6),
+    ([], 7, 0, [10], 1, 10),
+    ([5, 5, 5], 5, 3, [1, 2, 3, 1, 1], 4, 3),
+]
+for nums, target, want_cnt, weights, days, want_cap in tests:
+    assert count_target(nums, target) == want_cnt and min_capacity(weights, days) == want_cap
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* functools: lru_cache and cmp_to_key
+
+=functools= supplies one-line top-down DP memoization and custom pairwise comparators for =sorted()=. Always pass =maxsize=None= to =@lru_cache= — the default =maxsize=128= silently evicts DP states and turns memoized recursion back into exponential time.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =@lru_cache(maxsize=None)= | cached func | $O(1)$ hit | Unbounded memo table (=@cache= in 3.9+) |
+| =fn.cache_info()= | =CacheInfo= | $O(1)$ | Inspects hits, misses, and =currsize= |
+| =fn.cache_clear()= | =None= | $O(1)$ | Clears memo table between test runs |
+| =cmp_to_key(cmp)= | key func | $O(1)$ | Wraps 2-arg comparator (=<0= means =a= before =b=, =0= tie, =>0= =a= after =b=) |
+
+#+BEGIN_SRC python
+from functools import cmp_to_key, lru_cache
+@lru_cache(maxsize=None)
+def ways(r: int, c: int) -> int:
+    return 1 if r == 0 or c == 0 else ways(r - 1, c) + ways(r, c - 1)
+print("ways(3,3):", ways(3, 3), "cached:", ways.cache_info().currsize)
+ways.cache_clear()
+print("cleared:", ways.cache_info().currsize)
+def cmp_concat(a: str, b: str) -> int:
+    return -1 if a + b > b + a else (1 if a + b < b + a else 0)
+print("concat:", sorted(["3", "30", "34", "5", "9"], key=cmp_to_key(cmp_concat)))
+#+END_SRC
+#+RESULTS:
+: ways(3,3): 20 cached: 15
+: cleared: 0
+: concat: ['9', '5', '34', '3', '30']
+
+*Trap:* Arguments to =@lru_cache= must be hashable (indices/tuples, never lists), and call =fn.cache_clear()= if reusing a cached helper across tests. For =cmp_to_key=, return negative/zero/positive — *never* a =bool= like C++'s =std::sort= comparator (Python treats =False= as =0= and =True= as =1=).
+
+#+NAME: ex-functools-largest-num
+#+EXERCISE: Largest concatenated number using cmp_to_key
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from functools import cmp_to_key
+from typing import List
+def largest_number(nums: List[int]) -> str:
+    # Arrange non-negative ints into the largest number string; [0, 0] -> "0".
+    return None
+tests = [([10, 2], "210"), ([3, 30, 34, 5, 9], "9534330"), ([0, 0], "0"), ([0, 9, 0], "900")]
+for nums, want in tests:
+    got = largest_number(nums)
+    if got is None:
+        print("TODO")
+        break
+    assert got == want, f"got {got}, want {want}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Convert to strings, sort with =cmp_to_key= comparing =a + b= vs =b + a=, join, and return ="0"= if the leading char is ="0"=.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from functools import cmp_to_key
+from typing import List
+def largest_number(nums: List[int]) -> str:
+    def cmp(a: str, b: str) -> int:
+        return -1 if a + b > b + a else (1 if a + b < b + a else 0)
+    parts = sorted((str(x) for x in nums), key=cmp_to_key(cmp))
+    return "0" if parts and parts[0] == "0" else "".join(parts)
+tests = [([10, 2], "210"), ([3, 30, 34, 5, 9], "9534330"), ([0, 0], "0"), ([0, 9, 0], "900")]
+for nums, want in tests:
+    assert largest_number(nums) == want
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* itertools: accumulate, groupby, and combinatorics
+
+=itertools= functions return *lazy, single-pass iterators* — items are generated on demand and exhausted after one loop, so wrap them in =list(...)= if you need random access or a second pass.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =accumulate(nums, initial=0)= | iterator | $O(n)$ | Prefix sums starting at =0= so =pref[r] - pref[l]= works even at =l = 0= |
+| =groupby(it, key=None)= | iterator of =(k, grp)= | $O(n)$ | Groups *consecutive* runs only |
+| =combinations(it, r)= | iterator | $O(binom(n, r))$ | Unordered =r=-tuples without replacement |
+| =permutations(it, r=None)= | iterator | $O(P(n, r))$ | Ordered =r=-tuples (=r= defaults to =len(it)=) |
+| =product(a, b, repeat=1)= | iterator | $O(n dot m)$ | Cartesian product (=product([0, 1], repeat=3)= gives all 3-bit tuples) |
+
+#+BEGIN_SRC python
+from itertools import accumulate, combinations, groupby, permutations, product
+nums = [2, 5, -1, 4]
+pref = list(accumulate(nums, initial=0))
+print("pref:", pref, "sum[1:4]:", pref[4] - pref[1])
+print("runs:", [(k, len(list(g))) for k, g in groupby("aaabba")])
+print("comb:", list(combinations([1, 2, 3], 2)))
+print("perm:", list(permutations([1, 2])), "prod:", list(product([0, 1], "ab")))
+#+END_SRC
+#+RESULTS:
+: pref: [0, 2, 7, 6, 10] sum[1:4]: 8
+: runs: [('a', 3), ('b', 2), ('a', 1)]
+: comb: [(1, 2), (1, 3), (2, 3)]
+: perm: [(1, 2), (2, 1)] prod: [(0, 'a'), (0, 'b'), (1, 'a'), (1, 'b')]
+
+*Trap:* =groupby= is *not* SQL =GROUP BY= — it only merges *consecutive* equal keys (sort first for global groups). Each sub-iterator =g= is invalidated when the outer loop advances, so consume it immediately (=list(g)= or =sum(1 for _ in g)=).
+
+#+NAME: ex-itertools-runs
+#+EXERCISE: Compress consecutive runs and answer O(1) range sums
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from itertools import accumulate, groupby
+from typing import List, Tuple
+def compress_runs(s: str) -> List[Tuple[str, int]]:
+    # Return [(char, run_length), ...] for consecutive runs using groupby.
+    return None
+def range_sums(nums: List[int], queries: List[Tuple[int, int]]) -> List[int]:
+    # Answer each half-open [l, r) sum query in O(1) using accumulate.
+    return None
+tests = [
+    ("aaabbc", [("a", 3), ("b", 2), ("c", 1)], [2, 5, -1, 4], [(0, 4), (1, 3)], [10, 4]),
+    ("aba", [("a", 1), ("b", 1), ("a", 1)], [10, 20, 30], [(0, 1), (2, 3)], [10, 30]),
+    ("", [], [1, 2, 3], [(1, 1)], [0]),
+    ("zzzz", [("z", 4)], [-3, -2], [(0, 2)], [-5]),
+]
+for s, want_runs, nums, qs, want_sums in tests:
+    r, sm = compress_runs(s), range_sums(nums, qs)
+    if r is None or sm is None:
+        print("TODO")
+        break
+    assert r == want_runs and sm == want_sums, f"got {(r, sm)}, want {(want_runs, want_sums)}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Use =[(ch, sum(1 for _ in g)) for ch, g in groupby(s)]= for =compress_runs=, and =pref = list(accumulate(nums, initial=0))= with =pref[r] - pref[l]= for =range_sums=.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from itertools import accumulate, groupby
+from typing import List, Tuple
+def compress_runs(s: str) -> List[Tuple[str, int]]:
+    return [(ch, sum(1 for _ in g)) for ch, g in groupby(s)]
+def range_sums(nums: List[int], queries: List[Tuple[int, int]]) -> List[int]:
+    pref = list(accumulate(nums, initial=0))
+    return [pref[r] - pref[l] for l, r in queries]
+tests = [
+    ("aaabbc", [("a", 3), ("b", 2), ("c", 1)], [2, 5, -1, 4], [(0, 4), (1, 3)], [10, 4]),
+    ("aba", [("a", 1), ("b", 1), ("a", 1)], [10, 20, 30], [(0, 1), (2, 3)], [10, 30]),
+    ("", [], [1, 2, 3], [(1, 1)], [0]),
+    ("zzzz", [("z", 4)], [-3, -2], [(0, 2)], [-5]),
+]
+for s, want_runs, nums, qs, want_sums in tests:
+    assert compress_runs(s) == want_runs and range_sums(nums, qs) == want_sums
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION

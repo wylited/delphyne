@@ -11,22 +11,18 @@ import typstArtifacts from 'virtual:didact-typst';
 // Nav order, by page file stem (not alphabetical, not glob order).
 const PAGE_ORDER = [
   'start',
-  'python-reflexes',
-  'complexity',
-  'strings-fundamentals',
-  'strings-patterns',
-  'bits-bytes',
+  'python-basics',
+  'strings-api',
+  'collections-api',
+  'heapq-bisect-itertools',
   'arrays-windows',
   'hashing',
   'stacks-queues',
   'linked-lists',
   'trees-heaps',
   'graphs',
-  'sorting-binary-search',
   'dp',
-  'security-strings',
   'drills',
-  'interview-playbook',
 ] as const;
 
 // Every lesson is one .org file in src/pages; the nav title comes from its

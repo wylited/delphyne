@@ -1,0 +1,361 @@
+#+TITLE: Numbers, Loops, Slicing, and Traps
+#+SUBTITLE: Where Python breaks C++/Java intuition: division, iteration idioms, aliasing, and scope
+
+Python's syntax looks familiar until negative division, list slicing, or default arguments silently corrupt an interview solution. Each section pairs the exact idiom with its C++/Java trap and a short micro-drill.
+
+* Division, modulo, rounding, and truncation
+
+Python separates float division from floor division and uses arbitrary-precision integers (integers never overflow 32 or 64 bits).
+
+| Expression | Return type | Semantics |
+|------------+-------------+-----------|
+| =a / b= | =float= | True division (=7 / 2 == 3.5=) |
+| =a // b= | =int= (if both ints) | Floor division toward $-infinity$ (=-7 // 2 == -4=) |
+| =a % b= | =int= | Remainder keeping sign of =b= (=-1 % 5 == 4=) |
+| =int(a / b)= | =int= | Truncation toward zero (exact only for $abs(a) <= 2^(53)$) |
+| =divmod(a, b)= | =Tuple[int, int]= | Returns =(a // b, a % b)= in one step |
+| =round(x, ndigits=None)= | =int= or =float= | Rounds =x= to =ndigits= decimals (ties round to nearest even) |
+| =math.isqrt(n)= | =int= | Exact floor square root for $n >= 0$ (no float drift) |
+| =float("inf")= | =float= | Positive infinity sentinel (negate for $-infinity$) |
+
+#+NAME: basics-div-demo
+#+BEGIN_SRC python
+import math
+
+print("floor:", 7 // 2, -7 // 2, 7 // -2)
+print("mod:  ", -1 % 5, -7 % 2, 7 % -2)
+print("trunc:", int(-7 / 2), int(7 / -2))
+print("divmod:", divmod(17, 5), "round:", round(2.5), round(3.5), round(2.345, 2))
+print("isqrt:", math.isqrt(10**30 - 1), "inf:", float("-inf") < -10**100 < float("inf"))
+#+END_SRC
+
+#+RESULTS:
+: floor: 3 -4 -4
+: mod:   4 1 -1
+: trunc: -3 -3
+: divmod: (3, 2) round: 2 4 2.35
+: isqrt: 999999999999999 inf: True
+
+*Traps:*
+- In C++ and Java, =-7 / 2= truncates toward zero to =-3=. Python's =-7 // 2= floors toward $-infinity$ to =-4=, which breaks Reverse Polish Notation evaluators unless you truncate explicitly.
+- On the flip side, Python's =%= is great for circular arrays: =(i - 1) % n= wraps =0= straight to =n - 1= with no =if= check.
+- For integers above $2^(53)$, avoid =int(a / b)= because 64-bit floats lose low bits; compute =q = abs(a) // abs(b)= and restore the sign.
+- =round()= uses banker's rounding (round half to even), so =round(2.5) == 2= and =round(3.5) == 4=.
+
+#+EXERCISE: Exact truncating division and ring wrap
+#+CHECK: PASS: 6/6
+#+NAME: ex-basics-trunc-div
+#+BEGIN_SRC python
+def trunc_div(a: int, b: int) -> int:
+    """Divide a by b truncating toward zero, exact even when |a| > 2**53."""
+    raise NotImplementedError
+
+def ring_step(idx: int, step: int, n: int) -> int:
+    """Move idx by step (positive or negative) on a ring of size n > 0."""
+    raise NotImplementedError
+
+big = 10**25 + 7
+try:
+    tests = [
+        (trunc_div(-7, 2), -3), (trunc_div(7, -2), -3), (trunc_div(-7, -2), 3),
+        (trunc_div(-big, 2), -(big // 2)), (ring_step(0, -1, 5), 4), (ring_step(1, -13, 5), 3),
+    ]
+    print(f"PASS: {sum(g == w for g, w in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Compute =q = abs(a) // abs(b)= and negate =q= when =(a < 0) != (b < 0)=. For =ring_step=, =(idx + step) % n= always lands in =[0, n - 1]= for =n > 0=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def trunc_div(a: int, b: int) -> int:
+    """Divide a by b truncating toward zero, exact even when |a| > 2**53."""
+    q = abs(a) // abs(b)
+    return -q if (a < 0) != (b < 0) else q
+
+def ring_step(idx: int, step: int, n: int) -> int:
+    """Move idx by step (positive or negative) on a ring of size n > 0."""
+    return (idx + step) % n
+
+big = 10**25 + 7
+tests = [
+    (trunc_div(-7, 2), -3), (trunc_div(7, -2), -3), (trunc_div(-7, -2), 3),
+    (trunc_div(-big, 2), -(big // 2)), (ring_step(0, -1, 5), 4), (ring_step(1, -13, 5), 3),
+]
+print(f"PASS: {sum(g == w for g, w in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION
+
+* Iteration idioms and comprehensions
+
+- =enumerate(xs, start=0)= yields =(index, item)= pairs without a manual counter.
+- =zip(a, b)= pairs elements across iterables and stops at the shortest one.
+- =reversed(seq)= returns a reverse iterator over a sequence (=list=, =tuple=, =str=, =range=) without copying it (unlike =seq[::-1]=).
+- Tuple unpacking =a, b = b, a= evaluates the entire right-hand side before assigning (no temp variable needed).
+- =sum(cond for x in xs)= counts matches because =bool= is a subclass of =int= (=True == 1=, =False == 0=).
+- =any(gen)= and =all(gen)= short-circuit; list =[...]=, dict ={k: v ...}=, and set ={...}= comprehensions build collections in one pass.
+
+#+NAME: basics-iter-demo
+#+BEGIN_SRC python
+from typing import Dict, List, Set
+
+xs: List[int] = [10, 25, 30, 15]
+ys: List[int] = [12, 20, 30]
+a, b = 3, 8
+a, b = b, a
+square_map: Dict[int, int] = {x: x * x for x in xs if x >= 20}
+mods: Set[int] = {x % 10 for x in xs}
+
+print("enum:", list(enumerate(xs, start=1)))
+print("zip:", list(zip(xs, ys)), "rev:", list(reversed(ys)))
+print("evens:", sum(x % 2 == 0 for x in xs), "any>25:", any(x > 25 for x in xs), "all_empty:", all([]))
+print("dict:", square_map, "set:", sorted(mods), "swapped:", (a, b))
+#+END_SRC
+
+#+RESULTS:
+: enum: [(1, 10), (2, 25), (3, 30), (4, 15)]
+: zip: [(10, 12), (25, 20), (30, 30)] rev: [30, 20, 12]
+: evens: 2 any>25: True all_empty: True
+: dict: {25: 625, 30: 900} set: [0, 5] swapped: (8, 3)
+
+*Trap:* =zip(a, b)= silently drops extra elements from the longer list; check =len(a) == len(b)= when lengths must match. On an empty list, =all([])= returns =True= (nothing violates the check) and =any([])= returns =False= (nothing satisfies it).
+
+#+EXERCISE: Iteration idioms and comprehensions
+#+CHECK: PASS: 5/5
+#+NAME: ex-basics-iter-idioms
+#+BEGIN_SRC python
+from typing import Dict, List
+
+def diff_positions(a: List[int], b: List[int]) -> Dict[int, int]:
+    """Return {index: a[i] - b[i]} for indices where a[i] > b[i] across zip(a, b)."""
+    raise NotImplementedError
+
+def count_rises(nums: List[int]) -> int:
+    """Return how many adjacent pairs satisfy nums[i + 1] > nums[i]."""
+    raise NotImplementedError
+
+try:
+    tests = [
+        (diff_positions([5, 2, 9, 4], [3, 4, 1, 4]), {0: 2, 2: 8}),
+        (diff_positions([1, 2, 3], [5, 6]), {}),
+        (count_rises([1, 3, 2, 4, 5]), 3),
+        (count_rises([5, 4, 3]), 0),
+        (count_rises([]), 0),
+    ]
+    print(f"PASS: {sum(g == w for g, w in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Use a dict comprehension over =enumerate(zip(a, b))= for =diff_positions=, and =sum(nums[i + 1] > nums[i] for i in range(len(nums) - 1))= for =count_rises=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import Dict, List
+
+def diff_positions(a: List[int], b: List[int]) -> Dict[int, int]:
+    """Return {index: a[i] - b[i]} for indices where a[i] > b[i] across zip(a, b)."""
+    return {i: x - y for i, (x, y) in enumerate(zip(a, b)) if x > y}
+
+def count_rises(nums: List[int]) -> int:
+    """Return how many adjacent pairs satisfy nums[i + 1] > nums[i]."""
+    return sum(nums[i + 1] > nums[i] for i in range(len(nums) - 1))
+
+tests = [
+    (diff_positions([5, 2, 9, 4], [3, 4, 1, 4]), {0: 2, 2: 8}),
+    (diff_positions([1, 2, 3], [5, 6]), {}),
+    (count_rises([1, 3, 2, 4, 5]), 3),
+    (count_rises([5, 4, 3]), 0),
+    (count_rises([]), 0),
+]
+print(f"PASS: {sum(g == w for g, w in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Slicing, in-place mutation, and 2D grid aliasing
+
+- =a[start:stop:step]= allocates a new list of length $k$ in $O(k)$ time and space. Negative indices count from the end: =a[-k:]= is the last =k= elements, =a[:-k]= is everything except the last =k=, and =a[::-1]= is a reversed copy. Never slice inside recursion or loops (=dfs(nums[1:])= turns $O(n)$ into $O(n^2)$); pass index bounds =(lo, hi)= instead.
+- =nums[:] = new_vals= is a slice-assignment statement that replaces the contents of the caller's list in place. Plain =nums = new_vals= only rebinds the local variable name inside your function, leaving the caller's list untouched.
+- =[[0] * cols for _ in range(rows)]= creates =rows= independent inner lists.
+
+#+NAME: basics-slice-alias-demo
+#+BEGIN_SRC python
+from typing import List
+
+nums = [10, 20, 30, 40, 50]
+print("neg slices:", nums[-2:], nums[:-2], nums[::-1])
+
+bad_grid: List[List[int]] = [[0] * 3] * 2
+bad_grid[0][1] = 9
+good_grid: List[List[int]] = [[0] * 3 for _ in range(2)]
+good_grid[0][1] = 9
+
+def rebind(xs: List[int]) -> None:
+    xs = [99, 100]
+
+def mutate_in_place(xs: List[int]) -> None:
+    xs[:] = [99, 100]
+
+arr = [1, 2, 3]
+rebind(arr)
+after_rebind = list(arr)
+mutate_in_place(arr)
+print("bad:", bad_grid, "good:", good_grid)
+print("rebind:", after_rebind, "mutate:", arr)
+#+END_SRC
+
+#+RESULTS:
+: neg slices: [40, 50] [10, 20, 30] [50, 40, 30, 20, 10]
+: bad: [[0, 9, 0], [0, 9, 0]] good: [[0, 9, 0], [0, 0, 0]]
+: rebind: [1, 2, 3] mutate: [99, 100]
+
+*Trap:* =[[0] * cols] * rows= repeats references to the *same* inner list =rows= times, so writing =grid[0][1] = 9= mutates every row at column 1. Always use a list comprehension for nested mutable containers.
+
+#+EXERCISE: Rotate list right in place
+#+CHECK: PASS: 5/5
+#+NAME: ex-basics-rotate-inplace
+#+BEGIN_SRC python
+from typing import List
+
+def rotate_right(nums: List[int], k: int) -> None:
+    """Rotate nums right by k steps in place (must return None and keep object identity)."""
+    raise NotImplementedError
+
+cases = [
+    ([1, 2, 3, 4, 5], 2, [4, 5, 1, 2, 3]), ([1, 2, 3], 4, [3, 1, 2]),
+    ([1, 2, 3], 0, [1, 2, 3]), ([7], 5, [7]), ([], 3, []),
+]
+try:
+    passed = 0
+    for inp, k, want in cases:
+        arr = list(inp)
+        before_id = id(arr)
+        ret = rotate_right(arr, k)
+        if ret is None and id(arr) == before_id and arr == want:
+            passed += 1
+    print(f"PASS: {passed}/{len(cases)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Guard empty lists, normalize =k %= len(nums)=, and write back with =nums[:] = nums[-k:] + nums[:-k]= when =k > 0=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List
+
+def rotate_right(nums: List[int], k: int) -> None:
+    """Rotate nums right by k steps in place (must return None and keep object identity)."""
+    n = len(nums)
+    if n == 0:
+        return
+    k %= n
+    if k == 0:
+        return
+    nums[:] = nums[-k:] + nums[:-k]
+
+cases = [
+    ([1, 2, 3, 4, 5], 2, [4, 5, 1, 2, 3]), ([1, 2, 3], 4, [3, 1, 2]),
+    ([1, 2, 3], 0, [1, 2, 3]), ([7], 5, [7]), ([], 3, []),
+]
+passed = 0
+for inp, k, want in cases:
+    arr = list(inp)
+    before_id = id(arr)
+    ret = rotate_right(arr, k)
+    if ret is None and id(arr) == before_id and arr == want:
+        passed += 1
+print(f"PASS: {passed}/{len(cases)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Default arguments, closures, and bitwise basics
+
+- *Mutable default arguments:* Defaults evaluate *once* when =def= runs, so =def f(path=[])= makes every call share and mutate the exact same list. Use =path: Optional[List[int]] = None= and create a fresh list inside the body.
+- *Nested helpers (=nonlocal=):* Inside a nested DFS function, mutating an outer list (=res.append(x)=) works automatically, but reassigning an outer scalar (=best = ...=) raises =UnboundLocalError= unless you declare =nonlocal best=.
+- *Bitwise operators:* =&=(AND), =|=(OR), =^=(XOR), =<<=(left shift), =>>=(right shift), and =bin(x)= formats an int as a ="0b..."= string. Core identities: =x ^ x == 0=, =x ^ 0 == x=, and =x & (x - 1)= clears the lowest 1-bit in $O(1)$ (for example, =0b10110 & 0b10101 == 0b10100=).
+
+#+NAME: basics-closure-bit-demo
+#+BEGIN_SRC python
+from typing import List, Optional
+
+def append_safe(x: int, acc: Optional[List[int]] = None) -> List[int]:
+    if acc is None:
+        acc = []
+    acc.append(x)
+    return acc
+
+def max_value(nums: List[int]) -> int:
+    best = float("-inf")
+    def scan(i: int) -> None:
+        nonlocal best
+        if i < len(nums):
+            if nums[i] > best:
+                best = nums[i]
+            scan(i + 1)
+    scan(0)
+    return int(best)
+
+x = 0b10110
+print("defaults:", append_safe(1), append_safe(2), "max:", max_value([-5, 12, 4]))
+print("clear lowest:", bin(x), "->", bin(x & (x - 1)), "xor:", 4 ^ 9 ^ 4)
+#+END_SRC
+
+#+RESULTS:
+: defaults: [1] [2] max: 12
+: clear lowest: 0b10110 -> 0b10100 xor: 9
+
+*Trap:* Python integers have no fixed 32-bit width, so =~x == -(x + 1)= instead of a 32-bit unsigned flip. Mask explicitly with =& 0xFFFFFFFF= when a problem specifies 32-bit unsigned arithmetic.
+
+#+EXERCISE: Count set bits with x & (x - 1)
+#+CHECK: PASS: 6/6
+#+NAME: ex-basics-bit-count
+#+BEGIN_SRC python
+def count_set_bits(n: int) -> int:
+    """Return the number of 1-bits in non-negative integer n using n & (n - 1)."""
+    raise NotImplementedError
+
+tests = [(0, 0), (1, 1), (0b101101, 4), (255, 8), ((1 << 40) - 1, 40), (1 << 60, 1)]
+try:
+    print(f"PASS: {sum(count_set_bits(x) == w for x, w in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Loop while =n > 0=: clear the lowest 1-bit with =n &= n - 1= and increment a counter. The loop runs once per 1-bit.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def count_set_bits(n: int) -> int:
+    """Return the number of 1-bits in non-negative integer n using n & (n - 1)."""
+    count = 0
+    while n:
+        n &= n - 1
+        count += 1
+    return count
+
+tests = [(0, 0), (1, 1), (0b101101, 4), (255, 8), ((1 << 40) - 1, 40), (1 << 60, 1)]
+print(f"PASS: {sum(count_set_bits(x) == w for x, w in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION

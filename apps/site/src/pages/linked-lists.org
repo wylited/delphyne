@@ -1,1087 +1,443 @@
-#+TITLE: Linked Lists: Pointer Discipline, Cycles, and In-Place Rewiring
-#+SUBTITLE: Dummy heads, k-group reversal, Floyd's cycle proof, merge sort, and random pointers
+#+TITLE: Linked Lists: Dummy Heads, Reversal, and Cycles
+#+SUBTITLE: Pointer discipline without null-check bugs
 
-Linked list interviews rarely fail because the algorithm is mysterious. They fail because one careless assignment overwrites a =.next= pointer before you saved it, and half the list silently vanishes into garbage collection. The fix is not memorizing twenty tricks. It is pointer discipline: draw the boxes and arrows first, name your pointers clearly, and check every boundary before touching code.
+Linked-list bugs almost always come from special-casing =head= or overwriting =cur.next= before saving it. Three small pointer patterns cover almost every linked-list interview question in $O(1)$ extra space.
 
-* What actually matters
+* Dummy head (Merge Two Sorted Lists)
 
-- *Three-pointer rewiring is the core mutation invariant:* before overwriting =curr.next = prev=, always save =nxt = curr.next= so you never drop the remaining suffix; advance =prev, curr = curr, nxt= in lockstep for $O(n)$ time and $O(1)$ space.
-- *A sentinel =dummy= node removes every head edge case:* anchoring =dummy.next = head= makes inserting, deleting, or partitioning at index 0 identical to mutating any interior node, and you return =dummy.next=.
-- *Fast and slow pointers replace extra memory for structure queries:* pair this with [[arrays-windows]] for cycle detection and midpoint splits, and compare pointer-chasing layouts with array-backed trees in [[trees-heaps]].
+Suppose you want to merge =1 -> 2 -> 4= and =1 -> 3 -> 4= into one sorted list in $O(n + m)$ time and $O(1)$ extra space.
 
-#+CAPTION: Three-pointer in-place reversal invariant (top) and sentinel dummy node eliminating head special cases (bottom).
-#+BEGIN_SRC typst :results svg
-#set page(margin: 12pt)
-#set text(size: 9pt)
-#import "@preview/cetz:0.5.2": canvas, draw
-
-#let accent = rgb("#1A9988")
-#let accent-fill = rgb("#F2F8F6")
-#let neg = rgb("#B3402E")
-#let neg-fill = rgb("#FDF3F1")
-#let mute = luma(130)
-#let mono = "DejaVu Sans Mono"
-#let nw = 26pt
-#let nh = 24pt
-
-// Filled arrowhead whose tip sits exactly on `p` (angle in cetz's y-up frame).
-#let tip(p, a, col) = draw.line(
-  p,
-  (p.at(0) - 4.2pt * calc.cos(a) - 1.9pt * calc.sin(a),
-   p.at(1) - 4.2pt * calc.sin(a) + 1.9pt * calc.cos(a)),
-  (p.at(0) - 4.2pt * calc.cos(a) + 1.9pt * calc.sin(a),
-   p.at(1) - 4.2pt * calc.sin(a) - 1.9pt * calc.cos(a)),
-  close: true,
-  fill: col,
-  stroke: none,
-)
-
-#align(left)[*1. In-place reversal invariant*]
-#v(4pt)
-#context align(center, canvas({
-  import draw: *
-  let xs = (43pt, 123pt, 203pt, 283pt)
-  let wn = measure(text(fill: mute)[None]).width
-  let specs = (
-    (accent-fill, accent, 1.2pt),
-    (neg-fill, neg, 1.2pt),
-    (white, mute, 1pt),
-    (white, mute, 1pt),
-  )
-  for (i, x) in xs.enumerate() {
-    let (f, s, sw) = specs.at(i)
-    rect((x - nw / 2, -nh / 2), (x + nw / 2, nh / 2), radius: 4pt, fill: f, stroke: sw + s)
-    content((x, 0pt), [*#str(i + 1)*])
-  }
-  content((0pt, 0pt), text(fill: mute)[None])
-
-  line((xs.at(0) - nw / 2, 0pt), (wn / 2 + 6pt, 0pt), stroke: 1.2pt + accent)
-  tip((wn / 2 + 6pt, 0pt), 180deg, accent)
-
-  content((xs.at(0), 32pt), text(fill: accent)[*#raw("prev")*])
-  content((xs.at(1), 32pt), text(fill: neg)[*#raw("curr")*])
-  content((xs.at(2), 32pt), text(fill: mute)[*#raw("nxt")*])
-  line((xs.at(0), 24pt), (xs.at(0), 12.4pt), stroke: 1pt + accent)
-  line((xs.at(1), 24pt), (xs.at(1), 12.4pt), stroke: 1pt + neg)
-  line((xs.at(2), 24pt), (xs.at(2), 12.4pt), stroke: 1pt + mute)
-  tip((xs.at(0), 12.4pt), -90deg, accent)
-  tip((xs.at(1), 12.4pt), -90deg, neg)
-  tip((xs.at(2), 12.4pt), -90deg, mute)
-
-  bezier(
-    (xs.at(1), -nh / 2), (xs.at(0), -nh / 2 - 0.6pt),
-    (xs.at(1), -50pt), (xs.at(0), -50pt),
-    stroke: 1.4pt + accent,
-  )
-  tip((xs.at(0), -nh / 2 - 0.6pt), 90deg, accent)
-  content(((xs.at(0) + xs.at(1)) / 2, -52pt), text(size: 8pt, fill: accent)[#raw("curr.next = prev")])
-
-  line(
-    (xs.at(1) + nw / 2, 0pt), (xs.at(2) - nw / 2, 0pt),
-    stroke: (paint: neg, thickness: 1pt, dash: "dashed"),
-  )
-  tip((xs.at(2) - nw / 2, 0pt), 0deg, neg)
-  content(((xs.at(1) + xs.at(2)) / 2, -22pt), text(size: 8pt, fill: neg)[saved in #raw("nxt")])
-
-  line((xs.at(2) + nw / 2, 0pt), (xs.at(3) - nw / 2, 0pt), stroke: 1pt + mute)
-  tip((xs.at(3) - nw / 2, 0pt), 0deg, mute)
-}))
-
-#align(left)[*2. Sentinel #raw("dummy") -> #raw("head") eliminates head special cases*]
-#v(16pt)
-#context align(center, canvas({
-  import draw: *
-  let wd = measure(text(font: mono)[dummy]).width + 12pt
-  let wh = measure([*head* (1)]).width + 12pt
-  let gap = 50pt
-  let xd = wd / 2
-  let xh = wd + gap + wh / 2
-  let xm = wd + gap + wh + gap + nw / 2
-  let xn = xm + nw / 2 + gap + nw / 2
-
-  rect((0pt, -nh / 2), (wd, nh / 2), radius: 4pt, fill: accent-fill, stroke: 1.2pt + accent)
-  content((xd, 0pt), [*#raw("dummy")*])
-  rect((wd + gap, -nh / 2), (wd + gap + wh, nh / 2), radius: 4pt, fill: neg-fill, stroke: 1.2pt + neg)
-  content((xh, 0pt), [*head* (1)])
-  rect((xm - nw / 2, -nh / 2), (xm + nw / 2, nh / 2), radius: 4pt, fill: white, stroke: 1pt + mute)
-  content((xm, 0pt), [*2*])
-  rect((xn - nw / 2, -nh / 2), (xn + nw / 2, nh / 2), radius: 4pt, fill: white, stroke: 1pt + mute)
-  content((xn, 0pt), [*3*])
-
-  line(
-    (wd, 0pt), (wd + gap, 0pt),
-    stroke: (paint: neg, thickness: 1pt, dash: "dashed"),
-  )
-  tip((wd + gap, 0pt), 0deg, neg)
-  line((wd + gap + wh, 0pt), (xm - nw / 2, 0pt), stroke: 1pt + mute)
-  tip((xm - nw / 2, 0pt), 0deg, mute)
-  line((xm + nw / 2, 0pt), (xn - nw / 2, 0pt), stroke: 1pt + mute)
-  tip((xn - nw / 2, 0pt), 0deg, mute)
-
-  bezier(
-    (xd, nh / 2), (xm, nh / 2 + 0.6pt),
-    (xd, 52pt), (xm, 52pt),
-    stroke: 1.4pt + accent,
-  )
-  tip((xm, nh / 2 + 0.6pt), -90deg, accent)
-  content(
-    ((xn + nw / 2) / 2, -30pt),
-    text(size: 8pt, fill: accent)[delete head: #raw("prev.next = prev.next.next"), return #raw("dummy.next")],
-  )
-}))
-#+END_SRC
-
-* Why linked lists exist and the dummy head superpower
-
-A Python =list= stores object references in a contiguous array. Indexing =arr[i]= takes O(1) time, and hardware caches love scanning it. The trade-off is that inserting or deleting at the front costs O(n) because every element after it shifts. A singly linked list flips that trade-off: nodes live anywhere on the heap, random access costs O(n), and splicing a node in or out takes O(1) once you hold the predecessor.
-
-In production Python, you almost never hand-roll a linked list; =collections.deque= already gives O(1) appends and pops on both ends. Interviews still test linked lists because pointer rewiring reveals whether you can maintain invariants under pressure without off-by-one bugs.
-
-Start every linked list solution with a clean, readable node class. Resist the urge to write cryptic one-letter classes like =class N:= in an interview. A clear =ListNode= makes your code self-documenting, and naming the constructor parameter =nxt= avoids shadowing Python's built-in =next()= function while keeping the standard =.next= attribute.
-
-** The dummy head pattern
-
-The single highest-leverage habit in linked list coding is creating a sentinel node before =head=:
-
-- Without a dummy head, deleting or moving the first node requires a separate =if= branch from deleting any interior node.
-- With ~dummy = ListNode(0, head)~, every real node has a predecessor, even the original head, and even when the list is empty.
-- At the end of the function, you simply return =dummy.next=.
-
-#+BEGIN_SRC diagram
-Before removing target = 1:
-
-  dummy -----> [1] -----> [2] -----> [1] -----> [3] -----> None
-   ^
-  curr
-
-After rewiring curr.next = curr.next.next whenever curr.next.val == 1:
-
-  dummy ----------------> [2] ----------------> [3] -----> None
-#+END_SRC
-
-Notice two subtle details in =remove_all= below. First, we never needed a special case for "the head was 1" or "the list became empty". Second, ~curr = curr.next~ sits inside the =else:= branch rather than running unconditionally. If you advance =curr= right after deleting =curr.next=, you skip inspecting the *new* =curr.next= and miss consecutive target values like =[7, 7, 7]= or =[2, 1, 1, 3]=.
+Without a helper node, you have to write extra =if= branches to handle empty inputs and decide which node becomes the new =head=. Create a throwaway node =dummy = ListNode()= with =tail = dummy=. On each step, attach the smaller front node to =tail.next= and advance both that list and =tail=. When either list runs out, splice the leftover suffix with =tail.next = a or b= and return =dummy.next=.
 
 #+BEGIN_SRC python
-from __future__ import annotations
 from typing import List, Optional
 
-
 class ListNode:
-    def __init__(self, val: int = 0, nxt: Optional[ListNode] = None) -> None:
-        self.val = val
-        self.next = nxt
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
 
-
-def build_list(values: List[int]) -> Optional[ListNode]:
-    dummy = ListNode()
-    tail = dummy
-    for value in values:
-        tail.next = ListNode(value)
-        tail = tail.next
-    return dummy.next
-
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
 
 def to_list(head: Optional[ListNode]) -> List[int]:
     out: List[int] = []
-    curr = head
-    while curr is not None:
-        out.append(curr.val)
-        curr = curr.next
+    while head is not None:
+        out.append(head.val)
+        head = head.next
     return out
 
-
-def remove_all(head: Optional[ListNode], target: int) -> Optional[ListNode]:
-    dummy = ListNode(0, head)
-    curr = dummy
-    while curr.next is not None:
-        if curr.next.val == target:
-            curr.next = curr.next.next
+def merge_two_lists(a: Optional[ListNode], b: Optional[ListNode]) -> Optional[ListNode]:
+    dummy = ListNode()
+    tail = dummy
+    while a is not None and b is not None:
+        if a.val <= b.val:
+            tail.next, a = a, a.next
         else:
-            curr = curr.next
+            tail.next, b = b, b.next
+        tail = tail.next
+    tail.next = a if a is not None else b
     return dummy.next
 
-
-for sample, target in [
-    ([], 1),
-    ([1], 1),
-    ([2], 1),
-    ([1, 2], 1),
-    ([2, 1], 1),
-    ([1, 2, 1, 3], 1),
-    ([2, 1, 1, 3], 1),
-    ([7, 7, 7], 7),
-    ([1, 2, 3], 9),
-]:
-    result = remove_all(build_list(sample), target)
-    print(f"remove {target} from {sample} -> {to_list(result)}")
+print("merged:", to_list(merge_two_lists(from_list([1, 2, 4]), from_list([1, 3, 4]))))
+print("empty:", to_list(merge_two_lists(None, from_list([0]))))
 #+END_SRC
 
 #+RESULTS:
-: remove 1 from [] -> []
-: remove 1 from [1] -> []
-: remove 1 from [2] -> [2]
-: remove 1 from [1, 2] -> [2]
-: remove 1 from [2, 1] -> [2]
-: remove 1 from [1, 2, 1, 3] -> [2, 3]
-: remove 1 from [2, 1, 1, 3] -> [2, 3]
-: remove 7 from [7, 7, 7] -> []
-: remove 9 from [1, 2, 3] -> [1, 2, 3]
+: merged: [1, 1, 2, 3, 4, 4]
+: empty: [0]
 
-** How to explain pointer rewiring out loud
-
-When you introduce a dummy node in an interview, say something like this: "I am going to put a dummy sentinel node in front of =head= so that the first real node has a predecessor just like every other node. That way I do not need a separate branch if the head gets removed or moved, I only advance =curr= in the =else= branch so consecutive targets are not skipped, and I return =dummy.next= at the end." Short, calm, and it immediately signals strong engineering habits.
-
-* Reversing a linked list: iterative and recursive
-
-Reversing a singly linked list is the building block behind palindrome checks, k-group reversals, and list reordering. If you can write it cold and trace every pointer without hesitating, half of all linked list problems get much easier.
-
-** The three-pointer dance
-
-To flip a node's arrow backward without losing the rest of the list, you need three pointers:
-
-- =prev= holds the head of the already-reversed prefix (starts at =None=).
-- =curr= holds the node whose arrow we are about to flip (starts at =head=).
-- =nxt= temporarily saves =curr.next= before we overwrite it.
-
-At the top of every iteration, our invariant is simple: =prev= is the head of the reversed left side, and =curr= is the head of the untouched right side.
-
-#+BEGIN_SRC diagram
-Start:
-  prev = None     curr = [1] -> [2] -> [3] -> None
-
-Step 1 (save nxt=[2], flip [1].next=None, advance prev=[1], curr=[2]):
-  None <- [1]     [2] -> [3] -> None
-           ^       ^
-          prev    curr
-
-Step 2 (save nxt=[3], flip [2].next=[1], advance prev=[2], curr=[3]):
-  None <- [1] <- [2]     [3] -> None
-                  ^       ^
-                 prev    curr
-
-Step 3 (save nxt=None, flip [3].next=[2], advance prev=[3], curr=None):
-  None <- [1] <- [2] <- [3]     None
-                         ^       ^
-                        prev    curr (stop, return prev)
-#+END_SRC
-
-** Recursive reversal and its stack cost
-
-The recursive version trusts a smaller subproblem: ask the recursion to reverse everything from =head.next= onward, returning =new_head=. Once that returns, =head.next= is now the *tail* of the reversed suffix. Point ~head.next.next = head~ to attach =head= to that tail, and then sever ~head.next = None~ so you do not create a two-node cycle.
-
-Both versions run in O(n) time, because every node's pointer flips once. The difference is space: iterative reversal uses O(1) extra space, while recursive reversal uses O(n) call-stack frames and will hit Python's default recursion limit around 1,000 nodes. Always prefer iterative reversal in interviews unless recursion is specifically requested.
-
+#+NAME: ex-ll-merge-two
+#+EXERCISE: Merge Two Sorted Linked Lists
+#+CHECK: PASS: 4/4
 #+BEGIN_SRC python
-from __future__ import annotations
 from typing import List, Optional
 
-
 class ListNode:
-    def __init__(self, val: int = 0, nxt: Optional[ListNode] = None) -> None:
-        self.val = val
-        self.next = nxt
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
 
-
-def build_list(values: List[int]) -> Optional[ListNode]:
-    dummy = ListNode()
-    tail = dummy
-    for value in values:
-        tail.next = ListNode(value)
-        tail = tail.next
-    return dummy.next
-
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
 
 def to_list(head: Optional[ListNode]) -> List[int]:
     out: List[int] = []
-    curr = head
-    while curr is not None:
-        out.append(curr.val)
-        curr = curr.next
+    while head is not None:
+        out.append(head.val); head = head.next
     return out
 
-
-def reverse_iterative(head: Optional[ListNode]) -> Optional[ListNode]:
-    prev: Optional[ListNode] = None
-    curr = head
-    while curr is not None:
-        nxt = curr.next
-        curr.next = prev
-        prev = curr
-        curr = nxt
-    return prev
-
-
-def reverse_recursive(head: Optional[ListNode]) -> Optional[ListNode]:
-    if head is None or head.next is None:
-        return head
-    new_head = reverse_recursive(head.next)
-    head.next.next = head
-    head.next = None
-    return new_head
-
-
-for sample in [[], [42], [1, 2], [1, 2, 3], [1, 2, 3, 4], [2, 1, 2]]:
-    it = to_list(reverse_iterative(build_list(sample)))
-    rc = to_list(reverse_recursive(build_list(sample)))
-    print(f"{sample} -> iter={it}, rec={rc}")
-#+END_SRC
-
-#+RESULTS:
-: [] -> iter=[], rec=[]
-: [42] -> iter=[42], rec=[42]
-: [1, 2] -> iter=[2, 1], rec=[2, 1]
-: [1, 2, 3] -> iter=[3, 2, 1], rec=[3, 2, 1]
-: [1, 2, 3, 4] -> iter=[4, 3, 2, 1], rec=[4, 3, 2, 1]
-: [2, 1, 2] -> iter=[2, 1, 2], rec=[2, 1, 2]
-
-** Spoken script for reversal
-
-While typing the loop, narrate the order of operations: "Before I overwrite =curr.next=, I save it in =nxt=. Then I point =curr.next= backward to =prev=, and slide both =prev= and =curr= one step forward. When =curr= reaches =None=, =prev= is the new head." Saying the save step first proves to the interviewer you will not drop the tail.
-
-* Reversing nodes in k-groups
-
-Reversing nodes in groups of =k= (leaving any leftover tail of fewer than =k= nodes untouched) has a scary reputation as a Hard problem. It stops being scary the moment you stop trying to do everything at once and break each group into three calm steps anchored by =group_prev= (the node immediately before the current group).
-
-- Find the =kth= node starting from =group_prev=. If fewer than =k= nodes remain, stop immediately and return =dummy.next=.
-- Reverse the sublist from ~first = group_prev.next~ through =kth=. Initialize ~prev = group_next~ (where ~group_next = kth.next~) before the reversal loop. That single trick automatically stitches the new tail of the reversed group onto =group_next=, including when =group_next= is =None= on an exact multiple of =k=.
-- Reconnect the front boundary with ~group_prev.next = kth~, then advance ~group_prev = first~ because =first= is now the last node of the reversed group and sits right before the next group.
-
-#+BEGIN_SRC diagram
-Before reversing group [1, 2, 3] with k = 3:
-
-  group_prev   first         kth    group_next
-      |          |            |         |
-      v          v            v         v
-   [dummy] -> [1] -> [2] -> [3] -----> [4] -> [5] -> None
-
-After reversing [1..3] (with prev initialized to group_next = [4]):
-
-  group_prev   kth          first   group_next
-      |         |             |         |
-      v         v             v         v
-   [dummy] -> [3] -> [2] -> [1] -----> [4] -> [5] -> None
-                              ^
-                         new group_prev
-#+END_SRC
-
-Look at how clean that diagram is. Because =prev= started at =group_next=, node =[1]= already points to =[4]= the instant the inner loop finishes. Only one pointer outside the group needs rewiring: ~group_prev.next = kth~.
-
-#+BEGIN_SRC python
-from __future__ import annotations
-from typing import List, Optional
-
-
-class ListNode:
-    def __init__(self, val: int = 0, nxt: Optional[ListNode] = None) -> None:
-        self.val = val
-        self.next = nxt
-
-
-def build_list(values: List[int]) -> Optional[ListNode]:
-    dummy = ListNode()
-    tail = dummy
-    for value in values:
-        tail.next = ListNode(value)
-        tail = tail.next
-    return dummy.next
-
-
-def to_list(head: Optional[ListNode]) -> List[int]:
-    out: List[int] = []
-    curr = head
-    while curr is not None:
-        out.append(curr.val)
-        curr = curr.next
-    return out
-
-
-def get_kth(start: ListNode, k: int) -> Optional[ListNode]:
-    curr: Optional[ListNode] = start
-    while curr is not None and k > 0:
-        curr = curr.next
-        k -= 1
-    return curr
-
-
-def reverse_k_group(head: Optional[ListNode], k: int) -> Optional[ListNode]:
-    if k <= 1 or head is None:
-        return head
-    dummy = ListNode(0, head)
-    group_prev = dummy
-
-    while True:
-        kth = get_kth(group_prev, k)
-        if kth is None:
-            break
-        group_next = kth.next
-
-        # Reverse [first .. kth] and connect its tail directly to group_next.
-        first = group_prev.next
-        prev: Optional[ListNode] = group_next
-        curr = first
-        while curr is not group_next:
-            assert curr is not None
-            nxt = curr.next
-            curr.next = prev
-            prev = curr
-            curr = nxt
-
-        # Stitch the reversed group back onto group_prev and advance.
-        group_prev.next = kth
-        assert first is not None
-        group_prev = first
-
-    return dummy.next
-
-
-for sample, k in [
-    ([], 2),
-    ([1], 2),
-    ([1, 2], 2),
-    ([1, 2, 3, 4], 2),
-    ([1, 2, 3, 4, 5], 2),
-    ([1, 2, 3, 4, 5], 3),
-    ([1, 2, 3, 4, 5], 1),
-    ([1, 2, 3, 4, 5], 6),
-    ([1, 1, 2, 2], 2),
-]:
-    res = to_list(reverse_k_group(build_list(sample), k))
-    print(f"sample={sample}, k={k} -> {res}")
-#+END_SRC
-
-#+RESULTS:
-: sample=[], k=2 -> []
-: sample=[1], k=2 -> [1]
-: sample=[1, 2], k=2 -> [2, 1]
-: sample=[1, 2, 3, 4], k=2 -> [2, 1, 4, 3]
-: sample=[1, 2, 3, 4, 5], k=2 -> [2, 1, 4, 3, 5]
-: sample=[1, 2, 3, 4, 5], k=3 -> [3, 2, 1, 4, 5]
-: sample=[1, 2, 3, 4, 5], k=1 -> [1, 2, 3, 4, 5]
-: sample=[1, 2, 3, 4, 5], k=6 -> [1, 2, 3, 4, 5]
-: sample=[1, 1, 2, 2], k=2 -> [1, 1, 2, 2]
-
-Every node is visited at most twice (once by =get_kth= and once by the reversal loop), so total time is O(n) and extra space is O(1).
-
-** How to explain k-group rewiring out loud
-
-Before coding, frame the three steps: "I will track =group_prev=, the node right before each chunk. First, I walk =k= steps to find =kth=; if I hit =None=, fewer than =k= nodes are left so I am done. Second, I reverse the chunk in place with =prev= initialized to =kth.next=, which automatically hooks the chunk's new tail onto the rest of the list. Third, I point =group_prev.next= to =kth= and move =group_prev= to the old first node." That narrative makes a Hard problem sound effortless.
-
-* Floyd's tortoise and hare: cycle detection and entry
-
-Suppose a linked list's tail accidentally points back to an earlier node, creating a loop. A hash set of visited nodes detects the cycle in O(n) time and O(n) space, but Floyd's algorithm does it in O(1) space using two pointers: =slow= advances 1 step per tick and =fast= advances 2 steps per tick.
-
-Why must they meet if there is a cycle? Once both pointers are inside the loop, imagine watching from the =slow= pointer's perspective. Every tick, =fast= closes the gap behind =slow= by exactly 1 node. Because the distance shrinks by 1 each step (never by 2), =fast= can never hop over =slow=. Within at most =C= ticks after =slow= enters the cycle, they collide.
-
-** The distance proof for cycle entry
-
-Finding *where* the cycle begins feels like magic until you draw three distances on the loop:
-
-- =D= is the distance from =head= to the cycle entry =E= (with =D >= 0=).
-- =m= is the offset from =E= forward along the cycle to the meeting point =M= (with =0 <= m < C=).
-- =C= is the total number of nodes in the cycle (with =C >= 1=).
-
-#+BEGIN_SRC diagram
-               D steps            m steps
-  head ---------------------> E ----------> M (slow is fast)
-                              ^             |
-                              |             |
-                              |   C - m     |
-                              +<------------+
-                              (cycle length C)
-#+END_SRC
-
-Now count the steps =S= that =slow= took before colliding with =fast= at =M=:
-
-- =slow= enters the cycle after =D= steps and meets =fast= within at most one full lap, so ~S = D + q * C + m~ where =q= is 0 whenever ~m > 0~ (and =q= is 1 when ~D = 0~ and ~m = 0~, because the loop takes =C= steps before colliding back at =head=).
-- =fast= moved twice as fast, so =fast= walked =2 * S= steps.
-- Because both runners stand on the exact same node =M=, the extra distance =fast= covered must be a positive multiple of the cycle length: ~2 * S - S = S = k * C~ for some integer ~k >= 1~.
-
-Substituting ~S = D + q * C + m~ into ~S = k * C~ gives ~D + m = (k - q) * C~, where ~k - q >= 0~:
-
-- If ~m = 0~, then =M= is already the cycle entry =E= and =D= is a multiple of =C=. Resetting ~slow = head~ and stepping both by 1 for =D= steps (0 steps when ~D = 0~, such as a one-node self-loop) keeps =fast= looping back to =E= right as =slow= arrives at =E=.
-- If ~m > 0~, then ~k - q >= 1~, so ~D = (k - q - 1) * C + (C - m)~. Walking =D= steps from =head= lands =slow= at =E=. Walking =D= steps from =M= first travels =C - m= steps to finish the current lap at =E=, then makes =k - q - 1= full laps and lands right back at =E=.
-
-In both cases, resetting ~slow = head~, keeping ~fast = M~, and stepping *both* pointers by 1 is guaranteed to collide at the exact cycle entry =E= after =D= steps.
-
-#+BEGIN_SRC python
-from __future__ import annotations
-from typing import List, Optional, Tuple
-
-
-class ListNode:
-    def __init__(self, val: int = 0, nxt: Optional[ListNode] = None) -> None:
-        self.val = val
-        self.next = nxt
-
-
-def build_with_cycle(
-    values: List[int], entry_index: int
-) -> Tuple[Optional[ListNode], Optional[ListNode]]:
-    if not values:
-        return None, None
-    nodes = [ListNode(v) for v in values]
-    for i in range(len(nodes) - 1):
-        nodes[i].next = nodes[i + 1]
-    expected_entry: Optional[ListNode] = None
-    if 0 <= entry_index < len(nodes):
-        nodes[-1].next = nodes[entry_index]
-        expected_entry = nodes[entry_index]
-    return nodes[0], expected_entry
-
-
-def detect_cycle_entry(head: Optional[ListNode]) -> Optional[ListNode]:
-    slow = head
-    fast = head
-    while fast is not None and fast.next is not None:
-        assert slow is not None
-        slow = slow.next
-        fast = fast.next.next
-        if slow is fast:
-            break
-    else:
-        return None
-
-    slow = head
-    while slow is not fast:
-        assert slow is not None and fast is not None
-        slow = slow.next
-        fast = fast.next
-    return slow
-
-
-for vals, idx in [
-    ([], -1),
-    ([99], -1),
-    ([99], 0),
-    ([1, 2], -1),
-    ([1, 2], 0),
-    ([1, 2], 1),
-    ([3, 2, 0, -4], 1),
-    ([10, 20, 30], 0),
-    ([1, 1, 1, 1], 2),
-]:
-    head, expected = build_with_cycle(vals, idx)
-    found = detect_cycle_entry(head)
-    label = "None" if found is None else str(found.val)
-    print(f"vals={vals}, pos={idx} -> entry={label}, exact_node={found is expected}")
-#+END_SRC
-
-#+RESULTS:
-: vals=[], pos=-1 -> entry=None, exact_node=True
-: vals=[99], pos=-1 -> entry=None, exact_node=True
-: vals=[99], pos=0 -> entry=99, exact_node=True
-: vals=[1, 2], pos=-1 -> entry=None, exact_node=True
-: vals=[1, 2], pos=0 -> entry=1, exact_node=True
-: vals=[1, 2], pos=1 -> entry=2, exact_node=True
-: vals=[3, 2, 0, -4], pos=1 -> entry=2, exact_node=True
-: vals=[10, 20, 30], pos=0 -> entry=10, exact_node=True
-: vals=[1, 1, 1, 1], pos=2 -> entry=1, exact_node=True
-
-Notice the =is= identity comparison (=slow is fast=) rather than value equality (~slow.val == fast.val~). The =[1, 1, 1, 1]= test proves why: every node holds the exact same integer, yet =detect_cycle_entry= still returns the exact entry node object.
-
-** Spoken script for Floyd's proof
-
-If an interviewer asks *why* resetting ~slow = head~ works, say: "Let =D= be the distance from head to the cycle entry, =m= the offset from entry to the meeting point, and =C= the cycle length. When they collide, =fast= has walked twice as far as =slow=, so the total steps =S= walked by =slow= must be a multiple of =C=. That means =D + m= is also a multiple of =C=. So walking =D= steps from head reaches the entry, and walking =D= steps from the meeting point completes the remaining =C - m= arc plus a whole number of full laps, landing on the exact same entry node." That thirty-second proof wins interviews.
-
-* Merging sorted lists and merge sort on linked lists
-
-Arrays usually prefer quicksort or Timsort because random access is cheap and cache locality dominates. Linked lists are the opposite: you cannot jump to the middle by index, and swapping elements by index is painful. Merge sort is the natural fit for linked lists because splitting takes a single slow and fast scan and merging two sorted lists rewires existing pointers with zero new node allocations.
-
-** Merging two sorted lists
-
-With a dummy head and a =tail= cursor, merging two sorted lists is a tight loop: compare ~left.val <= right.val~, attach the smaller node to =tail.next=, advance that list and =tail=. Using ~<=~ instead of ~<~ breaks ties in favor of =left=, which keeps linked-list merge sort *stable* when duplicate values appear. When either list runs out, attach the entire remaining chain in O(1) with ~tail.next = left if left is not None else right~.
-
-** First middle vs second middle and the two-node trap
-
-Even-length lists have *two* middle nodes, and picking the wrong initialization for =fast= is one of the most common linked list bugs:
-
-- Second middle (~slow = head~, ~fast = head~): on =[1, 2, 3, 4]=, =slow= lands on =[3]=. This is what "return the middle node" problems (like LeetCode 876) ask for.
-- First middle (~slow = head~, ~fast = head.next~): on =[1, 2, 3, 4]=, =slow= lands on =[2]=. This is what you *must* use whenever you split a list in half by cutting ~slow.next = None~.
-
-Why does second middle crash merge sort? On a two-node list =[1] -> [2] -> None=, starting ~fast = head~ advances =slow= to =[2]= and =fast= to =None=. Cutting after =slow= produces left =[1, 2]= and right =[]=. The left half did not shrink, so =sort_list= recurses forever and hits =RecursionError=. Starting ~fast = head.next~ fixes it in one token: =fast.next= is already =None=, so =slow= stays on =[1]= and the list splits cleanly into =[1]= and =[2]=.
-
-#+BEGIN_SRC diagram
-4-node list (first middle: slow=head, fast=head.next):
-  Start: [4] -> [2] -> [1] -> [3] -> None
-          s      f
-  Step:  [4] -> [2] -> [1] -> [3] -> None
-                 s             f   (fast.next is None -> stop)
-  Split: [4] -> [2] -> None   and   [1] -> [3] -> None
-
-2-node list (first middle: slow=head, fast=head.next):
-  Start: [1] -> [2] -> None
-          s      f            (fast.next is None -> stop immediately!)
-  Split: [1] -> None          and   [2] -> None
-#+END_SRC
-
-Top-down merge sort runs in O(n log n) time and O(log n) call-stack space.
-
-#+BEGIN_SRC python
-from __future__ import annotations
-from typing import List, Optional
-
-
-class ListNode:
-    def __init__(self, val: int = 0, nxt: Optional[ListNode] = None) -> None:
-        self.val = val
-        self.next = nxt
-
-
-def build_list(values: List[int]) -> Optional[ListNode]:
-    dummy = ListNode()
-    tail = dummy
-    for value in values:
-        tail.next = ListNode(value)
-        tail = tail.next
-    return dummy.next
-
-
-def to_list(head: Optional[ListNode]) -> List[int]:
-    out: List[int] = []
-    curr = head
-    while curr is not None:
-        out.append(curr.val)
-        curr = curr.next
-    return out
-
-
-def merge_two_lists(
-    left: Optional[ListNode], right: Optional[ListNode]
-) -> Optional[ListNode]:
-    dummy = ListNode()
-    tail = dummy
-    while left is not None and right is not None:
-        if left.val <= right.val:
-            tail.next = left
-            left = left.next
-        else:
-            tail.next = right
-            right = right.next
-        tail = tail.next
-    tail.next = left if left is not None else right
-    return dummy.next
-
-
-def sort_list(head: Optional[ListNode]) -> Optional[ListNode]:
-    if head is None or head.next is None:
-        return head
-
-    slow = head
-    fast = head.next
-    while fast is not None and fast.next is not None:
-        assert slow is not None
-        slow = slow.next
-        fast = fast.next.next
-
-    assert slow is not None
-    right_head = slow.next
-    slow.next = None
-
-    left_sorted = sort_list(head)
-    right_sorted = sort_list(right_head)
-    return merge_two_lists(left_sorted, right_sorted)
-
-
-for left_vals, right_vals in [
-    ([], []),
-    ([], [1, 3]),
-    ([1, 2, 4], [1, 3, 4]),
-]:
-    merged = to_list(merge_two_lists(build_list(left_vals), build_list(right_vals)))
-    print(f"merge {left_vals} + {right_vals} -> {merged}")
-
-for sample in [[], [5], [2, 1], [4, 2, 1, 3], [-1, 5, 3, 4, 0], [3, 1, 2, 1]]:
-    print(f"sort  {sample} -> {to_list(sort_list(build_list(sample)))}")
-#+END_SRC
-
-#+RESULTS:
-: merge [] + [] -> []
-: merge [] + [1, 3] -> [1, 3]
-: merge [1, 2, 4] + [1, 3, 4] -> [1, 1, 2, 3, 4, 4]
-: sort  [] -> []
-: sort  [5] -> [5]
-: sort  [2, 1] -> [1, 2]
-: sort  [4, 2, 1, 3] -> [1, 2, 3, 4]
-: sort  [-1, 5, 3, 4, 0] -> [-1, 0, 3, 4, 5]
-: sort  [3, 1, 2, 1] -> [1, 1, 2, 3]
-
-* Copy list with random pointer
-
-Each node now carries two pointers: =next= (the normal chain) and =random= (pointing to *any* node in the list, including itself, or =None=). Your job is to return a deep copy where none of the new nodes point to any original node.
-
-Why does a naive single pass fail? When you are cloning node =A=, =A.random= might point forward to node =C=, which does not exist yet! You need a way to resolve every original node to its clone.
-
-** Version 1: hash map from old node to new node
-
-This is the clearest O(n) time, O(n) extra space solution, and it is what you should propose first in an interview:
-
-- Pass 1: walk the original list and map ~old_to_new[curr] = RandomNode(curr.val)~. Pre-seed ~old_to_new = {None: None}~ so =None= pointers need no =if= checks.
-- Pass 2: walk again and set ~old_to_new[curr].next = old_to_new[curr.next]~ and ~old_to_new[curr].random = old_to_new[curr.random]~.
-
-** Version 2: O(1) extra space via interleaving
-
-If the interviewer follows up with "Can you do it without the hash map?", the trick is to use the original list itself as the lookup table! For every original node =X=, tuck its clone =X'= directly behind it at =X.next=.
-
-- Pass 1 (interleave): turn =A -> B -> C= into =A -> A' -> B -> B' -> C -> C'=.
-- Pass 2 (wire randoms): for each original node =curr=, its clone is =curr.next=. If =curr.random= is not =None=, then the clone of =curr.random= sits right at =curr.random.next=! So ~curr.next.random = curr.random.next~. This even handles self-loops (~curr.random is curr~) automatically.
-- Pass 3 (unweave): separate the alternating chain back into the original list =A -> B -> C= and the cloned list =A' -> B' -> C'=. Always restore the original list cleanly so you do not leave the caller's data structure corrupted.
-
-#+BEGIN_SRC diagram
-Pass 1 (interleave clones right after originals):
-  [A] -> [A'] -> [B] -> [B'] -> [C] -> [C'] -> None
-
-Pass 2 (copy randoms: if A.random is C, then A'.random = C.next = C'):
-  [A] -------- random --------> [C]
-   | .next                       | .next
-   v                             v
-  [A'] ------- random --------> [C']
-
-Pass 3 (unweave into two independent lists):
-  Original: [A]  -> [B]  -> [C]  -> None
-  Clone:    [A'] -> [B'] -> [C'] -> None
-#+END_SRC
-
-#+BEGIN_SRC python
-from __future__ import annotations
-from typing import Dict, List, Optional, Tuple
-
-
-class RandomNode:
-    def __init__(
-        self,
-        val: int = 0,
-        nxt: Optional[RandomNode] = None,
-        random: Optional[RandomNode] = None,
-    ) -> None:
-        self.val = val
-        self.next = nxt
-        self.random = random
-
-
-def build_random_list(
-    spec: List[Tuple[int, Optional[int]]]
-) -> Optional[RandomNode]:
-    if not spec:
-        return None
-    nodes = [RandomNode(val) for val, _ in spec]
-    for i in range(len(nodes) - 1):
-        nodes[i].next = nodes[i + 1]
-    for i, (_, rand_idx) in enumerate(spec):
-        if rand_idx is not None:
-            nodes[i].random = nodes[rand_idx]
-    return nodes[0]
-
-
-def describe_random_list(
-    head: Optional[RandomNode],
-) -> List[Tuple[int, Optional[int]]]:
-    nodes: List[RandomNode] = []
-    index_of: Dict[RandomNode, int] = {}
-    curr = head
-    while curr is not None:
-        index_of[curr] = len(nodes)
-        nodes.append(curr)
-        curr = curr.next
-    return [
-        (node.val, None if node.random is None else index_of[node.random])
-        for node in nodes
-    ]
-
-
-def collect_ids(head: Optional[RandomNode]) -> List[int]:
-    ids: List[int] = []
-    curr = head
-    while curr is not None:
-        ids.append(id(curr))
-        curr = curr.next
-    return ids
-
-
-def copy_random_list_hashmap(
-    head: Optional[RandomNode],
-) -> Optional[RandomNode]:
-    old_to_new: Dict[Optional[RandomNode], Optional[RandomNode]] = {None: None}
-    curr = head
-    while curr is not None:
-        old_to_new[curr] = RandomNode(curr.val)
-        curr = curr.next
-
-    curr = head
-    while curr is not None:
-        clone = old_to_new[curr]
-        assert clone is not None
-        clone.next = old_to_new[curr.next]
-        clone.random = old_to_new[curr.random]
-        curr = curr.next
-    return old_to_new[head]
-
-
-def copy_random_list_interleave(
-    head: Optional[RandomNode],
-) -> Optional[RandomNode]:
-    if head is None:
-        return None
-
-    # Pass 1: interleave each clone immediately after its original.
-    curr: Optional[RandomNode] = head
-    while curr is not None:
-        clone = RandomNode(curr.val, curr.next)
-        curr.next = clone
-        curr = clone.next
-
-    # Pass 2: wire clone.random using original.random.next.
-    curr = head
-    while curr is not None:
-        clone = curr.next
-        assert clone is not None
-        if curr.random is not None:
-            clone.random = curr.random.next
-        curr = clone.next
-
-    # Pass 3: unweave original and cloned lists cleanly.
-    dummy = RandomNode()
-    clone_tail = dummy
-    curr = head
-    while curr is not None:
-        clone = curr.next
-        assert clone is not None
-        nxt_orig = clone.next
-
-        clone_tail.next = clone
-        clone_tail = clone
-
-        curr.next = nxt_orig
-        curr = nxt_orig
-
-    return dummy.next
-
-
-cases: List[Tuple[str, List[Tuple[int, Optional[int]]]]] = [
-    ("empty", []),
-    ("one_none", [(5, None)]),
-    ("one_self", [(5, 0)]),
-    ("two_dups", [(1, 1), (1, 0)]),
-    ("five_mix", [(7, None), (13, 0), (11, 4), (10, 2), (1, 0)]),
+def merge_two(a: Optional[ListNode], b: Optional[ListNode]) -> Optional[ListNode]:
+    return ListNode(-999)
+
+tests = [
+    ([1, 2, 4], [1, 3, 4], [1, 1, 2, 3, 4, 4]), ([], [], []),
+    ([], [0], [0]), ([5, 6], [1, 2, 3], [1, 2, 3, 5, 6]),
 ]
-
-for name, spec in cases:
-    orig = build_random_list(spec)
-    orig_id_list = collect_ids(orig)
-    orig_id_set = set(orig_id_list)
-
-    copy_v1 = copy_random_list_hashmap(orig)
-    copy_v2 = copy_random_list_interleave(orig)
-
-    ok_v1 = (
-        describe_random_list(copy_v1) == spec
-        and orig_id_set.isdisjoint(collect_ids(copy_v1))
-    )
-    ok_v2 = (
-        describe_random_list(copy_v2) == spec
-        and orig_id_set.isdisjoint(collect_ids(copy_v2))
-    )
-    restored = describe_random_list(orig) == spec and collect_ids(orig) == orig_id_list
-    print(f"{name:8s}: hashmap_ok={ok_v1}, o1_ok={ok_v2}, orig_restored={restored}")
-#+END_SRC
-
-#+RESULTS:
-: empty   : hashmap_ok=True, o1_ok=True, orig_restored=True
-: one_none: hashmap_ok=True, o1_ok=True, orig_restored=True
-: one_self: hashmap_ok=True, o1_ok=True, orig_restored=True
-: two_dups: hashmap_ok=True, o1_ok=True, orig_restored=True
-: five_mix: hashmap_ok=True, o1_ok=True, orig_restored=True
-
-* Thinking -> Python mapping
-
-| Problem signal | Technique to reach for | Python idiom | Complexity |
-|----------------+------------------------+--------------+------------|
-| Head might be deleted or moved | Dummy sentinel node | ~dummy = ListNode(0, head)~ | O(1) space |
-| Flip arrows in place | Three-pointer dance | ~nxt = curr.next; curr.next = prev~ | O(n) time, O(1) space |
-| Reverse chunks of size =k= | Anchor =group_prev= + =get_kth= | Initialize ~prev = kth.next~ | O(n) time, O(1) space |
-| Cycle check or entry node | Floyd's tortoise and hare | =slow is fast=, reset ~slow = head~ | O(n) time, O(1) space |
-| Split list for merge sort | First-middle slow and fast | ~slow, fast = head, head.next~ | O(n log n) time, O(log n) stack |
-| Merge =k= sorted lists | Min-heap with tie-breaker | =(node.val, idx, node)= in =heapq= | O(n log k) time, O(k) space |
-| Deep copy with extra links | Hash map or interleaving | ={None: None}= or =A -> A' -> B -> B'= | O(n) time, O(n) or O(1) space |
-| O(1) recency cache (LRU) | Dict + doubly linked list | Dummy =head= and =tail= sentinels | O(1) get and put |
-| Fast pops on both ends in prod | Standard library deque | =collections.deque= | O(1) per end op |
-
-* Drill
-
-
-** Interactive check
-
-#+NAME: ex-reverse-linked-list
-#+EXERCISE: Reverse a singly linked list in-place
-#+CHECK: PASS: 5/5
-#+BEGIN_SRC python
-from typing import List, Optional
-
-
-class ListNode:
-    def __init__(self, val: int, nxt: Optional["ListNode"] = None) -> None:
-        self.val = val
-        self.next = nxt
-
-
-def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
-    # Reverse the singly linked list in-place in O(n) time and O(1) space.
-    raise NotImplementedError
-
-
-def _build(vals: List[int]) -> Optional[ListNode]:
-    dummy = ListNode(0)
-    tail = dummy
-    for v in vals:
-        tail.next = ListNode(v)
-        tail = tail.next
-    return dummy.next
-
-
-def _collect_nodes(head: Optional[ListNode]) -> List[ListNode]:
-    nodes: List[ListNode] = []
-    seen = set()
-    curr = head
-    while curr is not None:
-        if id(curr) in seen:
-            raise AssertionError("cycle detected")
-        seen.add(id(curr))
-        nodes.append(curr)
-        curr = curr.next
-    return nodes
-
-
-def _run_tests() -> None:
-    cases = [
-        [],
-        [42],
-        [1, 2],
-        [1, 2, 3, 4, 5],
-        [-3, 0, 7, 7, 2],
-    ]
+probe = merge_two(None, None)
+if probe is not None and probe.val == -999:
+    print("TODO")
+else:
     passed = 0
-    try:
-        for vals in cases:
-            head = _build(vals)
-            orig_ids = [id(n) for n in _collect_nodes(head)]
-            rev = reverse_list(head)
-            rev_nodes = _collect_nodes(rev)
-            assert [n.val for n in rev_nodes] == list(reversed(vals))
-            assert [id(n) for n in rev_nodes] == list(reversed(orig_ids))
-            passed += 1
-    except NotImplementedError:
-        print("TODO")
-        return
-    print(f"PASS: {passed}/{len(cases)}")
-
-
-if __name__ == "__main__":
-    _run_tests()
+    for xs, ys, expected in tests:
+        assert to_list(merge_two(from_list(xs), from_list(ys))) == expected
+        passed += 1
+    print(f"PASS: {passed}/{len(tests)}")
 #+END_SRC
 
 #+BEGIN_HINT
-Maintain the invariant that =prev= is the head of the already-reversed prefix and =curr= is the next unvisited node. Before setting =curr.next = prev=, save =nxt = curr.next= in a local variable so you can advance both pointers without losing the tail.
+Set =dummy = ListNode()= and =tail = dummy=, splice the smaller front node each step, attach =tail.next = a or b=, and return =dummy.next=.
 #+END_HINT
 
 #+BEGIN_SOLUTION
 #+BEGIN_SRC python
 from typing import List, Optional
 
-
 class ListNode:
-    def __init__(self, val: int, nxt: Optional["ListNode"] = None) -> None:
-        self.val = val
-        self.next = nxt
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
 
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
 
-def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
-    prev: Optional[ListNode] = None
-    curr = head
-    while curr is not None:
-        nxt = curr.next
-        curr.next = prev
-        prev = curr
-        curr = nxt
-    return prev
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
 
-
-def _build(vals: List[int]) -> Optional[ListNode]:
-    dummy = ListNode(0)
+def merge_two(a: Optional[ListNode], b: Optional[ListNode]) -> Optional[ListNode]:
+    dummy = ListNode()
     tail = dummy
-    for v in vals:
-        tail.next = ListNode(v)
+    while a is not None and b is not None:
+        if a.val <= b.val:
+            tail.next, a = a, a.next
+        else:
+            tail.next, b = b, b.next
         tail = tail.next
+    tail.next = a if a is not None else b
     return dummy.next
 
-
-def _collect_nodes(head: Optional[ListNode]) -> List[ListNode]:
-    nodes: List[ListNode] = []
-    seen = set()
-    curr = head
-    while curr is not None:
-        if id(curr) in seen:
-            raise AssertionError("cycle detected")
-        seen.add(id(curr))
-        nodes.append(curr)
-        curr = curr.next
-    return nodes
-
-
-def _run_tests() -> None:
-    cases = [
-        [],
-        [42],
-        [1, 2],
-        [1, 2, 3, 4, 5],
-        [-3, 0, 7, 7, 2],
-    ]
-    passed = 0
-    try:
-        for vals in cases:
-            head = _build(vals)
-            orig_ids = [id(n) for n in _collect_nodes(head)]
-            rev = reverse_list(head)
-            rev_nodes = _collect_nodes(rev)
-            assert [n.val for n in rev_nodes] == list(reversed(vals))
-            assert [id(n) for n in rev_nodes] == list(reversed(orig_ids))
-            passed += 1
-    except NotImplementedError:
-        print("TODO")
-        return
-    print(f"PASS: {passed}/{len(cases)}")
-
-
-if __name__ == "__main__":
-    _run_tests()
+tests = [
+    ([1, 2, 4], [1, 3, 4], [1, 1, 2, 3, 4, 4]), ([], [], []),
+    ([], [0], [0]), ([5, 6], [1, 2, 3], [1, 2, 3, 5, 6]),
+]
+passed = 0
+for xs, ys, expected in tests:
+    assert to_list(merge_two(from_list(xs), from_list(ys))) == expected
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
 #+END_SRC
 
 #+RESULTS:
-: PASS: 5/5
+: PASS: 4/4
 #+END_SOLUTION
 
-Set a timer for each problem. Draw the pointer diagram on paper before writing a single line of code, and test your solution by hand on an empty list, a one-node list, and a two-node list.
+* Iterative reversal
 
-- *Remove Nth Node From End of List (15 min)*: Given =head= and an integer =n=, remove the nth node from the end of the list in one pass using a dummy head and two pointers separated by a fixed gap of =n= nodes.
-- *Reorder List (20 min)*: Given =L0 -> L1 -> ... -> Ln=, reorder it in place to =L0 -> Ln -> L1 -> Ln-1 -> ...= by combining three primitives from this lesson: find the middle, reverse the second half, and weave the two halves together.
-- *Palindrome Linked List in O(1) Space (20 min)*: Return =True= if the values in a singly linked list read the same forward and backward without allocating an auxiliary list, and restore the original list structure before returning.
-- *Add Two Numbers (15 min)*: Two non-empty linked lists represent non-negative integers in reverse digit order. Return their sum as a new linked list, handling mismatched lengths and a final carry digit cleanly with a dummy head.
+Reverse =1 -> 2 -> 3 -> 4= in place in $O(n)$ time and $O(1)$ space (iterative reversal also avoids Python's 1,000-frame recursion limit on long lists).
 
-* Interview notes
+If you set =cur.next = prev= before saving =cur.next=, you lose the rest of the list. Always do three steps in order: save =nxt = cur.next=, flip =cur.next = prev=, then slide =prev, cur = cur, nxt=. When =cur= reaches =None=, =prev= is the new head:
 
-- Always check =while fast is not None and fast.next is not None:= before stepping ~fast = fast.next.next~. Reversing those two checks or forgetting =fast is not None= causes an =AttributeError= on even-length lists.
-- Never compare nodes by value (~slow.val == fast.val~) when you mean node identity (=slow is fast=). Two distinct nodes can share the same integer value.
-- Walk through four tiny edge cases out loud before declaring done: empty list (=None=), single node (=[1]=), two nodes (=[1, 2]=), and odd versus even length. Almost every linked list bug hides in one of those four.
-- When merging =k= sorted lists with =heapq=, push ~(node.val, counter, node)~ with a unique incrementing =counter= instead of ~(node.val, node)~. Because =ListNode= does not define =__lt__=, Python raises =TypeError= the moment two heads share the same value.
-- For an O(1) LRU cache, pair a =dict= (=key -> node=) with a doubly linked list bounded by *two* dummy sentinels (=head= and =tail=). With sentinels on both ends, removing or inserting any real node never checks for =None=.
-- When an interviewer asks for O(1) extra space on =sort_list=, mention that top-down merge sort uses O(log n) recursion stack and that true O(1) space is achieved with bottom-up iterative merge sort (merging sublists of length 1, 2, 4, 8, and so on).
-- If a problem lets you temporarily mutate the input list (like interleaving clones or reversing the second half for a palindrome check), explicitly ask whether the caller expects the input restored, and restore it cleanly if so.
-
-* Sources
-
-#+BEGIN_SRC text
-https://en.wikipedia.org/wiki/Cycle_detection
-https://docs.python.org/3/library/collections.html
-https://leetcode.com/problems/reverse-nodes-in-k-group/
-https://leetcode.com/problems/linked-list-cycle-ii/
-https://leetcode.com/problems/sort-list/
-https://leetcode.com/problems/copy-list-with-random-pointer/
+#+BEGIN_SRC diagram
+before:  None <- 1 <- 2    3 -> 4 -> None
+                      ^    ^    ^
+                    prev  cur  nxt
+after:   None <- 1 <- 2 <- 3    4 -> None
+                           ^    ^
+                         prev  cur
 #+END_SRC
+
+#+BEGIN_SRC python
+from typing import List, Optional
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
+
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
+
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
+
+def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
+    prev: Optional[ListNode] = None
+    cur = head
+    while cur is not None:
+        nxt = cur.next
+        cur.next = prev
+        prev, cur = cur, nxt
+    return prev
+
+print("reversed:", to_list(reverse_list(from_list([1, 2, 3, 4]))))
+print("empty:", to_list(reverse_list(None)))
+#+END_SRC
+
+#+RESULTS:
+: reversed: [4, 3, 2, 1]
+: empty: []
+
+#+NAME: ex-ll-reverse
+#+EXERCISE: Reverse a Singly Linked List Iteratively
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from typing import List, Optional
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
+
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
+
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
+
+def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
+    return ListNode(-999)
+
+tests = [([1, 2, 3, 4, 5], [5, 4, 3, 2, 1]), ([1, 2], [2, 1]), ([42], [42]), ([], [])]
+probe = reverse_list(None)
+if probe is not None and probe.val == -999:
+    print("TODO")
+else:
+    passed = 0
+    for xs, expected in tests:
+        assert to_list(reverse_list(from_list(xs))) == expected
+        passed += 1
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Maintain =prev, cur = None, head=. Save =nxt = cur.next=, rewire =cur.next = prev=, then shift =prev, cur = cur, nxt=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List, Optional
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
+
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
+
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
+
+def reverse_list(head: Optional[ListNode]) -> Optional[ListNode]:
+    prev: Optional[ListNode] = None
+    cur = head
+    while cur is not None:
+        nxt = cur.next
+        cur.next = prev
+        prev, cur = cur, nxt
+    return prev
+
+tests = [([1, 2, 3, 4, 5], [5, 4, 3, 2, 1]), ([1, 2], [2, 1]), ([42], [42]), ([], [])]
+passed = 0
+for xs, expected in tests:
+    assert to_list(reverse_list(from_list(xs))) == expected
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* Fast and slow pointers (Middle, Cycle Entry, Remove Nth)
+
+Three one-pass tricks that use $O(1)$ space: two pointers moving at different speeds, or with a fixed gap:
+- *Middle node:* Move =slow= by 1 and =fast= by 2 while =fast and fast.next=. When =fast= stops, =slow= sits at the middle (on even-length =[1, 2, 3, 4]=, it returns the *second* middle, =3=).
+- *Cycle entry (Floyd's algorithm):* If =slow= and =fast= meet inside a cycle, suppose the cycle starts $a$ steps from =head= and they meet $b$ steps past the entry in a cycle of length $c$. Because =fast= traveled twice as far, $2(a + b) = a + b + k c$, so $a = k c - b$. Stepping one pointer from =head= and one from the meeting point at speed 1 moves both $a$ steps and collides right at the cycle entry.
+- *Remove node $n$ from the end:* Start both =slow= and =fast= at =dummy = ListNode(0, head)=. Advance =fast= by $n$ steps, then walk both until =fast.next is None=. Now =slow= stops right before the target node (even when removing =head=), so =slow.next = slow.next.next= unlinks it cleanly.
+
+#+BEGIN_SRC python
+from typing import List, Optional
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
+
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
+
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
+
+def middle_node(head: Optional[ListNode]) -> Optional[ListNode]:
+    slow = fast = head
+    while fast is not None and fast.next is not None:
+        assert slow is not None
+        slow, fast = slow.next, fast.next.next
+    return slow
+
+def detect_cycle_entry(head: Optional[ListNode]) -> Optional[ListNode]:
+    slow = fast = head
+    while fast is not None and fast.next is not None:
+        assert slow is not None
+        slow, fast = slow.next, fast.next.next
+        if slow is fast:
+            p = head
+            while p is not slow:
+                assert p is not None and slow is not None
+                p, slow = p.next, slow.next
+            return p
+    return None
+
+def remove_nth_from_end(head: Optional[ListNode], n: int) -> Optional[ListNode]:
+    dummy = ListNode(0, head)
+    slow: Optional[ListNode] = dummy
+    fast: Optional[ListNode] = dummy
+    for _ in range(n):
+        assert fast is not None
+        fast = fast.next
+    while fast is not None and fast.next is not None:
+        assert slow is not None
+        slow, fast = slow.next, fast.next
+    assert slow is not None and slow.next is not None
+    slow.next = slow.next.next
+    return dummy.next
+
+mid = middle_node(from_list([1, 2, 3, 4]))
+print("middle:", mid.val if mid else None)
+nodes = [ListNode(i) for i in range(4)]
+for i in range(3):
+    nodes[i].next = nodes[i + 1]
+nodes[3].next = nodes[1]
+entry = detect_cycle_entry(nodes[0])
+print("cycle entry:", entry.val if entry else None)
+print("remove 2nd:", to_list(remove_nth_from_end(from_list([1, 2, 3, 4, 5]), 2)))
+#+END_SRC
+
+#+RESULTS:
+: middle: 3
+: cycle entry: 1
+: remove 2nd: [1, 2, 3, 5]
+
+#+NAME: ex-ll-remove-nth
+#+EXERCISE: Remove Nth Node From End of List
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from typing import List, Optional
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
+
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
+
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
+
+def remove_nth_from_end(head: Optional[ListNode], n: int) -> Optional[ListNode]:
+    return ListNode(-999)
+
+tests = [
+    ([1, 2, 3, 4, 5], 2, [1, 2, 3, 5]), ([1], 1, []),
+    ([1, 2], 2, [2]), ([1, 2], 1, [1]),
+]
+probe = remove_nth_from_end(from_list([1]), 1)
+if probe is not None and probe.val == -999:
+    print("TODO")
+else:
+    passed = 0
+    for xs, n, expected in tests:
+        assert to_list(remove_nth_from_end(from_list(xs), n)) == expected
+        passed += 1
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Start =slow = fast = dummy = ListNode(0, head)=, move =fast= forward =n= times, then step both until =fast.next is None= and unlink =slow.next = slow.next.next=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List, Optional
+
+class ListNode:
+    def __init__(self, val: int = 0, nxt: Optional["ListNode"] = None) -> None:
+        self.val, self.next = val, nxt
+
+def from_list(vals: List[int]) -> Optional[ListNode]:
+    head: Optional[ListNode] = None
+    for v in reversed(vals):
+        head = ListNode(v, head)
+    return head
+
+def to_list(head: Optional[ListNode]) -> List[int]:
+    out: List[int] = []
+    while head is not None:
+        out.append(head.val); head = head.next
+    return out
+
+def remove_nth_from_end(head: Optional[ListNode], n: int) -> Optional[ListNode]:
+    dummy = ListNode(0, head)
+    slow: Optional[ListNode] = dummy
+    fast: Optional[ListNode] = dummy
+    for _ in range(n):
+        assert fast is not None
+        fast = fast.next
+    while fast is not None and fast.next is not None:
+        assert slow is not None
+        slow, fast = slow.next, fast.next
+    assert slow is not None and slow.next is not None
+    slow.next = slow.next.next
+    return dummy.next
+
+tests = [
+    ([1, 2, 3, 4, 5], 2, [1, 2, 3, 5]), ([1], 1, []),
+    ([1, 2], 2, [2]), ([1, 2], 1, [1]),
+]
+passed = 0
+for xs, n, expected in tests:
+    assert to_list(remove_nth_from_end(from_list(xs), n)) == expected
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION

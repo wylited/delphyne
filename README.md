@@ -1,32 +1,26 @@
 # Python for Interviews
 
-A self-contained, executable course for relearning Python for a Jane Street
-cybersecurity loop: 17 org-mode lessons, every code block run by real CPython
-3.14 (Pyodide/WebAssembly) in the browser, no server and no network calls at
-runtime.
+A self-contained, executable Python interview course for programmers who
+already know how to code: 13 org-mode lessons built around exact API
+signatures, cross-language traps, and interleaved interactive micro-drills.
+Every code block runs in CPython (Pyodide/WebAssembly) in the browser with no
+server and no network calls at runtime.
 
 The site is built on the didact literate-programming framework from
-`../didact` (commit `12d1de6`), trimmed to one kernel: Python. The navigator
-rail carries a `Contents | Pages` switch, a side toggle, and a hide/reveal
-control (both persisted in `localStorage`); block headers keep Run prominent
-and fold reset/revert/copy into icon buttons; running panel sections collapse
-by clicking their label. Run on any block fills the panel rail with the
-Python x-ray — executed lines with hit counts, flow summary, frames,
-traceback, grouped variables, and declared-vs-observed types. The build-time
-Typst content layer typesets `$...$` math and `#+BEGIN_SRC typst :results svg`
-diagrams into the page without shipping an engine to the browser
-(`docs/typst-web.md`).
+`../didact`, trimmed to one kernel: Python. Run on any block fills the panel
+rail with the Python x-ray — executed lines with hit counts, flow summary,
+frames, traceback, grouped variables, and declared-vs-observed types.
 
 ## Run it
 
 ```sh
 pnpm install
-pnpm dev        # http://localhost:5173
-pnpm build      # static site in apps/site/dist
+pnpm dev           # http://localhost:5173
+pnpm build         # static site in apps/site/dist
 pnpm typecheck
 pnpm test
 pnpm typst:check   # compile every formula/diagram in the pages
-pnpm verify     # every Python block against local CPython + lesson lint
+pnpm verify        # every Python block against local CPython + lesson lint
 ```
 
 `pnpm dev` and `pnpm build` first run `scripts/sync-vendors.mjs`, which copies
@@ -34,50 +28,46 @@ the five Pyodide files (~13 MB) from `node_modules` into
 `apps/site/public/vendor-python/`. Those files are build inputs, not tracked.
 
 Deploying: serve `apps/site/dist` from any static host. Vite is configured with
-`base: './'`, so a subdirectory works. There is no backend; the WASM engine is
-fetched same-origin on the first Run.
+`base: './'`, so a subdirectory works.
 
-## What is here
+## Curriculum
+
+### Part 1 — Python Interview APIs
 
 | page | trains |
 |------|--------|
-| `start` | the four questions before code, one full naive→optimal ladder, a 14-day plan |
-| `python-reflexes` | container costs, string/bytes APIs, aliasing, heapq/bisect, fast parsing |
-| `complexity` | operation counting, amortization, the quadratic string builder, constraint budgets |
-| `strings-fundamentals` | counting, two pointers, anagrams, RLE, rotation, unicode |
-| `strings-patterns` | KMP, Z, Rabin-Karp, trie, Aho-Corasick, regex backtracks |
-| `bits-bytes` | masks, XOR tricks, endianness, hexdump, base64, CRC, constant-time compare |
-| `arrays-windows` | prefix sums, difference arrays, two pointers, sliding windows, Kadane, matrices |
-| `hashing` | frequency, anagram keys, prefix+hash, LRU, a HashMap from scratch, hash flooding |
-| `stacks-queues` | monotonic stacks/deques, min stack, RPN, nested parsing |
-| `linked-lists` | reversal, k-groups, Floyd, merge sort, copy-with-random |
-| `trees-heaps` | five traversals, BST validation, LCA/diameter, heaps and medians |
-| `graphs` | BFS/DFS templates, multi-source, 0-1 BFS, topo sort, union-find, Dijkstra |
-| `sorting-binary-search` | sorts by hand, Timsort keys, binary-search templates, binary search on the answer |
-| `dp` | recursion→memo→table, coin change orders, knapsack, LCS/edit distance, LIS→nlogn |
-| `security-strings` | log parsing, IP/CIDR, URL decoding, IOC matching, ReDoS, unicode, constant time |
-| `drills` | 24 timed interview problems with tested solutions |
-| `interview-playbook` | what Jane Street scores, the 45-minute script, differential testing, security-round moves |
+| `start` | how to use the course, constraint-to-Big-O table, quick warm-up drill |
+| `python-basics` | `//` vs truncation, `enumerate`/`zip`, slicing, `nums[:] = ...`, 2D aliasing, `nonlocal`, bitwise ops |
+| `strings-api` | `split`/`strip`/`join`, `find`/`replace`/`startswith`, `ord`/`chr`, `str.maketrans`/`translate`, core string patterns |
+| `collections-api` | `list.sort` vs `sorted`, `dict`/`set` ops, `defaultdict` & `Counter` traps, `deque` |
+| `heapq-bisect-itertools` | `heapq` min/max-heaps & tie-breaking, `bisect` & `first_true`, `lru_cache`, `cmp_to_key`, `accumulate`, `groupby` |
 
-Each lesson follows the same ladder: problem → naive code and its cost →
-insight → optimal code with its invariant → asserts → interview notes →
-time-boxed drills. Static ASCII diagrams carry pointer state, window bounds,
-tree layout, and DP dependency structure where prose alone is slower to read.
+### Part 2 — High-Frequency Interview Patterns
+
+| page | trains |
+|------|--------|
+| `arrays-windows` | prefix sums + hash map, two pointers, variable sliding window, interval merging |
+| `hashing` | complement lookup, canonical-key grouping, start-only set scan, LRU Cache |
+| `stacks-queues` | bracket matching, Min Stack, monotonic stack (NGE & histogram), monotonic deque |
+| `linked-lists` | dummy heads, iterative reversal, fast/slow pointers, remove nth from end |
+| `trees-heaps` | recursive vs explicit-stack DFS, level-order BFS, BST bounds, merge-k with `heapq` |
+| `graphs` | adjacency lists & grid BFS, Kahn's topo sort, Union-Find, Dijkstra with lazy deletion |
+| `dp` | `@lru_cache` to rolling 1D, Coin Change loop orders, 2D string DP, `O(n log n)` LIS |
+| `drills` | six topic-shuffled interactive drills to test cold API and pattern recall |
+
+Each Part 1 section leads with exact signatures, return values, minimal I/O,
+and false-friend traps, followed immediately by a short interactive
+`#+EXERCISE:` block. Each Part 2 section pairs a concise invariant and runnable
+solution with an immediate interactive drill.
 
 ## Authoring
 
-Read `CONTENT.md` before editing a page. It defines the supported org subset,
-the Python-block rules (fresh namespace, stdlib only, deterministic output,
-canned `#+RESULTS:` must match stdout), and the pedagogy contract.
+Read `CONTENT.md` before editing a page.
 
 ```sh
-pnpm verify                                        # lint + run every block
-python3 scripts/verify_lessons.py strings-patterns # one page
+pnpm verify                                   # lint + run every block
+python3 scripts/verify_lessons.py strings-api # one page
 ```
-
-The verifier executes every Python block in a fresh CPython and diffs stdout
-against the canned `#+RESULTS:` block. Timing blocks intentionally have no
-`#+RESULTS:`; the verifier runs them for exceptions only.
 
 Add a page: drop `<stem>.org` into `apps/site/src/pages/` and add `<stem>` to
 `PAGE_ORDER` in `apps/site/src/main.ts`.

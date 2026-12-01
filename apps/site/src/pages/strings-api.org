@@ -1,0 +1,346 @@
+#+TITLE: String API and Text Processing
+#+SUBTITLE: Every str method you actually use in interviews, with exact signatures and pitfalls
+
+Python =str= objects are immutable, so every method returns a brand-new string instead of editing in place. Below are the exact signatures, parameters, return values, and traps for every string method you need in interviews.
+
+* Splitting, stripping, and joining
+
+| Method | Return type | Semantics |
+|--------+-------------+-----------|
+| =s.split(sep=None, maxsplit=-1)= | =List[str]= | Splits on =sep=; with =sep=None=, collapses whitespace runs and strips ends |
+| =s.strip(chars=None)= | =str= | Removes any char in =chars= (or whitespace) from both ends; also =lstrip=, =rstrip= |
+| =s.removeprefix(prefix)= | =str= | Removes exact literal =prefix= once if present; also =removesuffix= (Python 3.9+) |
+| =sep.join(iterable)= | =str= | Concatenates an iterable of =str= items in $O("total length")$ |
+
+#+NAME: str-split-strip-join-demo
+#+BEGIN_SRC python
+s = "  alpha   beta\tgamma  "
+print("split():   ", s.split())
+print("split(' '):", "a  b".split(" "), "empty:", "".split(), "".split(" "))
+print("maxsplit:  ", "k=v=extra".split("=", 1))
+print("strip set: ", "abab_hi_ba".strip("ab"), "prefix:", "abab_hi_ba".removeprefix("ab"))
+print("join:      ", "-".join(["2026", "11", "30"]))
+#+END_SRC
+
+#+RESULTS:
+: split():    ['alpha', 'beta', 'gamma']
+: split(' '): ['a', '', 'b'] empty: [] ['']
+: maxsplit:   ['k', 'v=extra']
+: strip set:  _hi_ prefix: ab_hi_ba
+: join:       2026-11-30
+
+*Traps:*
+- =s.split()= and =s.split(" ")= behave differently: ="".split()= returns =[]= while ="".split(" ")= returns =[""]=, and ="a  b".split(" ")= keeps an empty token between consecutive spaces.
+- =s.strip("ab")= treats ="ab"= as a *set of characters*, stripping every leading and trailing ='a'= or ='b'=, not the substring ="ab"=. Use =removeprefix= / =removesuffix= for literal affixes.
+- Building a string in a loop with =out += ch= risks $O(n^2)$ copying; append chunks to a =list= and call ="".join(parts)= once ($O(n)$). Every item passed to =join= must already be a =str=.
+
+#+EXERCISE: Normalize whitespace and reverse words
+#+CHECK: PASS: 5/5
+#+NAME: ex-str-normalize-words
+#+BEGIN_SRC python
+def reverse_words(s: str) -> str:
+    """Collapse whitespace runs, trim ends, and return words in reverse order joined by one space."""
+    raise NotImplementedError
+
+tests = [
+    ("  the sky   is blue  ", "blue is sky the"),
+    ("hello\tworld\nnow", "now world hello"),
+    ("   ", ""), ("", ""), ("single", "single"),
+]
+try:
+    print(f"PASS: {sum(reverse_words(inp) == want for inp, want in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+=s.split()= with no arguments handles leading/trailing spaces, tabs, newlines, and empty strings in one call. Reverse the list with =reversed(...)= (from [[python-basics]]) and join with =" "=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def reverse_words(s: str) -> str:
+    """Collapse whitespace runs, trim ends, and return words in reverse order joined by one space."""
+    return " ".join(reversed(s.split()))
+
+tests = [
+    ("  the sky   is blue  ", "blue is sky the"),
+    ("hello\tworld\nnow", "now world hello"),
+    ("   ", ""), ("", ""), ("single", "single"),
+]
+print(f"PASS: {sum(reverse_words(inp) == want for inp, want in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Searching, slicing, replacing, and re.findall
+
+| Method / Op | Return type | Semantics |
+|-------------+-------------+-----------|
+| =sub in s= | =bool= | Substring membership test |
+| =s.find(sub, start=0, end=len(s))= | =int= | First index of =sub= in =s[start:end]=, or =-1= if absent |
+| =s.startswith(prefix, start, end)= | =bool= | True if =s= starts with =prefix= (or any item in a =tuple= of prefixes) |
+| =s.endswith(suffix, start, end)= | =bool= | True if =s= ends with =suffix= (or any item in a =tuple= of suffixes) |
+| =s.replace(old, new, count=-1)= | =str= | Returns a new string with up to =count= occurrences replaced |
+| =re.findall(pattern, s)= | =List[str]= | Returns all non-overlapping matches of regex =pattern= (use raw =r"..."=) |
+
+Use =re.findall= when splitting on messy punctuation or pulling numbers out of logs: =r"[a-z0-9]+"= grabs alphanumeric words and =r"-?\d+"= grabs signed integers.
+
+#+NAME: str-search-replace-demo
+#+BEGIN_SRC python
+import re
+
+text = "ababa"
+print("in:", "bab" in text, "xyz" in text)
+print("find:", text.find("aba"), text.find("aba", 1), text.find("zzz"))
+print("starts/ends:", "report.tar.gz".startswith(("rep", "doc")), "report.tar.gz".endswith((".zip", ".gz")))
+print("replace:", text.replace("a", "X"), text.replace("a", "X", 1), "orig:", text)
+print("findall words:", re.findall(r"[a-z0-9]+", "Go, go! v2?"))
+print("findall ints:", [int(x) for x in re.findall(r"-?\d+", "dx=-12, dy=45")])
+#+END_SRC
+
+#+RESULTS:
+: in: True False
+: find: 0 2 -1
+: starts/ends: True True
+: replace: XbXbX Xbaba orig: ababa
+: findall words: ['o', 'go', 'v2']
+: findall ints: [-12, 45]
+
+*Traps:*
+- Prefer =s.find(sub)= over =s.index(sub)=: =index= raises =ValueError= when missing, whereas =find= returns =-1=.
+- =s.replace(old, new)= does *not* mutate =s=; forgetting =s = s.replace(...)= silently discards the result.
+- Slicing =s[lo:hi]= allocates an $O("hi" - "lo")$ copy. Inside loops or recursion, pass index bounds =(lo, hi)= — or pass =start= / =end= directly to =find= and =startswith= — instead of slicing =s=.
+- Notice ="Go"= became =['o']= in =re.findall(r"[a-z0-9]+", ...)= because =G= is uppercase; call =s.lower()= first for case-insensitive tokenization.
+
+#+EXERCISE: Find all overlapping occurrences
+#+CHECK: PASS: 5/5
+#+NAME: ex-str-find-all
+#+BEGIN_SRC python
+from typing import List
+
+def find_all_overlapping(haystack: str, needle: str) -> List[int]:
+    """Return all start indices where needle occurs in haystack (including overlaps). Return [] if needle is empty."""
+    raise NotImplementedError
+
+tests = [
+    (("ababa", "aba"), [0, 2]), (("aaaa", "aa"), [0, 1, 2]),
+    (("abcdef", "gh"), []), (("abc", ""), []), (("", "a"), []),
+]
+try:
+    print(f"PASS: {sum(find_all_overlapping(h, n) == want for (h, n), want in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Return =[]= if =not needle=. Loop with =idx = haystack.find(needle, pos)= until =idx == -1=, append =idx=, and advance =pos = idx + 1= (not =idx + len(needle)=) so overlapping matches are kept.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List
+
+def find_all_overlapping(haystack: str, needle: str) -> List[int]:
+    """Return all start indices where needle occurs in haystack (including overlaps). Return [] if needle is empty."""
+    if not needle:
+        return []
+    out: List[int] = []
+    pos = 0
+    while True:
+        idx = haystack.find(needle, pos)
+        if idx == -1:
+            return out
+        out.append(idx)
+        pos = idx + 1
+
+tests = [
+    (("ababa", "aba"), [0, 2]), (("aaaa", "aa"), [0, 1, 2]),
+    (("abcdef", "gh"), []), (("abc", ""), []), (("", "a"), []),
+]
+print(f"PASS: {sum(find_all_overlapping(h, n) == want for (h, n), want in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Character codes, predicates, and str.maketrans
+
+| API | Return type | Semantics |
+|-----+-------------+-----------|
+| =ord(ch)= / =chr(code)= | =int= / =str= | Convert between a 1-char string and its Unicode code point |
+| =ch.isalnum()= / =ch.isalpha()= | =bool= | True if all chars are alphanumeric / alphabetic (non-empty) |
+| ="0" <= ch <= "9"= | =bool= | Strict ASCII digit check (safer than =ch.isdigit()=) |
+| =s.lower()= / =s.casefold()= | =str= | Lowercase (ASCII interviews) vs full Unicode folding (="ß".casefold() == "ss"=) |
+| =str.maketrans(...)= | =Dict[int, Optional[str]]= | Builds a translation table for =s.translate(table)= |
+| =s.translate(table)= | =str= | Applies character replacements and deletions in one C-speed pass |
+
+=str.maketrans= has three call forms:
+- *1 argument (dict):* =str.maketrans({"a": "1", "b": None})= maps each key character to a replacement string, or =None= to delete it.
+- *2 arguments (replace):* =str.maketrans("abc", "123")= maps each character in the first string 1-to-1 to the same index in the second (equal lengths required).
+- *3 arguments (replace + delete):* =str.maketrans(from_chars, to_chars, delete_chars)= replaces =from_chars= with =to_chars= and deletes every character in =delete_chars=. Passing empty strings first — =str.maketrans("", "", ",;!")= — means "replace nothing, delete every =,=, =;=, and =!=".
+
+#+NAME: str-ord-maketrans-demo
+#+BEGIN_SRC python
+print("ord/chr:", ord("a"), ord("z") - ord("a"), chr(ord("a") + 2))
+print("digit trap:", "²".isdigit(), "0" <= "²" <= "9")
+print("casefold:", "Straße".lower(), "Straße".casefold())
+
+t1 = str.maketrans({"a": "1", "b": None})
+t2 = str.maketrans("abc", "123")
+t3 = str.maketrans("", "", ",;!")
+print("1-arg:", "abba".translate(t1), "2-arg:", "cab".translate(t2), "3-arg:", "hi, wait; go!".translate(t3))
+#+END_SRC
+
+#+RESULTS:
+: ord/chr: 97 25 c
+: digit trap: True False
+: casefold: straße strasse
+: 1-arg: 11 2-arg: 312 3-arg: hi wait go
+
+*Traps:*
+- Computing =ord(ch) - ord("a")= without guarding ="a" <= ch <= "z"= produces negative indices for uppercase letters (=ord("A") - ord("a") == -32=), which silently index from the *back* of a 26-slot Python list instead of crashing.
+- ="²".isdigit()= returns =True= for Unicode superscripts; use ="0" <= ch <= "9"= when parsing ASCII integer strings.
+
+#+EXERCISE: Clean punctuation with str.maketrans
+#+CHECK: PASS: 5/5
+#+NAME: ex-str-clean-translate
+#+BEGIN_SRC python
+def clean_tokens(s: str, punct: str) -> str:
+    """Delete all characters in punct using str.maketrans/translate, lowercase, and collapse spaces."""
+    raise NotImplementedError
+
+tests = [
+    (("Hello, World!  How's it?", ",!'?"), "hello world hows it"),
+    (("a;b:c", ";:"), "abc"), (("  Keep-Hyphen, ok! ", ",!"), "keep-hyphen ok"),
+    (("!!!", "!"), ""), (("", ",."), ""),
+]
+try:
+    print(f"PASS: {sum(clean_tokens(s, p) == want for (s, p), want in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Build =table = str.maketrans("", "", punct)=, apply =s.translate(table).lower()=, then normalize whitespace with =" ".join(...split())=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def clean_tokens(s: str, punct: str) -> str:
+    """Delete all characters in punct using str.maketrans/translate, lowercase, and collapse spaces."""
+    table = str.maketrans("", "", punct)
+    return " ".join(s.translate(table).lower().split())
+
+tests = [
+    (("Hello, World!  How's it?", ",!'?"), "hello world hows it"),
+    (("a;b:c", ";:"), "abc"), (("  Keep-Hyphen, ok! ", ",!"), "keep-hyphen ok"),
+    (("!!!", "!"), ""), (("", ",."), ""),
+]
+print(f"PASS: {sum(clean_tokens(s, p) == want for (s, p), want in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Core string interview patterns
+
+Three patterns recur across almost every string screening round:
+- *Anagrams:* =collections.Counter(s)= builds a frequency map in $O(n)$ (covered in detail in [[collections-api]]), so comparing =Counter(a)= with =Counter(b)= works for any character set. For lowercase ASCII ='a'..'z'=, a 26-slot =List[int]= avoids hash overhead.
+- *Two-pointer palindrome in $O(1)$ space:* Move =left= and =right= inward while skipping non-alphanumeric chars with an *inner* =while left < right= guard so pointers never cross out of bounds on all-punctuation strings like =",.;"=.
+- *String rotation:* =b= is a rotation of =a= (like ="cdeab"= of ="abcde"=) when =b in a + a= and both have the same length, because every cyclic shift appears as a length-$n$ window inside ="abcdeabcde"=.
+
+#+NAME: str-patterns-demo
+#+BEGIN_SRC python
+from collections import Counter
+from typing import List
+
+def is_anagram_ascii(a: str, b: str) -> bool:
+    if len(a) != len(b):
+        return False
+    counts: List[int] = [0] * 26
+    base = ord("a")
+    for ch in a:
+        counts[ord(ch) - base] += 1
+    for ch in b:
+        counts[ord(ch) - base] -= 1
+    return all(c == 0 for c in counts)
+
+def is_palindrome_alnum(s: str) -> bool:
+    left, right = 0, len(s) - 1
+    while left < right:
+        while left < right and not s[left].isalnum():
+            left += 1
+        while left < right and not s[right].isalnum():
+            right -= 1
+        if s[left].lower() != s[right].lower():
+            return False
+        left += 1
+        right -= 1
+    return True
+
+def is_rotation(a: str, b: str) -> bool:
+    return len(a) == len(b) and b in (a + a)
+
+print("anagram:", Counter("listen") == Counter("silent"), is_anagram_ascii("listen", "silent"))
+print("palindrome:", is_palindrome_alnum("A man, a plan, a canal: Panama"), is_palindrome_alnum("race a car"))
+print("rotation:", is_rotation("abcde", "cdeab"), is_rotation("abc", "ab"))
+#+END_SRC
+
+#+RESULTS:
+: anagram: True True
+: palindrome: True False
+: rotation: True False
+
+*Trap:* Checking =b in (a + a)= without =len(a) == len(b)= falsely accepts shorter substrings like =a = "abc", b = "ab"=.
+
+#+EXERCISE: Valid palindrome with at most one deletion
+#+CHECK: PASS: 6/6
+#+NAME: ex-str-valid-pal-one-del
+#+BEGIN_SRC python
+def valid_palindrome_one_del(s: str) -> bool:
+    """Return True if s can become a palindrome by deleting at most one character (use index bounds, no slicing)."""
+    raise NotImplementedError
+
+tests = [("aba", True), ("abca", True), ("abc", False), ("deeee", True), ("racecarx", True), ("", True)]
+try:
+    print(f"PASS: {sum(valid_palindrome_one_del(inp) == want for inp, want in tests)}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
+#+END_SRC
+
+#+BEGIN_HINT
+Write a helper =is_pal(lo: int, hi: int) -> bool= that checks =s[lo..hi]= with two pointers without slicing. On the first mismatch =s[lo] != s[hi]=, return =is_pal(lo + 1, hi) or is_pal(lo, hi - 1)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+def valid_palindrome_one_del(s: str) -> bool:
+    """Return True if s can become a palindrome by deleting at most one character (use index bounds, no slicing)."""
+    def is_pal(lo: int, hi: int) -> bool:
+        while lo < hi:
+            if s[lo] != s[hi]:
+                return False
+            lo += 1
+            hi -= 1
+        return True
+
+    lo, hi = 0, len(s) - 1
+    while lo < hi:
+        if s[lo] != s[hi]:
+            return is_pal(lo + 1, hi) or is_pal(lo, hi - 1)
+        lo += 1
+        hi -= 1
+    return True
+
+tests = [("aba", True), ("abca", True), ("abc", False), ("deeee", True), ("racecarx", True), ("", True)]
+print(f"PASS: {sum(valid_palindrome_one_del(inp) == want for inp, want in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 6/6
+#+END_SOLUTION

@@ -1,513 +1,135 @@
-#+TITLE: Start Here: Python DSA Without the Grind
-#+SUBTITLE: Rebuilding hand-coding reflexes after vibecoding by bridging a few small building blocks
+#+TITLE: Start Here: Python for Coding Interviews
+#+SUBTITLE: API signatures, Python traps, and interleaved micro-drills for experienced programmers
 
-After months of vibecoding with AI assistants, you probably still recognize clean Python when you read it — what gets rusty is the cold-start reflex to wire primitives together by hand without autocomplete or a chat window.
+This course assumes you already program in another language and skips introductory syntax. Every page drills the exact Python standard-library APIs, cross-language traps, and high-frequency DSA patterns you need under interview time pressure.
 
-You do not need to grind 1,000 LeetCode problems or memorize rigid interview scripts to get that fluency back. Almost every classic DSA problem is just two or three small Python building blocks bridged together around one clear invariant. This course focuses on those building blocks and how they compose.
+* Course roadmap
 
-* What actually matters
+Part 1 covers the core Python APIs and language semantics that trip up C++, Java, and Go engineers. Part 2 pairs those primitives with the recurring interview patterns, starting from concrete examples rather than jargon.
 
-- Every interview solution starts as a clear brute force; optimization is just spotting the repeated work and replacing it with the right primitive from [[python-reflexes]].
-- Most $O(n^2) -> O(n)$ leaps need at most two standard-library containers and one loop invariant that stays true on every step.
-- Verify the speedup against input constraints before coding using the growth rules in [[complexity]], then reuse the same reflex across [[hashing]] and [[arrays-windows]].
+| Part | Page | Focus |
+|------+------+-------|
+| 1 | [[python-basics]] | Division, modulo, iteration idioms, slicing, aliasing, closures, bitwise |
+| 1 | [[strings-api]] | =str= splitting, searching, =re.findall=, =ord=/=chr=, =str.maketrans=, string patterns |
+| 1 | [[collections-api]] | =list=, =dict=, =set=, =deque=, =Counter=, =defaultdict= |
+| 1 | [[heapq-bisect-itertools]] | Min/max heaps, binary search with =bisect=, =functools=, =itertools= |
+| 2 | [[arrays-windows]] | Prefix sums, two pointers, sliding windows, interval merging |
+| 2 | [[hashing]] | Complement lookup, anagram grouping, consecutive runs, LRU cache |
+| 2 | [[stacks-queues]] | Bracket matching, Min Stack, monotonic stacks, sliding window max |
+| 2 | [[linked-lists]] | Dummy heads, in-place reversal, fast/slow pointers |
+| 2 | [[trees-heaps]] | DFS/BFS traversals, BST bounds, merging k sorted lists |
+| 2 | [[graphs]] | Grid BFS, topological sort, union-find, Dijkstra |
+| 2 | [[dp]] | Top-down =@lru_cache= to bottom-up tables, Coin Change, LCS, LIS |
+| 2 | [[drills]] | Six topic-shuffled drills to test cold recall |
 
-#+CAPTION: The three-step bridge from a brute-force baseline to an optimal interview solution.
-#+BEGIN_SRC typst :results svg
-#import "@preview/cetz:0.5.2": canvas
-#set page(margin: 12pt)
-#set text(size: 9pt)
+* Constraint-to-Big-O budget
 
-#let teal = rgb("#1A9988")
-#let teal-bg = rgb("#F2F8F6")
-#let rust = rgb("#B3402E")
-#let rust-bg = rgb("#FDF3F1")
-#let muted = luma(130)
+Read the input constraint $n$ before writing code. Python runs roughly $10^6$ to $10^7$ simple loop steps per second in an interview harness, so $n$ tells you immediately which complexity class you need.
 
-#let box-inset-x = 9pt
-#let box-h = 70pt
-#let gap = 40pt
-#let titles = ("Brute force", "Bottleneck", "2 Primitives + 1 Invariant", "Target")
-#let subs = ([$O(n^2)$ baseline], [repeated scan], [stdlib tools + loop rule], [$O(n)$ / $O(n log n)$])
-#let subfills = (rust, muted, teal, teal)
-#let fills = (rust-bg, white, teal-bg, teal-bg)
-#let strokes = ((rust, 0.9pt), (muted, 0.9pt), (teal, 0.9pt), (teal, 1.2pt))
-#let widths = (78pt, 78pt, 108pt, 78pt)
+| Input size $n$ | Target Big-O | Typical Python tool |
+|----------------+--------------+---------------------|
+| $n <= 12$ | $O(n!)$ | Backtracking, =itertools.permutations= |
+| $n <= 20$ | $O(2^n)$ or $O(n dot 2^n)$ | Bitmask DP, subset recursion |
+| $n <= 400$ | $O(n^3)$ | Floyd-Warshall, interval DP |
+| $n <= 3,000$ | $O(n^2)$ | Nested loops, 2D DP table |
+| $n <= 2 times 10^5$ | $O(n log n)$ | =list.sort=, =heapq=, =bisect= |
+| $n <= 10^6$ | $O(n)$ | =dict=, =set=, =deque=, two pointers |
+| $n >= 10^9$ | $O(log n)$ or $O(1)$ | Binary search on answer, math, bit ops |
 
-#let content-w = (i) => widths.at(i) - 2 * box-inset-x
-#let title-text = (i) => block(width: content-w(i))[
-  #set par(leading: 0.55em)
-  *#titles.at(i)*
-]
-#context {
-  let title-h = range(4)
-    .map(i => measure(title-text(i)).height)
-    .fold(0pt, (a, b) => calc.max(a, b))
-  let bodies = range(4).map(i => grid(
-    columns: 1,
-    rows: (title-h, auto),
-    row-gutter: 4pt,
-    grid.cell(align: center + bottom, title-text(i)),
-    grid.cell(block(
-      width: content-w(i),
-      align(center, text(size: 8pt, fill: subfills.at(i))[#subs.at(i)]),
-    )),
-  ))
+* Five cross-language traps to watch from day one
 
-  canvas({
-    import "@preview/cetz:0.5.2": draw
-    import draw: *
-    let mid = box-h / 2
-    let xs = ()
-    let x = 0pt
-    for w in widths {
-      xs.push(x)
-      x += w + gap
-    }
-    for i in range(4) {
-      let x0 = xs.at(i)
-      let w = widths.at(i)
-      rect(
-        (x0, mid - box-h / 2), (x0 + w, mid + box-h / 2),
-        fill: fills.at(i),
-        stroke: (paint: strokes.at(i).at(0), thickness: strokes.at(i).at(1)),
-      )
-      content((x0 + w / 2, mid), bodies.at(i))
-      if i < 3 {
-        line(
-          (x0 + w, mid), (x0 + w + gap, mid),
-          mark: (end: ">"),
-          stroke: (paint: muted, thickness: 0.9pt),
-        )
-        content(
-          (x0 + w + gap / 2, mid + 11pt),
-          text(size: 8pt, fill: if i == 0 { muted } else { teal })[#(
-            ("profile", "replace", "drops to").at(i)
-          )],
-        )
-      }
-    }
-  })
-}
-#+END_SRC
+| C++ / Java habit | Python reality | Where covered |
+|------------------+----------------+---------------|
+| =-7 / 2 == -3= | =-7 // 2 == -4= (floors toward $-infinity$) | [[python-basics]] |
+| =grid = new int[r][c]= | =[[0] * c] * r= points every row at the same list | [[python-basics]] |
+| =s += ch= in a loop | Immutable =str= copies; collect in =list= + ="".join= | [[strings-api]] |
+| C++ =std::priority_queue= (max-heap) | =heapq= is min-heap only; negate keys for max-heap | [[heapq-bisect-itertools]] |
+| =queue.pop(0)= on array | =list.pop(0)= is $O(n)$; use =collections.deque.popleft()= | [[collections-api]] |
 
-* How to use this refresher
+* How every page works
 
-Every Python block in this site runs in its own fresh interpreter with standard library imports only.
+- Every Python block is standalone and runnable in place.
+- Part 1 sections follow one loop: exact signature and return value, minimal I/O covering every call form, the trap from C++/Java, and an immediate micro-drill.
+- Part 2 sections start with a tiny concrete example and walk through it by hand before showing code and an exercise.
+- Exercise starter blocks print =TODO= until you replace the stub (=raise NotImplementedError=, =return None=, or =pass=) with your solution and hit =PASS: N/N=.
 
-- *Predict before you run:* Guess the output and how the runtime scales when =n= doubles before hitting Run.
-- *Type from memory once:* After reading a building block, close the page and write the 15-line core from scratch. That single cold-start rep does more than reading five solutions.
-- *Watch doubling ratios, not milliseconds:* When =n= doubles, =O(n)= grows by roughly =2x= and =O(n^2)= grows by roughly =4x=, regardless of your hardware.
-
-Try the warm-up block below and predict the two lines it prints before running it.
-
-#+NAME: warmup-namespace
+#+NAME: start-smoke-check
 #+BEGIN_SRC python
-from collections import Counter
+from typing import Dict, List
 
-word = "interview"
-counts = Counter(word)
-unique_chars = [ch for ch in word if counts[ch] == 1]
+nums: List[int] = [2, 7, 11, 15]
+target = 9
+seen: Dict[int, int] = {}
+pair = (-1, -1)
+for i, x in enumerate(nums):
+    need = target - x
+    if need in seen:
+        pair = (seen[need], i)
+        break
+    seen[x] = i
 
-print("counts:", dict(counts))
-print("unique in order:", unique_chars)
+print(pair)
 #+END_SRC
 
 #+RESULTS:
-: counts: {'i': 2, 'n': 1, 't': 1, 'e': 2, 'r': 1, 'v': 1, 'w': 1}
-: unique in order: ['n', 't', 'r', 'v', 'w']
+: (0, 1)
 
-Since Python 3.7, =dict= (and =Counter=) preserves insertion order as a language guarantee. Knowing small guarantees like that lets you write clean, short Python instead of fighting the language.
+* Warm-up drill
 
-* The building-block bridge
+Before jumping into [[python-basics]], verify the exercise workflow with a 30-second hash-set scan.
 
-Instead of memorizing hundreds of problem names, learn how a handful of Python primitives bridge together to unlock whole families of problems:
-
-| Building blocks you combine | Problem family it unlocks | Where to sharpen it |
-|---+---+---|
-| =dict= + =deque= | Streaming queries, sliding-window rate limits, lazy eviction | =start=, =stacks-queues= |
-| Prefix sum + =dict= | Subarray sum targets, zero-sum ranges, divisibility counts | =arrays-windows=, =hashing= |
-| Two pointers + =Counter= | Variable sliding windows, minimum window substring, deduplication | =arrays-windows=, =strings-patterns= |
-| Monotonic =stack= or =deque= | Next greater element, histogram area, sliding-window max | =stacks-queues= |
-| =sorted()= + sweep or two pointers | Interval merging, meeting rooms, pair/triplet sums | =sorting-binary-search= |
-| Binary search + =feasible(mid)= | Minimum capacity, kth smallest, rotated arrays | =sorting-binary-search= |
-| =deque= + =visited= set | Shortest path in unweighted graphs/grids, topological sort | =trees-heaps=, =graphs= |
-| =heapq= + lazy deletion | Top-k, streaming median, Dijkstra shortest paths | =trees-heaps=, =graphs= |
-| 1D/2D table + recurrence | Coin change, edit distance, LIS, knapsack | =dp= |
-
-Whenever a problem looks unfamiliar, ask: *what is the naive bottleneck, and which two building blocks eliminate it?*
-
-* Worked ladder: one problem, three bridges
-
-Let us take one simple problem and watch how changing the constraint bridges from a naive loop to =Counter= to a streaming =dict= + =deque=.
-
-*Problem:* Given a string =s=, return the first character that appears exactly once, or =None= if every character repeats. For example, ="swiss"= returns ="w"=, and ="aabb"= returns =None=.
-
-** Level 1: Naive =s.count= inside a loop
-
-#+NAME: first-unique-naive
-#+BEGIN_SRC python
-from typing import Optional
-
-
-def first_unique_naive(s: str) -> Optional[str]:
-    for ch in s:
-        if s.count(ch) == 1:
-            return ch
-    return None
-
-
-tests = [
-    ("", None),
-    ("a", "a"),
-    ("aabb", None),
-    ("aabbc", "c"),
-    ("swiss", "w"),
-]
-for text, expected in tests:
-    got = first_unique_naive(text)
-    assert got == expected, (text, got, expected)
-    print(f"{text!r:8} -> {got!r}")
-#+END_SRC
-
-#+RESULTS:
-: ''       -> None
-: 'a'      -> 'a'
-: 'aabb'   -> None
-: 'aabbc'  -> 'c'
-: 'swiss'  -> 'w'
-
-*Complexity:* =O(n^2)= time, =O(1)= extra space. Because =s.count= runs in C, this feels fast at ~n = 500~ and stalls completely at ~n = 200_000~.
-
-** Level 2: Bridge to =Counter= (insertion-order =dict=)
-
-Pay one linear pass up front to count everything. Because =Counter= preserves insertion order in Python 3.7+, looping over =counts.items()= visits at most =k= distinct characters instead of re-scanning all =n=.
-
-#+NAME: first-unique-counter
-#+BEGIN_SRC python
-from collections import Counter
-from typing import Optional
-
-
-def first_unique_counter(s: str) -> Optional[str]:
-    counts = Counter(s)
-    for ch, freq in counts.items():
-        if freq == 1:
-            return ch
-    return None
-
-
-tests = [
-    ("", None),
-    ("a", "a"),
-    ("aabb", None),
-    ("aabbc", "c"),
-    ("swiss", "w"),
-]
-for text, expected in tests:
-    got = first_unique_counter(text)
-    assert got == expected, (text, got, expected)
-    print(f"{text!r:8} -> {got!r}")
-#+END_SRC
-
-#+RESULTS:
-: ''       -> None
-: 'a'      -> 'a'
-: 'aabb'   -> None
-: 'aabbc'  -> 'c'
-: 'swiss'  -> 'w'
-
-*Complexity:* =O(n)= time, =O(k)= extra space where =k= is the number of distinct characters.
-
-** Level 3: Bridge =dict= + =deque= for a live stream
-
-Now suppose characters arrive one by one and you must answer "first unique so far?" in =O(1)= after every character without storing the whole stream. Pair two tiny primitives:
-
-- =counts=: =dict= mapping each seen character to its running count.
-- =candidates=: =collections.deque= holding characters in arrival order, appended only the first time a character is seen.
-
-*The invariant:* After each =add(ch)=, pop from the left while =counts[candidates[0]] > 1=. That guarantees =candidates[0]= is always the earliest character whose count is still 1 (or the deque is empty).
-
-#+BEGIN_SRC diagram
-  step | ch  | counts                   | candidates (after cleanup) | front
-  -----+-----+--------------------------+----------------------------+------
-    1  | 's' | {s:1}                    | ['s']                      | 's'
-    2  | 'w' | {s:1, w:1}               | ['s', 'w']                 | 's'
-    3  | 'i' | {s:1, w:1, i:1}          | ['s', 'w', 'i']            | 's'
-    4  | 's' | {s:2, w:1, i:1}          | ['w', 'i']  (popped 's')   | 'w'
-    5  | 's' | {s:3, w:1, i:1}          | ['w', 'i']                 | 'w'
-#+END_SRC
-
-*Complexity:* Amortized =O(1)= per =add(ch)= (each distinct character enters and leaves =candidates= at most once), =O(1)= per =current()=, =O(n)= total time, and =O(k)= extra space.
-
-#+NAME: first-unique-stream
-#+BEGIN_SRC python
-from collections import deque
-from typing import Deque, Dict, Iterable, List, Optional
-
-
-class FirstUniqueStream:
-    def __init__(self) -> None:
-        self.counts: Dict[str, int] = {}
-        self.candidates: Deque[str] = deque()
-
-    def add(self, ch: str) -> None:
-        new_count = self.counts.get(ch, 0) + 1
-        self.counts[ch] = new_count
-        if new_count == 1:
-            self.candidates.append(ch)
-        while self.candidates and self.counts[self.candidates[0]] > 1:
-            self.candidates.popleft()
-
-    def current(self) -> Optional[str]:
-        return self.candidates[0] if self.candidates else None
-
-
-def first_unique_stream(chars: Iterable[str]) -> Optional[str]:
-    tracker = FirstUniqueStream()
-    for ch in chars:
-        tracker.add(ch)
-    return tracker.current()
-
-
-def trace_stream(chars: Iterable[str]) -> List[Optional[str]]:
-    tracker = FirstUniqueStream()
-    out: List[Optional[str]] = []
-    for ch in chars:
-        tracker.add(ch)
-        out.append(tracker.current())
-    return out
-
-
-print("online trace for 'swiss':", trace_stream("swiss"))
-print("cascade pop for 'abccba':", trace_stream("abccba"))
-
-for text, expected in [("", None), ("a", "a"), ("aabb", None), ("aabbc", "c")]:
-    got = first_unique_stream(text)
-    assert got == expected, (text, got, expected)
-    print(f"{text!r:8} -> {got!r}")
-#+END_SRC
-
-#+RESULTS:
-: online trace for 'swiss': ['s', 's', 's', 'w', 'w']
-: cascade pop for 'abccba': ['a', 'a', 'a', 'a', 'a', None]
-: ''       -> None
-: 'a'      -> 'a'
-: 'aabb'   -> None
-: 'aabbc'  -> 'c'
-
-** Benchmark: watch the doubling ratios expose Big-O
-
-Run this on worst-case strings of exact length =n= where every character repeats until the final ="z"=. Doubling =n= pushes =naive= toward =4x= (=O(n^2)=), while =counter= and =stream= stay near =2x= (=O(n)=).
-
-#+NAME: benchmark-first-unique
-#+BEGIN_SRC python
-import time
-from collections import Counter, deque
-from typing import Callable, Deque, Dict, Optional
-
-
-def first_unique_naive(s: str) -> Optional[str]:
-    for ch in s:
-        if s.count(ch) == 1:
-            return ch
-    return None
-
-
-def first_unique_counter(s: str) -> Optional[str]:
-    counts = Counter(s)
-    for ch, freq in counts.items():
-        if freq == 1:
-            return ch
-    return None
-
-
-def first_unique_stream(s: str) -> Optional[str]:
-    counts: Dict[str, int] = {}
-    candidates: Deque[str] = deque()
-    for ch in s:
-        new_count = counts.get(ch, 0) + 1
-        counts[ch] = new_count
-        if new_count == 1:
-            candidates.append(ch)
-        while candidates and counts[candidates[0]] > 1:
-            candidates.popleft()
-    return candidates[0] if candidates else None
-
-
-def time_fn(fn: Callable[[str], Optional[str]], s: str, repeats: int = 3) -> float:
-    assert fn(s) == "z"
-    best = float("inf")
-    for _ in range(repeats):
-        t0 = time.perf_counter()
-        fn(s)
-        dt = time.perf_counter() - t0
-        if dt < best:
-            best = dt
-    return best
-
-
-sizes = [1000, 2000, 4000]
-for name, fn in [
-    ("naive O(n^2)", first_unique_naive),
-    ("counter O(n)", first_unique_counter),
-    ("stream O(n)", first_unique_stream),
-]:
-    prev = None
-    print(f"--- {name} ---")
-    for n in sizes:
-        # Worst case of exact length n: every char repeats except the final 'z'.
-        s = ("ab" * (n // 2))[:-1] + "z"
-        assert len(s) == n
-        dt = time_fn(fn, s)
-        ratio = f"{dt / prev:.2f}x" if prev is not None else "  -  "
-        print(f"n={n:5d}  time={dt * 1000:7.3f} ms  ratio={ratio}")
-        prev = dt
-#+END_SRC
-
-* Read the target Big-O straight from =n=
-
-Pure Python runs roughly =10^7= simple loop operations per second. Under a 1-second budget, =n= tells you which algorithm family to reach for right away:
-
-| Max input size =n= | Target Big-O | Typical building blocks |
-|--------------------+--------------+-------------------------|
-| ~n <= 10~ | =O(n!)= | Permutations, ordering search |
-| ~n <= 20~ | =O(2^n)= | Backtracking, subsets, bitmask DP |
-| ~n <= 200~ | =O(n^3)= | Floyd-Warshall, 3D DP, triplet loops |
-| ~n <= 2_000~ | =O(n^2)= | Nested loops, 2D DP |
-| ~n <= 200_000~ | =O(n * log n)= or =O(n)= | Sorting, =heapq=, =bisect=, two pointers, =dict= / =set= |
-| ~n >= 10^9~ or stream | =O(log n)= or =O(1)= per item | Binary search on answer, math, =deque= streaming |
-
-Built-ins written in C (=Counter=, =sum=, ="".join=, =list.sort=, =set= lookups) run 10x to 50x faster per element than Python =for= loops, but they never rescue a bad Big-O at large =n=. Get the Big-O right first, then use built-ins for clean code and free speed.
-
-* A minimal 3-step learning loop
-
-Skip the rigid bootcamp schedules. Move at your own pace through three short loops:
-
-#+BEGIN_SRC diagram
-+-------------------+   +-------------------+   +---------------------+
-| 1. Wake up Python |-->| 2. Learn the core |-->| 3. Bridge them in   |
-|  reflexes & costs |   |   building blocks |   |  short timed drills |
-+-------------------+   +-------------------+   +---------------------+
-#+END_SRC
-
-- *Phase 1 — Python reflexes:* Read =python-reflexes= and =complexity=. Get comfortable again with =deque=, =Counter=, =defaultdict=, =heapq=, =bisect=, and spotting hidden =O(n^2)= traps like =list.pop(0)= or =x in list=.
-- *Phase 2 — Core building blocks:* Pick whichever topic feels rusty (=strings-fundamentals=, =arrays-windows=, =hashing=, =stacks-queues=, =linked-lists=, =trees-heaps=, =graphs=, =sorting-binary-search=, =dp=, =bits-bytes=, =security-strings=). For each page, focus on the invariant and re-type one core template from memory.
-- *Phase 3 — Bridge, do not spam:* Use =drills= (24 classic problems) and =interview-playbook= (invariants, differential testing, calm debugging) to practice combining two primitives cleanly on a 15 to 25 minute clock.
-
-** Track why you got stuck, not how many problems you solved
-
-Five bug categories explain almost every miss when coming back from vibecoding:
-
-| Bug category | Symptom | Quick fix |
-|--------------+---------+-----------|
-| Off-by-one or empty input | Fails on =[]= or 1 item | Write 4 edge cases before coding the loop |
-| Fuzzy invariant | Works on sample 1, breaks on sample 2 | Write one sentence stating what your pointer/map guarantees |
-| Hidden =O(n^2)= in Python | Correct output, times out at large =n= | Swap =list.pop(0)=, =x in list=, =s[1:]=, or aliased ~s = s + ch~ for =deque=, =set=, indices, or ="".join= |
-| Mutating while iterating | Skipped items or =RuntimeError= | Build a new container or iterate over a copy |
-| Misread return contract | Returns =-1= instead of =None= | Check empty/no-match return value before typing |
-
-Note on string concatenation: CPython sometimes makes unaliased ~s += ch~ look linear via a refcount-1 optimization, but it is fragile and not guaranteed by the language spec. Accumulate in a list and finish with ="".join(parts)=.
-
-* Quick 3-question self-check
-
-Answer these in your head before jumping in. Any hesitation points straight to the best page to open first:
-
-| Question | Sharp answer | If rusty, open |
-|----------+--------------+----------------|
-| Why does =list.pop(0)= in a loop blow up at ~n = 100_000~? | Each pop shifts =O(n)= pointers left, making the loop =O(n^2)=; use =deque.popleft()= | =python-reflexes=, =complexity= |
-| With ~n <= 200_000~ integers, how do you find pairs summing to =target=? | =O(n)= pass with a =set= or =dict= of seen values | =hashing=, =arrays-windows= |
-| "Find the minimum ship capacity to deliver packages in =d= days" with ~capacity <= 10^9~. What pattern? | Binary search on the monotonic answer space in =O(n * log(max_cap))= | =sorting-binary-search= |
-
-* Four short warm-up drills
-
-
-** Interactive check
-
+#+EXERCISE: First character to repeat
+#+CHECK: PASS: 5/5
 #+NAME: ex-start-first-repeat
-#+EXERCISE: First repeating character in one pass
-#+CHECK: PASS: 6/6
 #+BEGIN_SRC python
-import sys
-from typing import Optional
+from typing import Optional, Set
 
 def first_repeat(s: str) -> Optional[str]:
-    # TODO: return the character whose second occurrence appears earliest,
-    # or None if all characters are unique.
-    return NotImplemented
-
-if first_repeat("abca") is NotImplemented:
-    print("TODO")
-    sys.exit(0)
+    """Return the first character whose second occurrence appears earliest, or None."""
+    raise NotImplementedError
 
 tests = [
-    ("abca", "a"),
-    ("abcb", "b"),
-    ("abba", "b"),
-    ("aa", "a"),
+    ("abccbaacz", "c"),
+    ("abcdd", "d"),
     ("abcdef", None),
     ("", None),
+    ("aa", "a"),
 ]
-passed = 0
-for s, expected in tests:
-    got = first_repeat(s)
-    assert got == expected, f"first_repeat({s!r}) = {got!r}, expected {expected!r}"
-    passed += 1
-print(f"PASS: {passed}/{len(tests)}")
+try:
+    passed = sum(first_repeat(inp) == want for inp, want in tests)
+    print(f"PASS: {passed}/{len(tests)}")
+except NotImplementedError:
+    print("TODO")
 #+END_SRC
 
 #+BEGIN_HINT
-Maintain a =set= named =seen= with the invariant that it holds every character strictly before the current index. The first character already in =seen= is guaranteed to have the earliest second occurrence.
+Walk =s= left to right and record characters you have already seen in a =set=. The first character already in =seen= has the earliest second occurrence.
 #+END_HINT
 
 #+BEGIN_SOLUTION
 #+BEGIN_SRC python
-import sys
-from typing import Optional
+from typing import Optional, Set
 
 def first_repeat(s: str) -> Optional[str]:
-    seen = set()
+    """Return the first character whose second occurrence appears earliest, or None."""
+    seen: Set[str] = set()
     for ch in s:
         if ch in seen:
             return ch
         seen.add(ch)
     return None
 
-if first_repeat("abca") is NotImplemented:
-    print("TODO")
-    sys.exit(0)
-
 tests = [
-    ("abca", "a"),
-    ("abcb", "b"),
-    ("abba", "b"),
-    ("aa", "a"),
+    ("abccbaacz", "c"),
+    ("abcdd", "d"),
     ("abcdef", None),
     ("", None),
+    ("aa", "a"),
 ]
-passed = 0
-for s, expected in tests:
-    got = first_repeat(s)
-    assert got == expected, f"first_repeat({s!r}) = {got!r}, expected {expected!r}"
-    passed += 1
+passed = sum(first_repeat(inp) == want for inp, want in tests)
 print(f"PASS: {passed}/{len(tests)}")
 #+END_SRC
 
 #+RESULTS:
-: PASS: 6/6
+: PASS: 5/5
 #+END_SOLUTION
-
-Try these without autocomplete to wake up your hand-coding reflexes:
-
-- *10 min — First repeating character:* Return the first character whose *second* occurrence appears earliest (="abcb"= -> ="b"=, ="abc"= -> =None=). Ask whether you need counts or just a =set=.
-- *12 min — Valid anagram:* Return =True= if =t= is a permutation of =s=. Check ~len(s) != len(t)~ first, then =Counter=.
-- *15 min — Top k frequent words:* Return the =k= most frequent words (tie-break alphabetically) from =n= words with =m= distinct words. Compare =sorted()= in =O(m * log m)= against =heapq.nsmallest= in =O(m * log k)=.
-- *18 min — Online first unique integer:* Build =FirstUnique(nums)= with =show_first_unique()= in =O(1)= and =add(value)= in amortized =O(1)= using =dict= + =deque=.
-
-* Sources
-
-#+BEGIN_SRC text
-https://docs.python.org/3/library/collections.html
-https://docs.python.org/3/library/time.html
-https://wiki.python.org/moin/TimeComplexity
-https://wiki.python.org/moin/PythonSpeed
-#+END_SRC

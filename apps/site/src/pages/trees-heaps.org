@@ -1,1483 +1,384 @@
-#+TITLE: Trees and Heaps: Recursion, Traversals, and Priority Queues
-#+SUBTITLE: The five traversals, BST invariants, LCA, diameter, max path sum, serialization, tries, and heap patterns
+#+TITLE: Trees, Recursion, and Heaps
+#+SUBTITLE: DFS vs explicit stacks, level-order BFS, BST bounds, and heap-driven merges
 
-Trees and heaps show up in almost every coding interview loop because they test two core habits of strong engineers. Trees test whether you can reason cleanly about recursive structure without losing your place in the call stack. Heaps test whether you can maintain partial order incrementally instead of paying to re-sort everything from scratch.
+Tree and heap problems test whether you pass state cleanly up or down recursion, drain one BFS level at a time, and keep heap tuples comparable using =deque= and =heapq= from Part 1.
 
-Work through this lesson in order. Every pattern pairs an invariant with an ASCII picture, a standalone Python implementation tested on tricky edge cases, and a short spoken script you can adapt out loud with your interviewer.
+* Tree DFS: recursive vs explicit stack
 
-* What actually matters
+Suppose you have a tree with root =1=, left child =2= (children =4= and =5=), and right child =3=, and want either its *diameter* (longest path in edges between any two nodes — here =4 -> 2 -> 1 -> 3=, length =3=) or a preorder traversal on a tree up to $n = 10^4$ nodes.
 
-- *A Python =heapq= min-heap is just a plain 0-indexed =list=:* index arithmetic (=left = 2i + 1=, =right = 2i + 2=, =parent = (i - 1) // 2=) gives $O(1)$ root peeks at =heap[0]=, $O(log n)$ pushes/pops, and $O(n)$ in-place =heapq.heapify= without allocating node objects like [[linked-lists]].
-- *Top-K queries use a size-=k= min-heap, not a full sort:* keeping the =k= largest elements seen so far means =heap[0]= is always the kth largest boundary, dropping time from $O(n log n)$ to $O(n log k)$ and space to $O(k)$.
-- *Negate keys for max-heaps and attach tie-breakers for tuples:* when storing =(priority, payload)= pairs (such as Dijkstra in [[graphs]]), ensure the second tuple element is comparable or insert a monotonic counter so Python never compares unorderable objects.
+For diameter, the longest path through a node equals =left_height + right_height= (where =None= has height =0= and a leaf has height =1=, so the two node-counts sum to the exact edge count). Write a postorder helper =height(node)= that returns =1 + max(lh, rh)= upward while updating =best = max(best, lh + rh)=. Because =best= is an outer scalar reassigned inside =height=, Python requires =nonlocal best= (otherwise it raises =UnboundLocalError=).
 
-#+CAPTION: Binary min-heap tree and its exact 0-indexed Python list layout with parent/child index arithmetic.
-#+BEGIN_SRC typst :results svg
-#set page(margin: 12pt)
-#set text(size: 9pt)
-#import "@preview/fletcher:0.5.8" as fletcher: diagram, node, edge
-#import "@preview/cetz:0.5.2": canvas, draw
-
-#align(left)[*1. Complete binary min-heap tree (node value and index = i)*]
-#v(4pt)
-#diagram(
-  spacing: (10mm, 9mm),
-  node-stroke: 1pt + luma(130),
-  edge-stroke: 1pt + luma(130),
-
-  node((3, 0), [*2*\ #text(size: 8pt, fill: rgb("#1A9988"))[i=0]], name: <t0>, shape: fletcher.shapes.circle, fill: rgb("#F2F8F6"), stroke: 1.4pt + rgb("#1A9988"), inset: 5pt),
-  node((1.5, 1), [*5*\ #text(size: 8pt, fill: rgb("#B3402E"))[i=1]], name: <t1>, shape: fletcher.shapes.circle, fill: rgb("#FDF3F1"), stroke: 1.4pt + rgb("#B3402E"), inset: 5pt),
-  node((4.5, 1), [*4*\ #text(size: 8pt, fill: luma(130))[i=2]], name: <t2>, shape: fletcher.shapes.circle, fill: white, stroke: 1pt + luma(130), inset: 5pt),
-  node((0.75, 2), [*9*\ #text(size: 8pt, fill: rgb("#1A9988"))[i=3]], name: <t3>, shape: fletcher.shapes.circle, fill: rgb("#F2F8F6"), stroke: 1.2pt + rgb("#1A9988"), inset: 5pt),
-  node((2.25, 2), [*7*\ #text(size: 8pt, fill: rgb("#1A9988"))[i=4]], name: <t4>, shape: fletcher.shapes.circle, fill: rgb("#F2F8F6"), stroke: 1.2pt + rgb("#1A9988"), inset: 5pt),
-  node((3.75, 2), [*8*\ #text(size: 8pt, fill: luma(130))[i=5]], name: <t5>, shape: fletcher.shapes.circle, fill: white, stroke: 1pt + luma(130), inset: 5pt),
-  node((5.25, 2), [*6*\ #text(size: 8pt, fill: luma(130))[i=6]], name: <t6>, shape: fletcher.shapes.circle, fill: white, stroke: 1pt + luma(130), inset: 5pt),
-
-  edge(<t0>, <t1>, "->", stroke: 1.2pt + rgb("#B3402E")),
-  edge(<t0>, <t2>, "->", stroke: 1pt + luma(130)),
-  edge(<t1>, <t3>, "->", stroke: 1.2pt + rgb("#1A9988")),
-  edge(<t1>, <t4>, "->", stroke: 1.2pt + rgb("#1A9988")),
-  edge(<t2>, <t5>, "->", stroke: 1pt + luma(130)),
-  edge(<t2>, <t6>, "->", stroke: 1pt + luma(130)),
-)
-
-#v(4pt)
-#align(left)[*2. Backing 0-indexed Python #raw("list") layout*]
-#v(4pt)
-#let accent = rgb("#1A9988")
-#let accent-fill = rgb("#F2F8F6")
-#let emphasis = rgb("#B3402E")
-#let emphasis-fill = rgb("#FDF3F1")
-
-#canvas(length: 1pt, {
-  import draw: *
-  let bw = 32
-  let bh = 26
-  let pitch = 50
-  let x0(k) = k * pitch
-  let cx(k) = x0(k) + bw / 2
-  let top = bh
-
-  // curve from p0 up and over to p2 with quadratic control c, arrow tip at p2
-  let arc(p0, p2, c, color) = {
-    let dx = p2.at(0) - c.at(0)
-    let dy = p2.at(1) - c.at(1)
-    let d = calc.sqrt(dx * dx + dy * dy)
-    let ux = dx / d
-    let uy = dy / d
-    let back(p, t) = (p.at(0) - ux * t, p.at(1) - uy * t)
-    bezier(p0, back(p2, 5.5), c, stroke: 1.2pt + color)
-    let b = back(p2, 6)
-    let h = 2.25
-    line(
-      p2,
-      (b.at(0) - uy * h, b.at(1) + ux * h),
-      (b.at(0) + uy * h, b.at(1) - ux * h),
-      close: true, fill: color, stroke: none,
-    )
-  }
-
-  let boxes = (
-    (value: "2", fill: accent-fill, stroke: 1.4pt + accent),
-    (value: "5", fill: emphasis-fill, stroke: 1.4pt + emphasis),
-    (value: "4", fill: white, stroke: 1pt + luma(130)),
-    (value: "9", fill: accent-fill, stroke: 1.2pt + accent),
-    (value: "7", fill: accent-fill, stroke: 1.2pt + accent),
-    (value: "8", fill: white, stroke: 1pt + luma(130)),
-    (value: "6", fill: white, stroke: 1pt + luma(130)),
-  )
-  for (k, b) in boxes.enumerate() {
-    rect((x0(k), 0), (x0(k) + bw, bh), radius: 3pt, fill: b.fill, stroke: b.stroke)
-    content((cx(k), bh / 2), text(size: 9pt, weight: "bold")[#b.value])
-    let idx-fill = if k == 1 { emphasis } else if k in (3, 4) { accent } else { luma(130) }
-    let idx-weight = if k in (1, 3, 4) { "bold" } else { "regular" }
-    content((cx(k), -11), text(size: 8pt, weight: idx-weight, fill: idx-fill)[#str(k)])
-  }
-
-  // parent: i=1 -> i=0
-  arc((cx(1) - 10, top), (cx(0), top), (36, 34), emphasis)
-  // left child: i=1 -> i=3
-  arc((cx(1) + 10, top), (cx(3), top), (120, 58), accent)
-  // right child: i=1 -> i=4
-  arc((cx(1) - 10, top), (cx(4), top), (141, 82), accent)
-
-  content((46, 65), text(font: "DejaVu Sans Mono", size: 8pt, fill: emphasis)[#("parent=(i-1)//2")])
-  content((110, 65), text(font: "DejaVu Sans Mono", size: 8pt, fill: accent)[#("left=2i+1")])
-  content((164, 65), text(font: "DejaVu Sans Mono", size: 8pt, fill: accent)[#("right=2i+2")])
-})
-#+END_SRC
-
-* Thinking in tree recursion
-
-The fastest way to stall on a tree problem is trying to trace five levels of recursion in your head. Nobody scales past two or three frames mentally. Instead, *trust the recursive leap of faith* by defining a crisp contract for a single node.
-
-For almost any binary tree recursion, answer exactly three questions:
-
-- What is the base case when =node is None=?
-- Assuming the recursive calls on =node.left= and =node.right= already return the right answers for those subtrees, what do those two return values represent?
-- How do you combine =left_ans=, =right_ans=, and =node.val= into the answer for =node=?
-
-** The TreeNode contract and complexity
-
-Every binary tree node holds a value and two optional child pointers. When you visit each node once and do =O(1)= work per node, the time complexity is =O(n)=. The space complexity is =O(h)= for the recursion call stack, where =h= is the height of the tree.
-
-Always state both shapes of ~h~ in an interview: for a balanced tree, ~h = O(log n)~; for a skewed chain where every node has only one child, ~h = O(n)~. Note the node-count convention for height used throughout this lesson: an empty tree has height ~0~, and a single leaf node has height ~1~.
-
-#+BEGIN_SRC diagram
-Balanced tree: h = O(log n)          Skewed tree: h = O(n)
-
-          (4)                           (1)
-         /   \                            \
-       (2)   (6)                          (2)
-       / \   / \                            \
-     (1) (3)(5) (7)                         (3)
-                                              \
-  height = 3, stack depth <= 3                (4)
-                                           height = 4, stack depth <= 4
-#+END_SRC
-
-Let's put the three-question contract into practice with =max_depth=, =count_nodes=, and =sum_values=, verifying empty, single-node, all-negative, balanced, and skewed trees.
-
-#+BEGIN_SRC python
-from collections import deque
-from typing import List, Optional
-
-
-class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
-
-def build_tree(values: List[Optional[int]]) -> Optional[TreeNode]:
-    """Build a binary tree from a level-order list (None marks missing nodes)."""
-    if not values or values[0] is None:
-        return None
-    root = TreeNode(values[0])
-    queue = deque([root])
-    idx = 1
-    while queue and idx < len(values):
-        node = queue.popleft()
-        if idx < len(values) and values[idx] is not None:
-            node.left = TreeNode(values[idx])
-            queue.append(node.left)
-        idx += 1
-        if idx < len(values) and values[idx] is not None:
-            node.right = TreeNode(values[idx])
-            queue.append(node.right)
-        idx += 1
-    return root
-
-
-def max_depth(node: Optional[TreeNode]) -> int:
-    if node is None:
-        return 0
-    return 1 + max(max_depth(node.left), max_depth(node.right))
-
-
-def count_nodes(node: Optional[TreeNode]) -> int:
-    if node is None:
-        return 0
-    return 1 + count_nodes(node.left) + count_nodes(node.right)
-
-
-def sum_values(node: Optional[TreeNode]) -> int:
-    if node is None:
-        return 0
-    return node.val + sum_values(node.left) + sum_values(node.right)
-
-
-cases = [
-    ("empty", None),
-    ("single", TreeNode(42)),
-    ("all-neg", build_tree([-5, -10, -2])),
-    ("balanced", build_tree([4, 2, 6, 1, 3, 5, 7])),
-    ("skewed", TreeNode(1, None, TreeNode(2, None, TreeNode(3, None, TreeNode(4))))),
-]
-for name, tree in cases:
-    print(f"{name:8s} -> depth:{max_depth(tree)} count:{count_nodes(tree)} sum:{sum_values(tree)}")
-#+END_SRC
-
-#+RESULTS:
-: empty    -> depth:0 count:0 sum:0
-: single   -> depth:1 count:1 sum:42
-: all-neg  -> depth:2 count:3 sum:-17
-: balanced -> depth:3 count:7 sum:28
-: skewed   -> depth:4 count:4 sum:10
-
-** How to explain tree recursion out loud
-
-*Say it out loud:* "I'll solve this recursively by defining what the function returns for any subtree rooted at =node=. For an empty subtree, it returns zero. Assuming the left and right calls return the correct values for their subtrees, I combine them at =node= in constant time. Every node is visited once, so runtime is =O(n)=, and call-stack space is =O(h)=, which is =O(log n)= if balanced and =O(n)= in the worst-case skewed tree."
-
-* The five traversals
-
-Almost every tree algorithm is a traversal in disguise. There are three depth-first search (DFS) orders and two breadth-first search (BFS) orders you should be able to write from muscle memory.
-
-The three DFS orders walk the exact same edges in the exact same sequence. The only difference is *when* you record =node.val=:
-
-- *Preorder (root, left, right):* visit the node before its children. Useful for copying or serializing a tree.
-- *Inorder (left, root, right):* visit the node between its children. On a binary search tree, inorder produces values in *sorted ascending order*.
-- *Postorder (left, right, root):* visit the node after both children finish. Useful whenever a parent depends on child results, such as height, diameter, or safe LCA existence checks.
-- *Level-order BFS:* visit layer by layer using ~collections.deque~. Runs in ~O(n)~ time and ~O(w)~ space, where ~w~ is the maximum level width (up to ~n / 2 = O(n)~ on the bottom level of a full tree).
-- *Zigzag level-order:* same BFS queue, alternating left-to-right and right-to-left on each depth.
-
-** One tree, five outputs
-
-Study this seven-node BST and compare all five traversal outputs side by side. Notice how inorder recovers the sorted sequence =1, 2, 3, 4, 5, 6, 7=.
-
-#+BEGIN_SRC diagram
-             (4)                 Preorder  : [4, 2, 1, 3, 6, 5, 7]
-            /   \                Inorder   : [1, 2, 3, 4, 5, 6, 7] (sorted!)
-          (2)   (6)              Postorder : [1, 3, 2, 5, 7, 6, 4]
-          / \   / \              Level BFS : [[4], [2, 6], [1, 3, 5, 7]]
-        (1) (3)(5) (7)           Zigzag    : [[4], [6, 2], [1, 3, 5, 7]]
-#+END_SRC
-
-** Recursive DFS traversals
-
-Recursive DFS takes five lines per traversal. Passing an accumulator list avoids creating and concatenating intermediate lists at every node, keeping the total runtime =O(n)= instead of =O(n^2)= on skewed trees, with =O(h)= call-stack space.
+When a tree can be a skewed chain deeper than Python's default 1,000-frame recursion limit, switch to an explicit =list= stack: push =node.right= *before* =node.left= so =stack.pop()= visits the left subtree first.
 
 #+BEGIN_SRC python
 from typing import List, Optional
 
-
 class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
 
-
-def preorder_rec(root: Optional[TreeNode]) -> List[int]:
-    out: List[int] = []
-
-    def dfs(node: Optional[TreeNode]) -> None:
-        if node is None:
-            return
-        out.append(node.val)
-        dfs(node.left)
-        dfs(node.right)
-
-    dfs(root)
-    return out
-
-
-def inorder_rec(root: Optional[TreeNode]) -> List[int]:
-    out: List[int] = []
-
-    def dfs(node: Optional[TreeNode]) -> None:
-        if node is None:
-            return
-        dfs(node.left)
-        out.append(node.val)
-        dfs(node.right)
-
-    dfs(root)
-    return out
-
-
-def postorder_rec(root: Optional[TreeNode]) -> List[int]:
-    out: List[int] = []
-
-    def dfs(node: Optional[TreeNode]) -> None:
-        if node is None:
-            return
-        dfs(node.left)
-        dfs(node.right)
-        out.append(node.val)
-
-    dfs(root)
-    return out
-
-
-root = TreeNode(
-    4,
-    TreeNode(2, TreeNode(1), TreeNode(3)),
-    TreeNode(6, TreeNode(5), TreeNode(7)),
-)
-print("empty    :", preorder_rec(None), inorder_rec(None), postorder_rec(None))
-print("single   :", preorder_rec(TreeNode(9)), inorder_rec(TreeNode(9)), postorder_rec(TreeNode(9)))
-print("preorder :", preorder_rec(root))
-print("inorder  :", inorder_rec(root))
-print("postorder:", postorder_rec(root))
-#+END_SRC
-
-#+RESULTS:
-: empty    : [] [] []
-: single   : [9] [9] [9]
-: preorder : [4, 2, 1, 3, 6, 5, 7]
-: inorder  : [1, 2, 3, 4, 5, 6, 7]
-: postorder: [1, 3, 2, 5, 7, 6, 4]
-
-** Iterative DFS with an explicit stack
-
-Python's default recursion limit is 1000 frames. If an interviewer asks, "What happens if this tree is a skewed chain of 5,000 nodes?", your recursive solution raises =RecursionError=. Moving the call stack onto an explicit Python =list= eliminates that risk completely while preserving =O(n)= time and =O(h)= auxiliary stack space.
-
-Each iterative traversal mirrors the call stack directly:
-
-- *Iterative preorder:* pop =node=, record =node.val=, push =node.right= then =node.left= so the left child pops first.
-- *Iterative inorder:* walk down the left spine pushing nodes onto the stack; when you hit =None=, pop, record =node.val=, and step to =node.right=.
-- *Iterative postorder:* store =(node, ready)= pairs on the stack. When =ready= is =False=, re-push =(node, True)= followed by =(node.right, False)= and =(node.left, False)=. Each node is pushed twice, keeping =O(n)= time and =O(h)= space while avoiding the error-prone =prev= pointer trick.
-
-Notice the stress test below uses a *left-skewed* 2,000-node tree: a right-skewed tree only ever holds 1 node on =inorder_iter='s stack at a time, whereas a left-skewed chain forces all 2,000 nodes onto the stack simultaneously.
-
-#+BEGIN_SRC python
-from typing import List, Optional, Tuple
-
-
-class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
+def diameter(root: Optional[TreeNode]) -> int:
+    best = 0
+    def height(node: Optional[TreeNode]) -> int:
+        nonlocal best
+        if not node:
+            return 0
+        lh, rh = height(node.left), height(node.right)
+        best = max(best, lh + rh)
+        return 1 + max(lh, rh)
+    height(root)
+    return best
 
 def preorder_iter(root: Optional[TreeNode]) -> List[int]:
-    if root is None:
+    if not root:
         return []
     out: List[int] = []
     stack: List[TreeNode] = [root]
     while stack:
         node = stack.pop()
         out.append(node.val)
-        if node.right is not None:
+        if node.right:
             stack.append(node.right)
-        if node.left is not None:
+        if node.left:
             stack.append(node.left)
     return out
 
-
-def inorder_iter(root: Optional[TreeNode]) -> List[int]:
-    out: List[int] = []
-    stack: List[TreeNode] = []
-    curr = root
-    while curr is not None or stack:
-        while curr is not None:
-            stack.append(curr)
-            curr = curr.left
-        curr = stack.pop()
-        out.append(curr.val)
-        curr = curr.right
-    return out
-
-
-def postorder_iter(root: Optional[TreeNode]) -> List[int]:
-    if root is None:
-        return []
-    out: List[int] = []
-    stack: List[Tuple[TreeNode, bool]] = [(root, False)]
-    while stack:
-        node, ready = stack.pop()
-        if ready:
-            out.append(node.val)
-        else:
-            stack.append((node, True))
-            if node.right is not None:
-                stack.append((node.right, False))
-            if node.left is not None:
-                stack.append((node.left, False))
-    return out
-
-
-root = TreeNode(
-    4,
-    TreeNode(2, TreeNode(1), TreeNode(3)),
-    TreeNode(6, TreeNode(5), TreeNode(7)),
-)
-print("empty         :", preorder_iter(None), inorder_iter(None), postorder_iter(None))
-print("iter preorder :", preorder_iter(root))
-print("iter inorder  :", inorder_iter(root))
-print("iter postorder:", postorder_iter(root))
-
-# Stress test: 2000-node left-skewed tree forces depth 2000 onto the stack
-deep_left = TreeNode(0)
-cur = deep_left
-for i in range(1, 2000):
-    cur.left = TreeNode(i)
-    cur = cur.left
-
-pre_deep = preorder_iter(deep_left)
-in_deep = inorder_iter(deep_left)
-post_deep = postorder_iter(deep_left)
-print("deep left pre :", len(pre_deep), pre_deep[0], pre_deep[-1])
-print("deep left in  :", len(in_deep), in_deep[0], in_deep[-1])
-print("deep left post:", len(post_deep), post_deep[0], post_deep[-1])
+t = TreeNode(1, TreeNode(2, TreeNode(4), TreeNode(5)), TreeNode(3))
+print("diameter:", diameter(t))
+print("preorder:", preorder_iter(t))
 #+END_SRC
 
 #+RESULTS:
-: empty         : [] [] []
-: iter preorder : [4, 2, 1, 3, 6, 5, 7]
-: iter inorder  : [1, 2, 3, 4, 5, 6, 7]
-: iter postorder: [1, 3, 2, 5, 7, 6, 4]
-: deep left pre : 2000 0 1999
-: deep left in  : 2000 1999 0
-: deep left post: 2000 1999 0
+: diameter: 3
+: preorder: [1, 2, 4, 5, 3]
 
-** Level-order BFS and zigzag with deque
+#+NAME: ex-tree-max-depth
+#+EXERCISE: Maximum Depth of a Binary Tree
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from typing import Optional
 
-For level-order traversal, always use ~collections.deque~ so ~popleft()~ runs in ~O(1)~ time. Using ~list.pop(0)~ shifts the entire list and turns an ~O(n)~ traversal into ~O(n^2)~. Space complexity is ~O(w)~, where ~w~ is the widest level (up to ~n / 2 = O(n)~ on a full binary tree, vs ~O(1)~ on a skewed chain).
+class TreeNode:
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
 
-The key idiom is snapshotting ~level_size = len(queue)~ at the top of each outer iteration. That inner ~for _ in range(level_size):~ loop drains exactly one depth layer before touching the next. For zigzag order, collect each level into a ~deque~ and call ~append~ on even depths and ~appendleft~ on odd depths so you never need to reverse a list.
+def max_depth(root: Optional[TreeNode]) -> int:
+    pass
+
+tests = [(None, 0), (TreeNode(1), 1), (TreeNode(1, TreeNode(2, TreeNode(3))), 3),
+         (TreeNode(3, TreeNode(9), TreeNode(20, TreeNode(15), TreeNode(7))), 3)]
+got = [max_depth(r) for r, _ in tests]
+print("TODO" if any(x is None for x in got) else f"PASS: {sum(a == b for a, (_, b) in zip(got, tests))}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Either return =0= on =None= and =1 + max(max_depth(root.left), max_depth(root.right))=, or push =(node, depth)= pairs onto an explicit =list= stack to avoid recursion limits on skewed trees.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List, Optional, Tuple
+
+class TreeNode:
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
+
+def max_depth(root: Optional[TreeNode]) -> int:
+    if not root:
+        return 0
+    best = 0
+    stack: List[Tuple[TreeNode, int]] = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > best:
+            best = depth
+        if node.right:
+            stack.append((node.right, depth + 1))
+        if node.left:
+            stack.append((node.left, depth + 1))
+    return best
+
+tests = [(None, 0), (TreeNode(1), 1), (TreeNode(1, TreeNode(2, TreeNode(3))), 3),
+         (TreeNode(3, TreeNode(9), TreeNode(20, TreeNode(15), TreeNode(7))), 3)]
+print(f"PASS: {sum(max_depth(r) == b for r, b in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* Level-order BFS
+
+Suppose you want the rightmost node at each depth (or all nodes grouped by level) for a tree of $n <= 10^5$ nodes in $O(n)$ time.
+
+If you just pop from a queue until it is empty, nodes from level =d= and level =d + 1= mix together. Fix that with one line at the top of each outer iteration: snapshot =n = len(q)= and loop =for i in range(n):=. That drains exactly one full level before touching any child added during that loop.
 
 #+BEGIN_SRC python
 from collections import deque
 from typing import Deque, List, Optional
 
-
 class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
 
-
-def level_order(root: Optional[TreeNode]) -> List[List[int]]:
-    if root is None:
+def right_side_view(root: Optional[TreeNode]) -> List[int]:
+    if not root:
         return []
-    result: List[List[int]] = []
-    queue: Deque[TreeNode] = deque([root])
-    while queue:
-        level_size = len(queue)
-        level: List[int] = []
-        for _ in range(level_size):
-            node = queue.popleft()
-            level.append(node.val)
-            if node.left is not None:
-                queue.append(node.left)
-            if node.right is not None:
-                queue.append(node.right)
-        result.append(level)
-    return result
+    q: Deque[TreeNode] = deque([root])
+    view: List[int] = []
+    while q:
+        n = len(q)
+        for i in range(n):
+            node = q.popleft()
+            if node.left:
+                q.append(node.left)
+            if node.right:
+                q.append(node.right)
+            if i == n - 1:
+                view.append(node.val)
+    return view
 
-
-def zigzag_level_order(root: Optional[TreeNode]) -> List[List[int]]:
-    if root is None:
-        return []
-    result: List[List[int]] = []
-    queue: Deque[TreeNode] = deque([root])
-    left_to_right = True
-    while queue:
-        level_size = len(queue)
-        level: Deque[int] = deque()
-        for _ in range(level_size):
-            node = queue.popleft()
-            if left_to_right:
-                level.append(node.val)
-            else:
-                level.appendleft(node.val)
-            if node.left is not None:
-                queue.append(node.left)
-            if node.right is not None:
-                queue.append(node.right)
-        result.append(list(level))
-        left_to_right = not left_to_right
-    return result
-
-
-root = TreeNode(
-    4,
-    TreeNode(2, TreeNode(1), TreeNode(3)),
-    TreeNode(6, TreeNode(5), TreeNode(7)),
-)
-print("empty       :", level_order(None), zigzag_level_order(None))
-print("single      :", level_order(TreeNode(9)), zigzag_level_order(TreeNode(9)))
-print("level order :", level_order(root))
-print("zigzag order:", zigzag_level_order(root))
+t = TreeNode(1, TreeNode(2, None, TreeNode(5)), TreeNode(3, None, TreeNode(4)))
+print(right_side_view(t))
 #+END_SRC
 
 #+RESULTS:
-: empty       : [] []
-: single      : [[9]] [[9]]
-: level order : [[4], [2, 6], [1, 3, 5, 7]]
-: zigzag order: [[4], [6, 2], [1, 3, 5, 7]]
+: [1, 3, 4]
 
-* Validating a binary search tree
-
-This problem is a favorite interview filter because the naive solution looks completely reasonable until you draw a three-level counterexample.
-
-** The local-check trap
-
-A common mistake is checking only each node against its immediate children: =node.left.val < node.val < node.right.val=. That checks a *local* property, whereas the BST invariant is *global*: every node in the entire left subtree must be strictly less than =node.val=, and every node in the entire right subtree must be strictly greater than =node.val=.
-
-Look at the classic counterexample below. Every parent-child edge satisfies the local check (=1 < 5 < 6= and =4 < 6 < 7=), yet the tree is NOT a valid BST because =4= lives in the right subtree of =5=.
-
-#+BEGIN_SRC diagram
-          (5)            Local check passes at every node:
-         /   \             at 5: 1 < 5 < 6  (looks fine)
-       (1)   (6)           at 6: 4 < 6 < 7  (looks fine)
-             / \
-           (4) (7)       Global BST invariant FAILS:
-            ^              4 is in the right subtree of 5,
-            |              so 4 must satisfy 5 < val < 6 !
-#+END_SRC
-
-** Two clean solutions: ancestor bounds and inorder
-
-You have two rock-solid ways to enforce the global invariant in =O(n)= time and =O(h)= space:
-
-- *Ancestor-bounds DFS:* pass =(low, high)= down the tree, starting with =(-inf, +inf)=. When stepping left from =node=, tighten the upper bound to =node.val=. When stepping right, tighten the lower bound to =node.val=. Every node must satisfy =low < node.val < high=.
-- *Strictly increasing inorder:* run iterative inorder traversal and track ~prev: Optional[int] = None~. If ~prev is not None~ and ~curr.val <= prev~, return ~False~ immediately. Notice the ~<=~ check: duplicates violate strict BST ordering, and using ~None~ avoids any float-precision assumptions on arbitrary integers.
-
+#+NAME: ex-tree-level-order
+#+EXERCISE: Level-Order Traversal
+#+CHECK: PASS: 4/4
 #+BEGIN_SRC python
-import math
+from collections import deque
 from typing import List, Optional
 
-
 class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
-
-def buggy_local_check(node: Optional[TreeNode]) -> bool:
-    if node is None:
-        return True
-    if node.left is not None and node.left.val >= node.val:
-        return False
-    if node.right is not None and node.right.val <= node.val:
-        return False
-    return buggy_local_check(node.left) and buggy_local_check(node.right)
-
-
-def is_valid_bst_bounds(root: Optional[TreeNode]) -> bool:
-    def dfs(node: Optional[TreeNode], low: float, high: float) -> bool:
-        if node is None:
-            return True
-        if not (low < node.val < high):
-            return False
-        return dfs(node.left, low, node.val) and dfs(node.right, node.val, high)
-
-    return dfs(root, -math.inf, math.inf)
-
-
-def is_valid_bst_inorder(root: Optional[TreeNode]) -> bool:
-    stack: List[TreeNode] = []
-    curr = root
-    prev: Optional[int] = None
-    while curr is not None or stack:
-        while curr is not None:
-            stack.append(curr)
-            curr = curr.left
-        curr = stack.pop()
-        if prev is not None and curr.val <= prev:
-            return False
-        prev = curr.val
-        curr = curr.right
-    return True
-
-
-cases = [
-    ("empty", None),
-    ("single", TreeNode(-10)),
-    ("all-neg", TreeNode(-5, TreeNode(-10), TreeNode(-1))),
-    ("right-trap", TreeNode(5, TreeNode(1), TreeNode(6, TreeNode(4), TreeNode(7)))),
-    ("left-trap", TreeNode(5, TreeNode(3, TreeNode(1), TreeNode(6)), TreeNode(8))),
-    ("valid", TreeNode(5, TreeNode(1), TreeNode(7, TreeNode(6), TreeNode(8)))),
-    ("duplicate", TreeNode(5, TreeNode(5), TreeNode(7))),
-]
-
-for name, tree in cases:
-    print(
-        f"{name:10s} -> buggy:{str(buggy_local_check(tree)):5s} "
-        f"bounds:{str(is_valid_bst_bounds(tree)):5s} "
-        f"inorder:{is_valid_bst_inorder(tree)}"
-    )
-#+END_SRC
-
-#+RESULTS:
-: empty      -> buggy:True  bounds:True  inorder:True
-: single     -> buggy:True  bounds:True  inorder:True
-: all-neg    -> buggy:True  bounds:True  inorder:True
-: right-trap -> buggy:True  bounds:False inorder:False
-: left-trap  -> buggy:True  bounds:False inorder:False
-: valid      -> buggy:True  bounds:True  inorder:True
-: duplicate  -> buggy:False bounds:False inorder:False
-
-** How to explain the BST invariant out loud
-
-*Say it out loud:* "Checking only =left < node < right= is not enough, because a node deep in the right subtree could still be smaller than the root. To enforce the global BST invariant, I'll pass an allowed =(low, high)= range down the recursion. Going left updates the upper bound to =node.val=, and going right updates the lower bound to =node.val=. That visits each node once in =O(n)= time and =O(h)= stack space."
-
-* Return one thing, track another
-
-Many medium and hard tree questions share one subtle twist: the final answer you want (like the longest path or highest sum anywhere in the tree) is a *global* property that might not pass through the root, whereas each parent needs a *local* summary (like subtree height or best downward branch) to compute its own candidate.
-
-Trying to return the global answer directly forces awkward recomputation and =O(n^2)= time. Instead, return the local quantity the parent needs, and update a =best= variable on the side as postorder unwinds.
-
-** Diameter of a binary tree
-
-The *diameter* of a binary tree is the length, measured in edges, of the longest path between any two nodes. That path might pass through the root, or it might live entirely inside a deeper subtree.
-
-Because ~height(node)~ counts *nodes* (~0~ for ~None~, ~1~ for a leaf), a subtree of height ~left_h~ has ~left_h - 1~ edges inside it plus ~1~ edge connecting it to ~node~, which equals ~left_h~ edges total. Therefore, the longest path bending through ~node~ has exact edge length ~left_h + right_h~. Meanwhile, the parent above ~node~ can only extend one branch, so the helper *returns* ~1 + max(left_h, right_h)~ while updating ~best_diameter = max(best_diameter, left_h + right_h)~.
-
-#+BEGIN_SRC diagram
-          (1)                  Off-root diameter example:
-          /                      Node (2) has left_h = 2, right_h = 2
-        (2)                      Path through (2): 4 -> 3 -> 2 -> 5 -> 6
-       /   \                     Edge length = 2 + 2 = 4
-     (3)   (5)                   Height returned to (1): 1 + max(2, 2) = 3
-     /       \                   Path through (1): 3 + 0 = 3 (shorter!)
-   (4)       (6)
-#+END_SRC
-
-#+BEGIN_SRC python
-from typing import Optional
-
-
-class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
-
-def diameter_of_binary_tree(root: Optional[TreeNode]) -> int:
-    best_diameter = 0
-
-    def height(node: Optional[TreeNode]) -> int:
-        nonlocal best_diameter
-        if node is None:
-            return 0
-        left_h = height(node.left)
-        right_h = height(node.right)
-        best_diameter = max(best_diameter, left_h + right_h)
-        return 1 + max(left_h, right_h)
-
-    height(root)
-    return best_diameter
-
-
-off_root = TreeNode(
-    1,
-    TreeNode(2, TreeNode(3, TreeNode(4)), TreeNode(5, None, TreeNode(6))),
-    None,
-)
-root_passing = TreeNode(1, TreeNode(2, TreeNode(4), TreeNode(5)), TreeNode(3))
-skewed = TreeNode(1, TreeNode(2, TreeNode(3, TreeNode(4))))
-
-print("empty                :", diameter_of_binary_tree(None))
-print("single               :", diameter_of_binary_tree(TreeNode(7)))
-print("skewed               :", diameter_of_binary_tree(skewed))
-print("off-root diameter    :", diameter_of_binary_tree(off_root))
-print("root-passing diameter:", diameter_of_binary_tree(root_passing))
-#+END_SRC
-
-#+RESULTS:
-: empty                : 0
-: single               : 0
-: skewed               : 3
-: off-root diameter    : 4
-: root-passing diameter: 3
-
-** Maximum path sum (the negative-value trap)
-
-Given a binary tree whose nodes can hold *negative integers*, find the maximum sum of any non-empty path between any two nodes. This uses the exact same postorder skeleton as diameter, with two critical guards against negative values:
-
-- *Initialize ~best~ to ~-math.inf~, NOT ~0~:* if every node in the tree is negative (for example, ~-3, -2, -1~), initializing ~best = 0~ wrongly returns ~0~ (an empty path) instead of ~-1~.
-- *Clamp negative child gains to zero:* if a child subtree's best downward branch sums to a negative number, dropping that branch beats including it, so use ~left_gain = max(0, max_gain(node.left))~ and ~right_gain = max(0, max_gain(node.right))~.
-
-At each node, update ~best = max(best, node.val + left_gain + right_gain)~ (the path bending through ~node~), and return ~node.val + max(left_gain, right_gain)~ (the best single downward branch for the parent). Runtime is ~O(n)~ and stack space is ~O(h)~.
-
-#+BEGIN_SRC python
-import math
-from typing import Optional
-
-
-class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
-
-def max_path_sum(root: Optional[TreeNode]) -> int:
-    if root is None:
-        raise ValueError("Tree must contain at least one node")
-    best = -math.inf
-
-    def max_gain(node: Optional[TreeNode]) -> int:
-        nonlocal best
-        if node is None:
-            return 0
-        left_gain = max(0, max_gain(node.left))
-        right_gain = max(0, max_gain(node.right))
-        best = max(best, node.val + left_gain + right_gain)
-        return node.val + max(left_gain, right_gain)
-
-    max_gain(root)
-    return int(best)
-
-
-all_neg = TreeNode(-3, TreeNode(-2), TreeNode(-1))
-single_neg = TreeNode(-7)
-mixed = TreeNode(-10, TreeNode(9), TreeNode(20, TreeNode(15), TreeNode(7)))
-
-print("all-neg   :", max_path_sum(all_neg))
-print("single-neg:", max_path_sum(single_neg))
-print("mixed     :", max_path_sum(mixed))
-#+END_SRC
-
-#+RESULTS:
-: all-neg   : -1
-: single-neg: -7
-: mixed     : 42
-
-** Lowest common ancestor: binary tree vs BST (and missing nodes)
-
-Given a general binary tree and two nodes =p= and =q=, how you write LCA depends on two questions you must ask the interviewer first: *Is the tree a BST?* and *Are =p= and =q= guaranteed to exist in the tree?*
-
-When =p= and =q= are guaranteed to exist in a general binary tree, the classic 3-case recursion works in =O(n)= time and =O(h)= space:
-
-- *Case 1 (base or target hit):* if =node is None= or =node is p= or =node is q=, return =node=.
-- *Case 2 (split across subtrees):* recurse on ~left = lca(node.left, p, q)~ and ~right = lca(node.right, p, q)~. If both are non-None, return ~node~.
-- *Case 3 (bubble up):* otherwise return =left if left is not None else right=.
-
-*Watch the missing-node trap:* if =p= is in the tree and =q= is NOT in the tree, that 3-case function returns =p= (a false positive!) instead of =None=. To handle possibly missing nodes safely, you must traverse the *entire* tree in postorder — never early-return when you hit =p= or =q= before recursing into its children, or you will miss =q= when =p= is an ancestor of =q=!
-
-By contrast, on a *BST* where values guide the search, you do not need recursion at all: walk iteratively from =root= in =O(h)= time and =O(1)= space, stepping left if both targets are smaller than =curr.val=, stepping right if both are larger, and stopping the instant they split (or hit =curr=).
-
-#+BEGIN_SRC python
-from typing import Optional
-
-
-class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
-
-def lca_assumed_present(
-    node: Optional[TreeNode],
-    p: TreeNode,
-    q: TreeNode,
-) -> Optional[TreeNode]:
-    if node is None or node is p or node is q:
-        return node
-    left = lca_assumed_present(node.left, p, q)
-    right = lca_assumed_present(node.right, p, q)
-    if left is not None and right is not None:
-        return node
-    return left if left is not None else right
-
-
-def lca_safe(
-    root: Optional[TreeNode],
-    p: TreeNode,
-    q: TreeNode,
-) -> Optional[TreeNode]:
-    """Return LCA only if BOTH p and q exist in root; otherwise return None."""
-    found_p = False
-    found_q = False
-
-    def postorder(node: Optional[TreeNode]) -> Optional[TreeNode]:
-        nonlocal found_p, found_q
-        if node is None:
-            return None
-        # Recurse into children BEFORE returning on p or q so ancestor-descendant pairs record both!
-        left = postorder(node.left)
-        right = postorder(node.right)
-        if node is p:
-            found_p = True
-            return node
-        if node is q:
-            found_q = True
-            return node
-        if left is not None and right is not None:
-            return node
-        return left if left is not None else right
-
-    candidate = postorder(root)
-    return candidate if (found_p and found_q) else None
-
-
-def lca_bst(root: Optional[TreeNode], p_val: int, q_val: int) -> Optional[TreeNode]:
-    """Iterative O(h) time, O(1) space LCA in a BST (assumes p_val and q_val exist)."""
-    lo, hi = (p_val, q_val) if p_val <= q_val else (q_val, p_val)
-    curr = root
-    while curr is not None:
-        if hi < curr.val:
-            curr = curr.left
-        elif lo > curr.val:
-            curr = curr.right
-        else:
-            return curr
-    return None
-
-
-n4 = TreeNode(4)
-n7 = TreeNode(7)
-n2 = TreeNode(2, n7, n4)
-n6 = TreeNode(6)
-n5 = TreeNode(5, n6, n2)
-n0 = TreeNode(0)
-n8 = TreeNode(8)
-n1 = TreeNode(1, n0, n8)
-root = TreeNode(3, n5, n1)
-orphan = TreeNode(99)
-
-print("assumed LCA(5, 1)     :", lca_assumed_present(root, n5, n1).val)
-print("assumed LCA(5, orphan):", lca_assumed_present(root, n5, orphan).val, "(false positive!)")
-print("safe    LCA(5, 4)     :", lca_safe(root, n5, n4).val)
-print("safe    LCA(5, orphan):", lca_safe(root, n5, orphan))
-
-bst = TreeNode(6, TreeNode(2, TreeNode(0), TreeNode(4)), TreeNode(8, TreeNode(7), TreeNode(9)))
-print("BST     LCA(0, 4)     :", lca_bst(bst, 0, 4).val)
-print("BST     LCA(2, 8)     :", lca_bst(bst, 2, 8).val)
-#+END_SRC
-
-#+RESULTS:
-: assumed LCA(5, 1)     : 3
-: assumed LCA(5, orphan): 5 (false positive!)
-: safe    LCA(5, 4)     : 5
-: safe    LCA(5, orphan): None
-: BST     LCA(0, 4)     : 2
-: BST     LCA(2, 8)     : 6
-
-** How to explain return-one-track-another and LCA out loud
-
-*Say it out loud (Diameter and Max Path Sum):* "Because the optimal path might bend inside a lower subtree rather than passing through the root, I'll write a postorder helper that returns the best single downward branch to its parent while updating a shared =best= variable with the combined left-plus-right path at every node. For max path sum with negative values, I initialize =best= to negative infinity and clamp negative child gains to zero."
-
-*Say it out loud (LCA):* "First, I'll clarify whether this is a BST and whether both =p= and =q= are guaranteed to exist. On a BST, I can walk iteratively in =O(h)= time and =O(1)= space until the targets split. On a general binary tree, if a node might be missing, I use a strict postorder pass that visits both children before checking =node is p= or =node is q=, tracking two booleans so I return =None= unless both nodes were actually seen."
-
-* Serialization and tries
-
-Two specialized tree patterns show up repeatedly in senior loops: converting a tree into a lossless wire format, and indexing strings by shared prefixes.
-
-** Serialize and deserialize a binary tree
-
-Preorder traversal *alone* cannot reconstruct a binary tree because you cannot tell where a left subtree ends and a right subtree begins. Recording an explicit null sentinel (=#=) for every =None= child fixes that ambiguity completely: every node consumes itself, then recursively consumes its entire left subtree, then its entire right subtree from a shared iterator.
-
-Both =serialize= and =deserialize= run in =O(n)= time and =O(n)= space (for the output string and tokens), with =O(h)= recursion depth. Note that *inorder* with null sentinels is still ambiguous (even for a two-node tree, left-leaning and right-leaning shapes produce identical sentinel patterns), so always pick preorder or level-order BFS.
-
-#+BEGIN_SRC python
-from typing import Iterator, List, Optional
-
-
-class TreeNode:
-    def __init__(
-        self,
-        val: int,
-        left: Optional["TreeNode"] = None,
-        right: Optional["TreeNode"] = None,
-    ) -> None:
-        self.val = val
-        self.left = left
-        self.right = right
-
-
-def serialize(root: Optional[TreeNode]) -> str:
-    tokens: List[str] = []
-
-    def dfs(node: Optional[TreeNode]) -> None:
-        if node is None:
-            tokens.append("#")
-            return
-        tokens.append(str(node.val))
-        dfs(node.left)
-        dfs(node.right)
-
-    dfs(root)
-    return ",".join(tokens)
-
-
-def deserialize(data: str) -> Optional[TreeNode]:
-    if not data:
-        return None
-    tokens: Iterator[str] = iter(data.split(","))
-
-    def build() -> Optional[TreeNode]:
-        tok = next(tokens)
-        if tok == "#":
-            return None
-        node = TreeNode(int(tok))
-        node.left = build()
-        node.right = build()
-        return node
-
-    return build()
-
-
-def same_tree(a: Optional[TreeNode], b: Optional[TreeNode]) -> bool:
-    if a is None or b is None:
-        return a is b
-    return a.val == b.val and same_tree(a.left, b.left) and same_tree(a.right, b.right)
-
-
-cases = [
-    ("empty", None),
-    ("single", TreeNode(-42)),
-    ("dups", TreeNode(2, TreeNode(2, None, TreeNode(2)), TreeNode(2))),
-    ("skewed", TreeNode(1, None, TreeNode(-2, None, TreeNode(3)))),
-]
-for name, tree in cases:
-    encoded = serialize(tree)
-    decoded = deserialize(encoded)
-    assert same_tree(tree, decoded), f"round-trip failed for {name}"
-    print(f"{name:6s} -> {encoded}")
-#+END_SRC
-
-#+RESULTS:
-: empty  -> #
-: single -> -42,#,#
-: dups   -> 2,2,#,2,#,#,2,#,#
-: skewed -> 1,#,-2,#,3,#,#
-
-** Trie (prefix tree)
-
-When a problem asks for autocomplete, prefix matching, or multi-word dictionary search (like Word Search II), a *Trie* beats a hash set because it shares common prefixes and lets you prune dead branches in =O(1)= per character.
-
-Each =TrieNode= maps a character to its child =TrieNode= and stores an =is_end= boolean so you can distinguish a stored word (=cat=) from a mere prefix (=ca=). Every =insert=, =search=, and =starts_with= call runs in =O(L)= time where =L= is the word length, independent of how many words are stored.
-
-#+BEGIN_SRC diagram
-  root --'c'--> (c) --'a'--> (a) --'t'--> (t)*
-                              |
-                             'r'
-                              v
-                             (r)* --'d'--> (d)*    (* marks is_end = True)
-#+END_SRC
-
-#+BEGIN_SRC python
-from typing import Dict, Optional
-
-
-class TrieNode:
-    def __init__(self) -> None:
-        self.children: Dict[str, "TrieNode"] = {}
-        self.is_end: bool = False
-
-
-class Trie:
-    def __init__(self) -> None:
-        self.root = TrieNode()
-
-    def insert(self, word: str) -> None:
-        node = self.root
-        for ch in word:
-            if ch not in node.children:
-                node.children[ch] = TrieNode()
-            node = node.children[ch]
-        node.is_end = True
-
-    def _walk(self, prefix: str) -> Optional[TrieNode]:
-        node = self.root
-        for ch in prefix:
-            if ch not in node.children:
-                return None
-            node = node.children[ch]
-        return node
-
-    def search(self, word: str) -> bool:
-        node = self._walk(word)
-        return node is not None and node.is_end
-
-    def starts_with(self, prefix: str) -> bool:
-        return self._walk(prefix) is not None
-
-
-trie = Trie()
-for w in ["cat", "car", "card", "car", ""]:
-    trie.insert(w)
-
-for probe in ["", "ca", "car", "card", "cars", "cat"]:
-    print(f"{probe!r:6s} -> search:{str(trie.search(probe)):5s} starts_with:{trie.starts_with(probe)}")
-#+END_SRC
-
-#+RESULTS:
-: ''     -> search:True  starts_with:True
-: 'ca'   -> search:False starts_with:True
-: 'car'  -> search:True  starts_with:True
-: 'card' -> search:True  starts_with:True
-: 'cars' -> search:False starts_with:False
-: 'cat'  -> search:True  starts_with:True
-
-* Heaps and heapq mastery
-
-Whenever a problem says "top K", "Kth largest", "merge K sorted", or "running median", reach for a binary heap. A heap maintains a single invariant: every parent is smaller than (or equal to) its children in a *min-heap*. That partial order is enough to peek at the minimum in =O(1)= and push or pop in =O(log n)=, without paying =O(n log n)= to sort everything.
-
-Python's =heapq= module operates in place on a standard =list= and implements a *min-heap*. To simulate a *max-heap* for numbers, negate values on push and negate them back on pop.
-
-| Operation | Python call | Time | Notes |
-|---+---+---+---|
-| Build heap from list | =heapq.heapify(nums)= | =O(n)= | Bottom-up Floyd build, faster than =n= pushes (=O(n log n)=) |
-| Push item | =heapq.heappush(h, x)= | =O(log n)= | Sifts =x= up to restore heap invariant |
-| Pop smallest | =heapq.heappop(h)= | =O(log n)= | Removes and returns =h[0]= |
-| Peek smallest | =h[0]= | =O(1)= | Never pop just to inspect the minimum |
-| Push then pop | =heapq.heappushpop(h, x)= | =O(log n)= | Single sift when =x > h[0]=, faster than push + pop |
-| Pop then push | =heapq.heapreplace(h, x)= | =O(log n)= | Replaces =h[0]= when heap is non-empty |
-
-** Why heapify is O(n), not O(n log n)
-
-Pushing =n= items one by one with =heappush= sifts items *up* from the bottom, where half the nodes live at depth =log n=, costing =O(n log n)=. By contrast, =heapq.heapify(nums)= sifts *down* from the last non-leaf node upward: half the nodes are leaves (0 work), a quarter sift at most 1 level, an eighth at most 2 levels, and the geometric series sums to =O(n)=.
-
-In an interview, this gives you a sharp choice when finding the =k= smallest elements of an in-memory array:
-
-- *In-memory =heapify= + =k= pops:* =O(n + k log n)= time, =O(1)= extra space if mutating in place. Wins when =k= is small and all data is already in RAM.
-- *Streaming bounded max-heap of size =k=:* =O(n log k)= time, =O(k)= extra space. Wins when data arrives as a stream and you cannot store all =n= elements.
-
-** Top-K frequent elements: three ways
-
-Given an array =nums= and an integer =k=, return the =k= most frequent elements (in any order if frequencies tie). Interviewers love this question because it lets you show three progressive complexity tiers:
-
-| Approach | Time | Space | When to pitch it |
-|---+---+---+---|
-| Sort frequency pairs | =O(n log n)= | =O(n)= | Quick baseline to establish correctness |
-| Min-heap of size =k= | =O(n log k)= | =O(n)= | Best when =k= is much smaller than =n= or data streams in |
-| Bucket sort by freq | =O(n)= | =O(n)= | Optimal offline runtime because frequency is bounded by =n= |
-
-The counterintuitive trick in the heap solution is using a *min-heap* to find the *largest* =k= frequencies. Think of the heap as a VIP room of capacity =k=. Once the room is full, use =heapq.heappushpop(min_heap, (freq, val))= to insert the newcomer and evict the *smallest* frequency in a single sift. Also watch a classic complexity trap in bucket sort: do NOT call =sorted(buckets[freq])= inside the bucket loop, or a list of =n= unique items (all in =buckets[1]=) silently degrades your =O(n)= bucket sort back to =O(n log n)=!
-
-#+BEGIN_SRC python
-from collections import Counter
-import heapq
-from typing import List, Tuple
-
-
-def top_k_sort(nums: List[int], k: int) -> List[int]:
-    if k <= 0:
-        return []
-    counts = Counter(nums)
-    ordered = sorted(counts.items(), key=lambda pair: -pair[1])
-    return [val for val, _ in ordered[:k]]
-
-
-def top_k_heap(nums: List[int], k: int) -> List[int]:
-    if k <= 0:
-        return []
-    counts = Counter(nums)
-    min_heap: List[Tuple[int, int]] = []
-    for val, freq in counts.items():
-        if len(min_heap) < k:
-            heapq.heappush(min_heap, (freq, val))
-        else:
-            heapq.heappushpop(min_heap, (freq, val))
-    return [val for _, val in sorted(min_heap, key=lambda pair: -pair[0])]
-
-
-def top_k_bucket(nums: List[int], k: int) -> List[int]:
-    if k <= 0:
-        return []
-    counts = Counter(nums)
-    buckets: List[List[int]] = [[] for _ in range(len(nums) + 1)]
-    for val, freq in counts.items():
-        buckets[freq].append(val)
-    result: List[int] = []
-    for freq in range(len(nums), 0, -1):
-        for val in buckets[freq]:
-            result.append(val)
-            if len(result) == k:
-                return result
-    return result
-
-
-sample = [-4, 1, -4, 2, -4, 2, 3, 2, 1, -4, 5]
-print("k=2 sort  :", top_k_sort(sample, 2))
-print("k=2 heap  :", top_k_heap(sample, 2))
-print("k=2 bucket:", top_k_bucket(sample, 2))
-print("k=0 edge  :", top_k_heap(sample, 0), top_k_bucket(sample, 0))
-print("k>u edge  :", sorted(top_k_heap([7, 7, 3], 10)))
-#+END_SRC
-
-#+RESULTS:
-: k=2 sort  : [-4, 2]
-: k=2 heap  : [-4, 2]
-: k=2 bucket: [-4, 2]
-: k=0 edge  : [] []
-: k>u edge  : [3, 7]
-
-** Merge K sorted lists with incomparable-node tie-breaking
-
-Suppose you have =k= sorted linked lists containing =N= total elements and want one sorted merged output. Scanning all =k= list heads at every step costs =O(N * k)=. Putting only the current head of each non-empty list into a min-heap shrinks each selection to =O(log k)=, giving =O(N log k)= time and =O(k)= heap space.
-
-Watch out for Python's tuple comparison trap: =ListNode= does not define =__lt__=. If you push =(node.val, node)= into a heap and two lists tie on =node.val=, Python tries to compare =node_a < node_b= and crashes with =TypeError=. Always insert a unique tie-breaker like =list_idx= as the second tuple element: =(node.val, list_idx, node)=. Because each list has at most one active node in the heap at any instant, =list_idx= is guaranteed unique, so Python never compares two =ListNode= objects.
-
-#+BEGIN_SRC python
-import heapq
-from typing import List, Optional, Tuple
-
-
-class ListNode:
-    def __init__(self, val: int, nxt: Optional["ListNode"] = None) -> None:
-        self.val = val
-        self.next = nxt
-
-
-def build_list(values: List[int]) -> Optional[ListNode]:
-    dummy = ListNode(0)
-    tail = dummy
-    for v in values:
-        tail.next = ListNode(v)
-        tail = tail.next
-    return dummy.next
-
-
-def to_list(head: Optional[ListNode]) -> List[int]:
-    out: List[int] = []
-    curr = head
-    while curr is not None:
-        out.append(curr.val)
-        curr = curr.next
-    return out
-
-
-def merge_k_sorted_lists(lists: List[Optional[ListNode]]) -> Optional[ListNode]:
-    heap: List[Tuple[int, int, ListNode]] = []
-    for list_idx, head in enumerate(lists):
-        if head is not None:
-            heapq.heappush(heap, (head.val, list_idx, head))
-
-    dummy = ListNode(0)
-    tail = dummy
-    while heap:
-        _, list_idx, node = heapq.heappop(heap)
-        tail.next = node
-        tail = tail.next
-        if node.next is not None:
-            heapq.heappush(heap, (node.next.val, list_idx, node.next))
-    tail.next = None
-    return dummy.next
-
-
-# Ties on -1, 1, 4, 5 would raise TypeError without list_idx tie-breaking
-streams = [build_list(seq) for seq in [[-1, 1, 4, 5, 5], [-1, 1, 3, 4], [2, 6], []]]
-print("merged   :", to_list(merge_k_sorted_lists(streams)))
-print("all-empty:", to_list(merge_k_sorted_lists([None, None])))
-print("no-lists :", to_list(merge_k_sorted_lists([])))
-#+END_SRC
-
-#+RESULTS:
-: merged   : [-1, -1, 1, 1, 2, 3, 4, 4, 5, 5, 6]
-: all-empty: []
-: no-lists : []
-
-** Lazy deletion in heapq
-
-Python's =heapq= does not support deleting an arbitrary element or decreasing a key in place — scanning a heap to remove an item takes =O(n)=. The standard interview pattern is *lazy deletion*: record deleted values in a =Counter= (or track stale versions in a =dict=) and discard them only when they float to the top of the heap in a =_prune()= helper.
-
-Because every pushed element is popped at most once, =push=, =remove=, =peek=, and =pop= stay =O(log n)= amortized (and =remove= itself is =O(1)=). This exact pattern powers Sliding Window Median and Dijkstra's algorithm with priority updates.
-
-#+BEGIN_SRC python
-from collections import Counter
-import heapq
-from typing import List
-
-
-class LazyMinHeap:
-    def __init__(self) -> None:
-        self._heap: List[int] = []
-        self._delayed: Counter = Counter()
-        self._size = 0
-
-    def _prune(self) -> None:
-        while self._heap and self._delayed[self._heap[0]] > 0:
-            top = heapq.heappop(self._heap)
-            self._delayed[top] -= 1
-            if self._delayed[top] == 0:
-                del self._delayed[top]
-
-    def push(self, val: int) -> None:
-        heapq.heappush(self._heap, val)
-        self._size += 1
-
-    def remove(self, val: int) -> None:
-        """Mark one occurrence of val as lazily deleted (caller ensures val is present)."""
-        self._delayed[val] += 1
-        self._size -= 1
-        self._prune()
-
-    def peek(self) -> int:
-        self._prune()
-        if not self._heap:
-            raise IndexError("peek from empty LazyMinHeap")
-        return self._heap[0]
-
-    def pop(self) -> int:
-        self._prune()
-        if not self._heap:
-            raise IndexError("pop from empty LazyMinHeap")
-        self._size -= 1
-        val = heapq.heappop(self._heap)
-        self._prune()
-        return val
-
-    def __len__(self) -> int:
-        return self._size
-
-
-h = LazyMinHeap()
-for x in [5, 1, 3, 1, -2]:
-    h.push(x)
-h.remove(3)   # non-top removal: stays buried until it reaches top
-h.remove(-2)  # top removal: pruned immediately
-print("after removals -> len:", len(h), "peek:", h.peek())
-drained = [h.pop() for _ in range(len(h))]
-print("drained        ->", drained, "len:", len(h))
-#+END_SRC
-
-#+RESULTS:
-: after removals -> len: 3 peek: 1
-: drained        -> [1, 1, 5] len: 0
-
-** Running median from a data stream (two heaps)
-
-If numbers arrive one at a time and you need the median after every insertion, keeping a sorted array costs =O(n)= per insert. You do not need the entire stream sorted; you only need instant access to the middle boundary where the lower half meets the upper half.
-
-Maintain two heaps back-to-back:
-
-- =low=: a *max-heap* (implemented by storing negated values in =heapq=) holding the smaller half of all numbers seen so far. Its top =-low[0]= is the largest number in the lower half.
-- =high=: a *min-heap* holding the larger half of all numbers seen so far. Its top =high[0]= is the smallest number in the upper half.
-
-#+BEGIN_SRC diagram
-           low (max-heap, stored negated)     high (min-heap)
-           ------------------------------     ---------------
-  values:       1,  2,  3,  [5]         <=      [8], 10, 14
-                             ^                   ^
-                         top = -low[0]       top = high[0]
-                         (max of lower)      (min of upper)
-
-  Order invariant : every value in low <= every value in high
-  Size invariant  : len(low) == len(high)  OR  len(low) == len(high) + 1
-  Median          : -low[0] if odd total, else (-low[0] + high[0]) / 2.0
-#+END_SRC
-
-The cleanest way to preserve both invariants on =add_num(x)= requires zero fragile =if= branches comparing =x= against heap tops:
-
-- Push =-x= into =low= and immediately pop its maximum via =heapq.heappushpop(self.low, -x)=, then push the negated result into =high=. This guarantees the *order invariant* even when =low= is empty (since =heappushpop([], -x)= returns =-x=).
-- If =len(high) > len(low)=, pop the minimum from =high= and push it back into =low= (negated). This restores the *size invariant*.
-
-Every =add_num= takes =O(log n)= time, and =find_median= takes =O(1)= time (raising =ValueError= if called on an empty stream).
-
-#+BEGIN_SRC python
-import heapq
-from typing import List
-
-
-class MedianFinder:
-    def __init__(self) -> None:
-        self.low: List[int] = []   # max-heap via negation
-        self.high: List[int] = []  # min-heap
-
-    def add_num(self, num: int) -> None:
-        moved = -heapq.heappushpop(self.low, -num)
-        heapq.heappush(self.high, moved)
-        if len(self.high) > len(self.low):
-            heapq.heappush(self.low, -heapq.heappop(self.high))
-
-    def find_median(self) -> float:
-        if not self.low:
-            raise ValueError("MedianFinder is empty")
-        if len(self.low) > len(self.high):
-            return float(-self.low[0])
-        return (-self.low[0] + self.high[0]) / 2.0
-
-
-mf = MedianFinder()
-try:
-    mf.find_median()
-except ValueError as err:
-    print("empty guard ->", err)
-
-stream = [-5, 15, -5, 3, -10, 7, 3, 2]
-seen: List[int] = []
-for x in stream:
-    mf.add_num(x)
-    seen.append(x)
-    ordered = sorted(seen)
-    mid = len(ordered) // 2
-    expected = float(ordered[mid]) if len(ordered) % 2 == 1 else (ordered[mid - 1] + ordered[mid]) / 2.0
-    got = mf.find_median()
-    assert got == expected, f"mismatch for {seen}: got {got}, expected {expected}"
-    print(f"added {x:3d} -> low_top={-mf.low[0]:3d}, high_top={mf.high[0] if mf.high else None}, median={got}")
-#+END_SRC
-
-#+RESULTS:
-: empty guard -> MedianFinder is empty
-: added  -5 -> low_top= -5, high_top=None, median=-5.0
-: added  15 -> low_top= -5, high_top=15, median=5.0
-: added  -5 -> low_top= -5, high_top=15, median=-5.0
-: added   3 -> low_top= -5, high_top=3, median=-1.0
-: added -10 -> low_top= -5, high_top=3, median=-5.0
-: added   7 -> low_top= -5, high_top=3, median=-1.0
-: added   3 -> low_top=  3, high_top=3, median=3.0
-: added   2 -> low_top=  2, high_top=3, median=2.5
-
-** How to explain heap invariants out loud
-
-*Say it out loud (Top-K min-heap):* "To find the =k= most frequent items in =O(n log k)= time, I'll keep a min-heap bounded to size =k=. Once the heap hits size =k=, =heappushpop= inserts the next candidate and evicts the smallest frequency in a single sift, leaving only the top =k= items."
-
-*Say it out loud (Two-heap median):* "I'll split the stream into a max-heap =low= using negated values and a min-heap =high=. I maintain two invariants: every element in =low= is less than or equal to every element in =high=, and =low= has either the same size as =high= or one extra element. On each insert, I route the new value through =low= into =high= via =heappushpop= to enforce ordering, then rebalance one element back if =high= grows larger. That gives =O(log n)= inserts and =O(1)= median lookups."
-
-* Thinking to Python mapping
-
-Use this quick lookup table when translating an interview prompt into a concrete Python data structure and invariant.
-
-| Interview cue | Pattern to reach for | Python idiom and complexity |
-|---+---+---|
-| Need sorted order from a BST | Inorder DFS | Left, visit, right in =O(n)= |
-| Tree depth could exceed 1000 | Iterative DFS | Explicit =list= stack, =O(h)= auxiliary memory |
-| Shortest path or level summary | Level-order BFS | =collections.deque= with =for _ in range(len(q)):=, =O(w)= space |
-| Validate BST property | Ancestor bounds DFS | Pass =(low, high)= down, strict =low < val < high= |
-| Path may not cross the root | Return one, track another | Return local branch, update =nonlocal best= in =O(n)= |
-| Split point of two tree nodes | Postorder LCA or BST walk | =O(n)= postorder (track =found_p/q=) or =O(h)= / =O(1)= on BST |
-| Lossless tree wire format | Preorder + null sentinels | =#= for =None= + =iter(tokens)= in =O(n)= |
-| Prefix lookup or autocomplete | Trie (prefix tree) | =Dict[str, TrieNode]= + =is_end=, =O(L)= per op |
-| Keep top K from large stream | Bounded min-heap | =heappush= until size =k=, then =heappushpop=, =O(n log k)= |
-| Merge K sorted linked lists | Frontier min-heap | Push =(node.val, list_idx, node)= for safe tie-breaking |
-| Delete arbitrary item in heap | Lazy deletion | =Counter= of delayed items + =_prune()= top, =O(log n)= amortized |
-| Live median of a data stream | Two heaps | Negated max-heap =low= and min-heap =high=, =O(log n)= |
-
-* Drill
-
-
-** Interactive check
-
-#+NAME: ex-kth-largest-heap
-#+EXERCISE: Kth largest element with a size-k min-heap
-#+CHECK: PASS: 6/6
-#+BEGIN_SRC python
-import heapq
-from typing import List
-
-
-def find_kth_largest(nums: List[int], k: int) -> int:
-    # Return the kth largest element in O(n log k) time using a size-k min-heap.
-    raise NotImplementedError
-
-
-def _run_tests() -> None:
-    cases = [
-        ([3, 2, 1, 5, 6, 4], 2, 5),
-        ([3, 2, 3, 1, 2, 4, 5, 5, 6], 4, 4),
-        ([10, 4, 7, 2, 9], 1, 10),
-        ([10, 4, 7, 2, 9], 5, 2),
-        ([-5, -1, -3, -2], 2, -2),
-        ([7], 1, 7),
-    ]
-    passed = 0
-    try:
-        for nums, k, expected in cases:
-            assert find_kth_largest(list(nums), k) == expected
-            passed += 1
-    except NotImplementedError:
-        print("TODO")
-        return
-    print(f"PASS: {passed}/{len(cases)}")
-
-
-if __name__ == "__main__":
-    _run_tests()
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
+
+def level_order(root: Optional[TreeNode]) -> List[List[int]]:
+    pass
+
+tests = [(None, []), (TreeNode(7), [[7]]),
+         (TreeNode(3, TreeNode(9), TreeNode(20, TreeNode(15), TreeNode(7))), [[3], [9, 20], [15, 7]]),
+         (TreeNode(1, TreeNode(2, TreeNode(4)), TreeNode(3, None, TreeNode(5))), [[1], [2, 3], [4, 5]])]
+got = [level_order(r) for r, _ in tests]
+print("TODO" if any(x is None for x in got) else f"PASS: {sum(a == b for a, (_, b) in zip(got, tests))}/{len(tests)}")
 #+END_SRC
 
 #+BEGIN_HINT
-Keep a min-heap of at most =k= elements holding the =k= largest values seen so far. Use =heapq.heappush= until =len(heap) == k=, then call =heapq.heapreplace= whenever a new element exceeds =heap[0]=; after one pass, =heap[0]= is the kth largest.
+Return =[]= if =root is None=. Inside =while q:=, collect one =row = []= across =for _ in range(len(q)):=, popping with =q.popleft()= and appending non-=None= children.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import deque
+from typing import Deque, List, Optional
+
+class TreeNode:
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
+
+def level_order(root: Optional[TreeNode]) -> List[List[int]]:
+    if not root:
+        return []
+    q: Deque[TreeNode] = deque([root])
+    levels: List[List[int]] = []
+    while q:
+        row: List[int] = []
+        for _ in range(len(q)):
+            node = q.popleft()
+            row.append(node.val)
+            if node.left:
+                q.append(node.left)
+            if node.right:
+                q.append(node.right)
+        levels.append(row)
+    return levels
+
+tests = [(None, []), (TreeNode(7), [[7]]),
+         (TreeNode(3, TreeNode(9), TreeNode(20, TreeNode(15), TreeNode(7))), [[3], [9, 20], [15, 7]]),
+         (TreeNode(1, TreeNode(2, TreeNode(4)), TreeNode(3, None, TreeNode(5))), [[1], [2, 3], [4, 5]])]
+print(f"PASS: {sum(level_order(r) == b for r, b in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* BST validation and LCA
+
+Consider this sneaky tree: root =5=, left child =1=, right child =7=, and =7='s left child is =4=.
+
+#+BEGIN_SRC diagram
+      5
+     / \
+    1   7
+       / \
+      4   8   <-- 4 < 7 looks fine locally, but 4 < 5 violates the root!
+#+END_SRC
+
+Checking only =left.val < node.val < right.val= falsely returns =True= here because =4 < 7= passes locally even though =4= sits in =5='s right subtree. Instead, pass the valid open interval =(lo, hi)= down from =(float("-inf"), float("inf"))=: going left tightens the upper bound to =(lo, node.val)=, and going right tightens the lower bound to =(node.val, hi)=. Strict inequalities (=lo < node.val < hi=) also reject duplicate values.
+
+For Lowest Common Ancestor (LCA) in a valid BST ($n <= 10^5$), walk down iteratively: while both $p$ and $q$ are smaller than =cur.val=, go left; while both are larger, go right; the first node where they split is the LCA.
+
+#+BEGIN_SRC python
+from typing import Optional
+
+class TreeNode:
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
+
+def bst_lca(root: Optional[TreeNode], p: int, q: int) -> Optional[int]:
+    cur = root
+    while cur:
+        if p < cur.val and q < cur.val:
+            cur = cur.left
+        elif p > cur.val and q > cur.val:
+            cur = cur.right
+        else:
+            return cur.val
+    return None
+
+bst = TreeNode(6, TreeNode(2, TreeNode(0), TreeNode(4)), TreeNode(8, TreeNode(7), TreeNode(9)))
+print("lca(2, 8):", bst_lca(bst, 2, 8))
+print("lca(0, 4):", bst_lca(bst, 0, 4))
+#+END_SRC
+
+#+RESULTS:
+: lca(2, 8): 6
+: lca(0, 4): 2
+
+#+NAME: ex-tree-validate-bst
+#+EXERCISE: Validate Binary Search Tree
+#+CHECK: PASS: 5/5
+#+BEGIN_SRC python
+from typing import Optional
+
+class TreeNode:
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
+
+def is_valid_bst(root: Optional[TreeNode]) -> bool:
+    pass
+
+trap = TreeNode(5, TreeNode(1), TreeNode(7, TreeNode(4), TreeNode(8)))
+tests = [(None, True), (TreeNode(2, TreeNode(1), TreeNode(3)), True),
+         (TreeNode(2, TreeNode(2), TreeNode(2)), False), (trap, False),
+         (TreeNode(10, TreeNode(5, TreeNode(2), TreeNode(8)), TreeNode(15)), True)]
+got = [is_valid_bst(r) for r, _ in tests]
+print("TODO" if any(x is None for x in got) else f"PASS: {sum(a == b for a, (_, b) in zip(got, tests))}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Write =dfs(node, lo, hi)= seeded with =float("-inf")= and =float("inf")=. Reject any node where =not (lo < node.val < hi)=, then recurse on =(node.left, lo, node.val)= and =(node.right, node.val, hi)=.
+#+END_HINT
+
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import Optional
+
+class TreeNode:
+    def __init__(self, val: int, left: Optional["TreeNode"] = None,
+                 right: Optional["TreeNode"] = None):
+        self.val, self.left, self.right = val, left, right
+
+def is_valid_bst(root: Optional[TreeNode]) -> bool:
+    def dfs(node: Optional[TreeNode], lo: float, hi: float) -> bool:
+        if not node:
+            return True
+        if not (lo < node.val < hi):
+            return False
+        return dfs(node.left, lo, node.val) and dfs(node.right, node.val, hi)
+    return dfs(root, float("-inf"), float("inf"))
+
+trap = TreeNode(5, TreeNode(1), TreeNode(7, TreeNode(4), TreeNode(8)))
+tests = [(None, True), (TreeNode(2, TreeNode(1), TreeNode(3)), True),
+         (TreeNode(2, TreeNode(2), TreeNode(2)), False), (trap, False),
+         (TreeNode(10, TreeNode(5, TreeNode(2), TreeNode(8)), TreeNode(15)), True)]
+print(f"PASS: {sum(is_valid_bst(r) == b for r, b in tests)}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Merge K sorted lists with heapq
+
+Suppose you have $k = 3$ sorted lists =[[1, 4, 5], [1, 3, 4], [2, 6]]= totaling $N$ items. Concatenating and sorting takes $O(N log N)$, ignoring that each list is already sorted.
+
+Instead, keep only the *front* element of each list in a min-heap (size at most $k$). Each pop emits the global smallest element in $O(log k)$ and pushes the next element from that same list, giving $O(N log k)$ total time and $O(k)$ heap space. Store =(val, list_idx, elem_idx)= — if you instead pushed =(val, node)= on =ListNode= objects, two equal values would make Python compare the second tuple elements (=node_a < node_b=) and crash with =TypeError=.
+
+#+BEGIN_SRC python
+import heapq
+from typing import List, Tuple
+
+def kth_smallest_in_rows(rows: List[List[int]], k: int) -> int:
+    heap: List[Tuple[int, int, int]] = [(row[0], r, 0) for r, row in enumerate(rows) if row]
+    heapq.heapify(heap)
+    val = 0
+    for _ in range(k):
+        val, r, c = heapq.heappop(heap)
+        if c + 1 < len(rows[r]):
+            heapq.heappush(heap, (rows[r][c + 1], r, c + 1))
+    return val
+
+print("5th smallest:", kth_smallest_in_rows([[1, 5, 9], [10, 11, 13], [12, 13, 15]], 5))
+#+END_SRC
+
+#+RESULTS:
+: 5th smallest: 11
+
+#+NAME: ex-tree-merge-k
+#+EXERCISE: Merge K Sorted Lists
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+import heapq
+from typing import List
+
+def merge_k_lists(lists: List[List[int]]) -> List[int]:
+    pass
+
+tests = [([[1, 4, 5], [1, 3, 4], [2, 6]], [1, 1, 2, 3, 4, 4, 5, 6]),
+         ([], []), ([[], [1], []], [1]), ([[-3, 0], [-5, 2, 2], [1]], [-5, -3, 0, 1, 2, 2])]
+got = [merge_k_lists(ls) for ls, _ in tests]
+print("TODO" if any(x is None for x in got) else f"PASS: {sum(a == b for a, (_, b) in zip(got, tests))}/{len(tests)}")
+#+END_SRC
+
+#+BEGIN_HINT
+Seed the heap with =(lst[0], i, 0)= for each non-empty list, call =heapq.heapify(heap)=, and on each =heappop= append =val= and push =(lists[i][j + 1], i, j + 1)= when =j + 1 < len(lists[i])=.
 #+END_HINT
 
 #+BEGIN_SOLUTION
 #+BEGIN_SRC python
 import heapq
-from typing import List
+from typing import List, Tuple
 
+def merge_k_lists(lists: List[List[int]]) -> List[int]:
+    heap: List[Tuple[int, int, int]] = [(lst[0], i, 0) for i, lst in enumerate(lists) if lst]
+    heapq.heapify(heap)
+    out: List[int] = []
+    while heap:
+        val, i, j = heapq.heappop(heap)
+        out.append(val)
+        if j + 1 < len(lists[i]):
+            heapq.heappush(heap, (lists[i][j + 1], i, j + 1))
+    return out
 
-def find_kth_largest(nums: List[int], k: int) -> int:
-    heap: List[int] = []
-    for x in nums:
-        if len(heap) < k:
-            heapq.heappush(heap, x)
-        elif x > heap[0]:
-            heapq.heapreplace(heap, x)
-    return heap[0]
-
-
-def _run_tests() -> None:
-    cases = [
-        ([3, 2, 1, 5, 6, 4], 2, 5),
-        ([3, 2, 3, 1, 2, 4, 5, 5, 6], 4, 4),
-        ([10, 4, 7, 2, 9], 1, 10),
-        ([10, 4, 7, 2, 9], 5, 2),
-        ([-5, -1, -3, -2], 2, -2),
-        ([7], 1, 7),
-    ]
-    passed = 0
-    try:
-        for nums, k, expected in cases:
-            assert find_kth_largest(list(nums), k) == expected
-            passed += 1
-    except NotImplementedError:
-        print("TODO")
-        return
-    print(f"PASS: {passed}/{len(cases)}")
-
-
-if __name__ == "__main__":
-    _run_tests()
+tests = [([[1, 4, 5], [1, 3, 4], [2, 6]], [1, 1, 2, 3, 4, 4, 5, 6]),
+         ([], []), ([[], [1], []], [1]), ([[-3, 0], [-5, 2, 2], [1]], [-5, -3, 0, 1, 2, 2])]
+print(f"PASS: {sum(merge_k_lists(ls) == b for ls, b in tests)}/{len(tests)}")
 #+END_SRC
 
 #+RESULTS:
-: PASS: 6/6
+: PASS: 4/4
 #+END_SOLUTION
-
-Solve these four problems under a timer without peeking at solutions. State your invariant and complexity out loud before writing the first line of code.
-
-- *Binary Tree Right Side View (15 min):* Given the root of a binary tree, return the values of the nodes you can see ordered from top to bottom when standing on the right side. Solve it once with level-order BFS using =collections.deque= and explain how you would adapt it to DFS.
-- *Kth Smallest Element in a BST (15 min):* Given the root of a BST and a 1-indexed integer =k=, return the smallest element at rank =k=. Use an iterative inorder traversal that stops early as soon as you pop the element at rank =k=, achieving =O(h + k)= time.
-- *Design Add and Search Words (20 min):* Implement a Trie supporting =add_word(word)= and =search(pattern)= where =.= matches any single character. Branch recursively only when you hit =.=, and state the worst-case time complexity when the pattern is all dots.
-- *K Closest Points to Origin (20 min):* Given a list of 2D points =(x, y)= and an integer =k=, return the =k= points closest to =(0, 0)=. Compare squared distances =x * x + y * y= to avoid floating-point square roots, and maintain a max-heap of size =k= using negated distances for =O(n log k)= time.
-
-* Interview notes
-
-- Always ask whether duplicate values are allowed in a BST and which side they belong to. Standard LeetCode BSTs forbid duplicates, so =low < node.val < high= is strict.
-- Ask whether =p= and =q= are guaranteed to exist in the tree for LCA. If one might be missing, never early-return on =p= or =q= before traversing its children, or ancestor-descendant pairs will miss the second flag.
-- Remember =heapq.heapify(nums)= is =O(n)=, not =O(n log n)=. If you already have all elements in memory and only need to pop =k= smallest items, =heapify= plus =k= pops runs in =O(n + k log n)=.
-- Never mutate a priority field inside an object while it sits in a =heapq= list. Python's heap does not observe in-place changes; push a fresh entry and lazily discard stale entries when popped.
-- State space complexity accurately for trees: it is ~O(h)~ for DFS (from ~O(log n)~ balanced to ~O(n)~ skewed) and ~O(w)~ for BFS, where ~w~ is the maximum width of any level (up to ~n / 2 = O(n)~ on the bottom level of a full tree).
-
-* Sources
-
-#+BEGIN_SRC text
-https://docs.python.org/3/library/heapq.html
-https://docs.python.org/3/library/collections.html
-https://docs.python.org/3/library/sys.html
-https://opendatastructures.org/ods-python/6_Binary_Trees.html
-https://opendatastructures.org/ods-python/10_Heaps.html
-#+END_SRC

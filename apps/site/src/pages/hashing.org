@@ -1,286 +1,16 @@
-#+TITLE: Hashing: From O(1) Lookups to LRU Caches and Hash Flooding
-#+SUBTITLE: How hash tables work, the patterns they unlock, and where they break
+#+TITLE: Hashing Patterns and LRU Cache
+#+SUBTITLE: Complement lookups, grouping keys, start-only scans, and O(1) recency caches
 
-Most interview problems that feel like =O(n^2)= brute force collapse to =O(n)= the moment you reach for a hash table. You already use =dict= and =set= every day, so the temptation is to treat them as magic boxes. That works right up until an interviewer asks you to implement an LRU cache without =OrderedDict=, build a hash map from scratch, explain why ={1: "a", 1.0: "b", True: "c"}= has length 1, or explain how hash flooding degrades a table to quadratic time.
+Using =dict=, =set=, and =defaultdict= from [[collections-api]], four hashing patterns eliminate $O(n^2)$ inner loops across most array, string, and cache-design interviews.
 
-This lesson opens the hood on hash tables, builds the core interview patterns on top of them, walks through both versions of LRU Cache, implements a resizing =HashMap= from scratch, and finishes with the security angle that catches even senior candidates off guard: hash flooding.
+* Complement lookup (Two Sum)
 
-* What actually matters
+Given =nums = [3, 2, 4]= and =target = 6=, find two distinct indices summing to =target= in $O(n)$ time.
 
-- *Hash tables trade space for $O(1)$ average lookup*, turning nested $O(n^2)$ membership, complement, and prefix-sum checks (see [[arrays-windows]]) into single-pass scans.
-- *Canonical immutable keys* (=tuple=, =frozenset=, =str=) let you group equivalent objects cleanly with =collections.defaultdict= or =collections.Counter= without mutating inputs.
-- *Composite structures* pair a =dict= with an ordered structure — like a doubly linked list for an LRU Cache (or =collections.OrderedDict=) — to get $O(1)$ lookup, recency updates, and tail eviction together; see [[stacks-queues]] for other $O(1)$ endpoint structures.
-
-#+CAPTION: LRU Cache architecture combining O(1) dict lookup with O(1) doubly linked list updates and tail eviction.
-#+BEGIN_SRC typst :results svg
-#import "@preview/cetz:0.5.2": canvas
-
-#set page(margin: 12pt)
-#set text(size: 9pt)
-
-#let teal = rgb("#1A9988")
-#let teal-bg = rgb("#F2F8F6")
-#let rust = rgb("#B3402E")
-#let rust-bg = rgb("#FDF3F1")
-#let muted = luma(130)
-#let mono = "DejaVu Sans Mono"
-
-#let node-w = 60pt
-#let list-h = 28pt
-#let gap = 30pt
-#let row-y = 0pt
-#let dict-y = 62pt
-
-#let two(main, sub, fill: black) = context {
-  let s = text(size: 8pt, fill: fill, sub)
-  let w = calc.max(measure(main).width, measure(s).width)
-  stack(
-    dir: ttb,
-    spacing: 1pt,
-    box(width: w, align(center, main)),
-    box(width: w, align(center, s)),
-  )
-}
-
-#canvas({
-  import "@preview/cetz:0.5.2": draw
-  import draw: *
-
-  let xh = 0pt
-  let xb = xh + 44pt + gap
-  let xa = xb + node-w + gap
-  let xc = xa + node-w + gap
-  let xt = xc + node-w + gap
-  let cH = xh + 22pt
-  let cB = xb + node-w / 2
-  let cA = xa + node-w / 2
-  let cC = xc + node-w / 2
-  let cT = xt + 22pt
-  let node-top = row-y + list-h / 2
-  let node-bot = row-y - list-h / 2
-  let key-bot = dict-y - 11pt
-
-  let put-box(pos, body, w, h, fill: white, paint: muted, weight: 0.9pt) = {
-    rect(
-      (pos.at(0) - w / 2, pos.at(1) - h / 2),
-      (pos.at(0) + w / 2, pos.at(1) + h / 2),
-      fill: fill,
-      stroke: (paint: paint, thickness: weight),
-      radius: 3pt,
-    )
-    content(pos, body)
-  }
-
-  // dict row
-  content((35pt, dict-y), two([*dict*], [O(1) key -> node], fill: muted))
-  put-box((cB, dict-y), text(font: mono, "\"b\""), 24pt, 22pt, fill: teal-bg, paint: teal, weight: 1pt)
-  put-box((cA, dict-y), text(font: mono, "\"a\""), 24pt, 22pt, fill: teal-bg, paint: teal, weight: 1pt)
-  put-box((cC, dict-y), text(font: mono, "\"c\""), 24pt, 22pt, fill: rust-bg, paint: rust, weight: 1pt)
-  put-box((348pt, dict-y), two([*Evicted*], text(font: mono, "del dict[\"c\"]"), fill: rust), 80pt, 32pt, fill: rust-bg, paint: rust, weight: 1pt)
-
-  // list row
-  put-box((cH, row-y), [*HEAD*], 44pt, 22pt)
-  put-box((cB, row-y), two([*b : 2*], [MRU], fill: teal), node-w, list-h, fill: teal-bg, paint: teal, weight: 1.2pt)
-  put-box((cA, row-y), [*a : 1*], node-w, list-h)
-  put-box((cC, row-y), two([*c : 3*], [LRU], fill: rust), node-w, list-h, fill: rust-bg, paint: rust, weight: 1.2pt)
-  put-box((cT, row-y), [*TAIL*], 44pt, 22pt)
-
-  let head(end: false, start: false) = (
-    sep: 0pt,
-    ..if end { (end: ">") } else { () },
-    ..if start { (start: ">") } else { () },
-  )
-
-  // dict -> node pointers
-  for (cx, col) in ((cB, teal), (cA, teal), (cC, rust)) {
-    line(
-      (cx, key-bot), (cx, node-top),
-      mark: (end: ">", length: 4.6pt, width: 3.2pt),
-      stroke: (paint: col, thickness: 1pt, dash: "dashed"),
-    )
-  }
-
-  // doubly linked list
-  for (ax, bx) in ((xh + 44pt, xb), (xb + node-w, xa), (xa + node-w, xc), (xc + node-w, xt)) {
-    line(
-      (ax, row-y), (bx, row-y),
-      mark: (start: ">", end: ">", length: 4.6pt, width: 3.2pt),
-      stroke: (paint: muted, thickness: 0.9pt),
-    )
-  }
-
-  // eviction
-  line(
-    (xc + 40pt, node-top), (340pt, dict-y - 16pt),
-    mark: (end: ">", length: 4.6pt, width: 3.2pt),
-    stroke: (paint: rust, thickness: 1.1pt),
-  )
-  content((352pt, 26pt), text(size: 8pt, fill: rust)[O(1) evict])
-
-  // move-to-front
-  bezier(
-    (cC, node-bot), (cB, node-bot), (248pt, -40pt), (140pt, -40pt),
-    mark: (end: ">", length: 4.6pt, width: 3.2pt),
-    stroke: (paint: teal, thickness: 1.1pt),
-  )
-  content((194pt, -51pt), text(size: 8pt, fill: teal)[O(1) move to front on get/put])
-})
-#+END_SRC
-
-* How a Hash Table Actually Works
-
-At its core, a hash table is a plain array paired with a deterministic function that turns a key into an array index.
-
-- Take a key, such as ="cat"=.
-- Run a hash function ~h = hash(key)~ to get an integer.
-- Map that integer into a valid slot in an array of size =cap= using ~index = h % cap~ (or =h & (cap - 1)= when =cap= is a power of two).
-- Store or read the entry at that slot in =O(1)= average time.
-
-#+BEGIN_SRC diagram
-  key ("cat") --> hash(key) --> 8392014 --> index = h & (cap - 1) --> [2]
-
-  Buckets (capacity = 8):
-  [0] -> (empty)
-  [1] -> ("dog", 4)
-  [2] -> ("cat", 9) -> ("owl", 2)   <-- collision resolved by chaining
-  [3] -> (empty)
-  ...
-#+END_SRC
-
-** Collisions: Separate Chaining vs Open Addressing
-
-Because there are infinitely many possible keys and only finitely many buckets, two distinct keys will eventually land on the same index. That is a *collision*, and there are two classic ways to handle it.
-
-- *Separate chaining*: each bucket holds a small collection (a linked list or dynamic array) of =(key, value)= pairs that landed on that index. On lookup, you jump to the bucket and scan only the handful of entries inside it.
-- *Open addressing*: every entry lives directly inside the main array. When a slot is already taken, you *probe* forward along a deterministic sequence until you find the key or an empty slot. Linear probing checks =i + 1=, =i + 2=; CPython uses *perturbation probing*: ~i = (5 * i + 1 + perturb) & mask~ with ~perturb >>= 5~ each step, which mixes the upper bits of the hash into the probe sequence so keys sharing low bits quickly diverge.
-
-| Strategy | Memory layout | Cache behavior | Deletion |
-|---+---+---+---|
-| Separate chaining | Array of bucket lists | Pointer chasing between buckets | Simple removal from bucket |
-| Open addressing | Flat array of entries | Strong spatial locality | Needs tombstone markers |
-
-Wait — why does open addressing need tombstones on deletion? If key =A= hashed to slot 2, key =B= also hashed to slot 2 and probed to slot 3, and you later delete =A= by setting slot 2 back to empty, then a future lookup for =B= would stop at slot 2 and falsely report =B= as missing. A tombstone (dummy marker) tells lookups to keep probing while letting future inserts reuse the slot.
-
-** Load Factor, Resizing, and Complexity
-
-The *load factor* is ~alpha = n / cap~, the ratio of stored items to total slots. As =alpha= climbs, collision chains grow and probe sequences stretch. Open addressing is especially sensitive to high load factors, which is why CPython's =dict= resizes whenever the table exceeds *2/3 full* (~usable = (cap * 2) // 3~). Separate chaining tolerates slightly higher loads (commonly =0.75= to =1.0=).
-
-A single resize allocates a larger array (typically =2 * cap= or larger) and re-inserts every existing item, costing =O(n)=. Here is why insertion is still *amortized* =O(1)=: every time the table doubles from capacity =c= to =2 * c=, it copies at most =c= items, and it will not resize again until you insert roughly =c / 2= more items. Summing the resize work across =n= total insertions gives =1 + 2 + 4 + ... + n < 2 * n=, which averages out to less than two extra copies per insertion.
-
-| Operation | Average case | Worst case (all keys collide) |
-|---+---+---|
-| Lookup (=k in d=, =d[k]=) | =O(1)= | =O(n)= |
-| Insert (~d[k] = v~) | =O(1)= amortized | =O(n)= |
-| Delete (=del d[k]=) | =O(1)= amortized | =O(n)= |
-| Iterate all items | =O(n)= | =O(n)= |
-
-** Python's Compact Dict and Key-Sharing (PEP 412)
-
-Before Python 3.6, a =dict= was a single sparse open-addressing array where each slot held 24 bytes on 64-bit CPython: one 8-byte =Py_hash_t= integer plus two 8-byte pointers =(key, value)=. At two-thirds full, one-third of those 24-byte slots sat completely empty.
-
-Modern CPython (since Python 3.6) splits the table into two arrays:
-
-- *Sparse index table* (=indices=): a tiny array of signed integers (1 byte per slot when ~cap <= 128~, scaling to 2, 4, or 8 bytes for larger tables) that stores =DKIX_EMPTY= (=-1=), =DKIX_DUMMY= (=-2=), or a non-negative offset into the entries array.
-- *Dense entries array* (=entries=): a tightly packed array of =(hash, key, value)= rows appended strictly in insertion order.
-
-#+BEGIN_SRC diagram
-  Sparse indices (len 8, 1 byte each; -1 = EMPTY, -2 = DUMMY):
-  slot:   [ 0 ] [ 1 ] [ 2 ] [ 3 ] [ 4 ] [ 5 ] [ 6 ] [ 7 ]
-  value:  [ -1] [ 1 ] [ -1] [ 0 ] [ -2] [ -1] [ 2 ] [ -1]
-                  |             |                 |
-                  |   +---------+                 |
-                  v   v                           v
-  Dense entries (packed in insertion order):
-  idx 0: (hash("a"), "a", 10)
-  idx 1: (hash("b"), "b", 20)
-  idx 2: (hash("c"), "c", 30)
-#+END_SRC
-
-This layout solves two problems at once. First, empty slots cost 1 byte instead of 24 bytes, cutting memory usage by roughly 20 to 25 percent. Second, iterating over the dictionary just walks the dense =entries= array from index 0 upward — which is why Python =dict= preserves insertion order (guaranteed by the language spec since Python 3.7) and iterates faster than before.
-
-Two more CPython details worth knowing in senior interviews:
-
-- *Deletions leave holes until compaction*: deleting a key sets its =indices= slot to =DKIX_DUMMY= (=-2=) and clears its =entries= row to =NULL=. Repeated insert-and-delete cycles fill =entries= with holes, so CPython periodically rebuilds the table to compact them out even when =len(d)= stays constant.
-- *Key-sharing dictionaries (PEP 412)*: introduced in Python 3.3 and preserved in compact dicts, instances of the same class can share a single =indices= and keys table in their =__dict__=, storing only a compact per-instance values array (saving substantial memory when you allocate millions of objects).
-
-** The Hashability Contract and Three Classic Python Dict Traps
-
-In Python, every hashable key must obey two rules: if ~a == b~, then ~hash(a) == hash(b)~, and a key's hash must never change while it sits inside a =dict= or =set=. Immutable built-ins (=int=, =str=, =bytes=, =tuple= of hashables, =frozenset=) are hashable; mutable containers (=list=, =dict=, =set=) set ~__hash__ = None~ and raise =TypeError=. If a custom class defines =__eq__= without defining =__hash__=, Python automatically sets ~__hash__ = None~ to protect this contract.
-
-Watch out for three traps that come up in Python interviews:
-
-- *Trap 1* (~1 == 1.0 == True~): because ~1 == 1.0 == True~, Python enforces ~hash(1) == hash(1.0) == hash(True) == 1~. Inserting all three as keys produces a 1-element dict keeping the *first* key object and the *last* value.
-- *Trap 2* (=float("nan")=): ~nan != nan~, yet CPython checks object identity (=is=) before calling =__eq__=. So looking up the exact same =nan= object succeeds, while looking up a fresh =float("nan")= raises =KeyError=, and inserting two fresh =nan= objects creates two entries!
-- *Trap 3 (mutating a key in place)*: if a custom class hashes a mutable attribute and you mutate that attribute after inserting the object into a =dict=, the object stays stranded in its old bucket — =key in d= silently returns =False= even though =key= is still in =list(d.keys())=!
-
-#+BEGIN_SRC python
-cap = 8
-for key in [10, 18, 26, (1, 2)]:
-    h = hash(key)
-    print(f"key={key!r:<6} hash={h:<20} bucket={h & (cap - 1)}")
-
-try:
-    {[1, 2]: "nope"}
-except TypeError as exc:
-    print("unhashable:", exc)
-
-# Trap 1: 1 == 1.0 == True
-print("numeric trap:", {1: "int", 1.0: "float", True: "bool"})
-
-# Trap 2: float('nan') identity vs equality
-nan_a = float("nan")
-nan_b = float("nan")
-nan_dict = {nan_a: "first", nan_b: "second"}
-print("nan same obj:", nan_dict[nan_a], "fresh in dict:", float("nan") in nan_dict, "len:", len(nan_dict))
-
-
-# Trap 3: mutating a key after insertion
-class BadKey:
-    def __init__(self, val: int) -> None:
-        self.val = val
-
-    def __hash__(self) -> int:
-        return hash(self.val)
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, BadKey) and self.val == other.val
-
-
-k = BadKey(1)
-broken = {k: "stored"}
-k.val = 99
-print("mutated key in dict:", k in broken, "still in keys:", k in list(broken.keys()))
-#+END_SRC
-
-#+RESULTS:
-: key=10     hash=10                   bucket=2
-: key=18     hash=18                   bucket=2
-: key=26     hash=26                   bucket=2
-: key=(1, 2) hash=-3550055125485641917 bucket=3
-: unhashable: unhashable type: 'list'
-: numeric trap: {1: 'bool'}
-: nan same obj: first fresh in dict: False len: 2
-: mutated key in dict: False still in keys: True
-
-Notice something subtle in the first three lines of output: =10=, =18=, and =26= all landed in bucket =2=. Keep that in the back of your mind — we will come back to it when we talk about hash flooding.
-
-** How to explain this out loud
-
-"A hash table hashes each key to a bucket index so lookups, inserts, and deletes are O(1) on average, though O(n) worst-case if all keys collide. On collisions, separate chaining scans a per-bucket list while open addressing probes to another slot — CPython uses perturbation probing and resizes at a 2/3 load factor, which keeps inserts amortized O(1). Since Python 3.6, CPython dicts use a compact layout: a small sparse index array pointing into a dense entries array, which cuts memory overhead, preserves insertion order, and supports PEP 412 key sharing for class instances."
-
-* Frequency Counting and Grouping Patterns
-
-Once you trust =O(1)= average lookup, three workhorse patterns cover a huge share of coding interviews: complement lookup, canonical-key grouping, and sequence-start filtering.
-
-** Pattern 1: One-Pass Complement Lookup (Two-Sum)
-
-The naive Two-Sum checks every pair =(i, j)= in =O(n^2)=. Flip the question around: when you stand at index =i= with value =x=, you do not need to scan the rest of the array. You only need to ask one yes-or-no question: *have I already seen =target - x=?*
-
-A dictionary mapping =value -> index= answers that question in =O(1)= average time. Check for =target - x= /before/ inserting =x= so you never pair an element with itself — and so duplicates like =[3, 3]= with ~target = 6~ still find =(0, 1)=.
+The trap with putting everything into a dict first is accidentally pairing =3= at index =0= with itself (=6 - 3 = 3=). Instead, walk left to right and keep =seen= holding only *earlier* elements. At each =(i, x)=, check =target - x in seen= *before* storing =seen[x] = i=. On =[3, 3]= with =target = 6=, index =0= sees an empty dict and stores ={3: 0}=; index =1= finds =3= at index =0= and returns =(0, 1)=.
 
 #+BEGIN_SRC python
 from typing import Dict, List, Optional, Tuple
-
 
 def two_sum(nums: List[int], target: int) -> Optional[Tuple[int, int]]:
     seen: Dict[int, int] = {}
@@ -291,105 +21,188 @@ def two_sum(nums: List[int], target: int) -> Optional[Tuple[int, int]]:
         seen[x] = i
     return None
 
-
-print(two_sum([2, 7, 11, 15], 9))
-print(two_sum([3, 3], 6))
-print(two_sum([-3, 4, 3, 90], 0))
-print(two_sum([0, 0], 0))
-print(two_sum([], 0))
-print(two_sum([5], 10))
+print("basic:", two_sum([2, 7, 11, 15], 9))
+print("duplicates:", two_sum([3, 3], 6))
+print("none:", two_sum([3, 2, 4], 9))
 #+END_SRC
 
 #+RESULTS:
-: (0, 1)
-: (0, 1)
-: (0, 2)
-: (0, 1)
-: None
-: None
+: basic: (0, 1)
+: duplicates: (0, 1)
+: none: None
 
-** Pattern 2: Grouping Anagrams (Sorted Key vs Count Tuple)
+#+NAME: ex-hash-two-sum
+#+EXERCISE: Two Sum with Complement Lookup
+#+CHECK: PASS: 5/5
+#+BEGIN_SRC python
+from typing import Dict, List, Optional, Tuple
 
-Two strings are anagrams if they contain the exact same character frequencies. To group a list of =n= words of average length =k=, you map each word to a *canonical signature* that is identical for all anagrams and use that signature as a dictionary key.
+def two_sum(nums: List[int], target: int) -> Optional[Tuple[int, int]]:
+    return (-1, -1)
 
-There are two ways to build that signature:
+tests = [
+    ([2, 7, 11, 15], 9, (0, 1)), ([3, 2, 4], 6, (1, 2)),
+    ([3, 3], 6, (0, 1)), ([-3, 4, 3, 90], 0, (0, 2)), ([1, 2, 3], 7, None),
+]
+if two_sum([2, 7], 9) == (-1, -1):
+    print("TODO")
+else:
+    passed = 0
+    for nums, target, expected in tests:
+        assert two_sum(nums, target) == expected
+        passed += 1
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
 
-- *Sorted tuple key*: =tuple(sorted(word))= (or ="".join(sorted(word))=). Costs =O(k * log k)= per word, total =O(n * k * log k)=.
-- *26-count tuple key*: count ='a'= through ='z'= in a 26-element array and convert it to a =tuple=. Costs =O(k)= per word, total =O(n * k)=.
+#+BEGIN_HINT
+Check =target - x in seen= before inserting =seen[x] = i=.
+#+END_HINT
 
-Which one actually wins? Interviewers love asking this follow-up.
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import Dict, List, Optional, Tuple
 
-- For *short strings* (typical English words, ~k <= 20~) or *arbitrary Unicode text*, the sorted key wins in practice: CPython's =sorted()= runs in optimized C, avoids allocating a 26-slot list for a 4-letter word, and handles any character set without assumptions.
-- For *long lowercase ASCII strings* (say ~k = 1000~), the 26-count tuple wins cleanly because it avoids =k * log k= sorting and stays strictly linear in =k=.
+def two_sum(nums: List[int], target: int) -> Optional[Tuple[int, int]]:
+    seen: Dict[int, int] = {}
+    for i, x in enumerate(nums):
+        need = target - x
+        if need in seen:
+            return (seen[need], i)
+        seen[x] = i
+    return None
 
-Watch for a sneaky Python bug in the 26-count version: if you write ~counts[ord(ch) - ord("a")] += 1~ without validating ~"a" <= ch <= "z"~, an uppercase letter like ="Z"= gives ~ord("Z") - ord("a") == -7~. Python does NOT raise =IndexError= for =-7= — it silently wraps around to =counts[19]= (="t"=), corrupting your groups! Always validate the alphabet precondition explicitly.
+tests = [
+    ([2, 7, 11, 15], 9, (0, 1)), ([3, 2, 4], 6, (1, 2)),
+    ([3, 3], 6, (0, 1)), ([-3, 4, 3, 90], 0, (0, 2)), ([1, 2, 3], 7, None),
+]
+passed = 0
+for nums, target, expected in tests:
+    assert two_sum(nums, target) == expected
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 5/5
+#+END_SOLUTION
+
+* Grouping by a shared key (Group Anagrams)
+
+Given =["eat", "tea", "tan", "ate", "nat", "bat"]= ($n$ words, max length $k$), group words that are anagrams of each other.
+
+Two words belong in the same bucket if they reduce to the same immutable dictionary key in =defaultdict(list)=. Two clean choices:
+- *Sorted tuple key:* =sorted("eat")= returns the list =['a', 'e', 't']= (lists cannot be dict keys), so wrap it as =tuple(sorted(w))= to get =('a', 'e', 't')=. Works for any alphabet in $O(n dot k log k)$.
+- *26-count tuple key:* For lowercase ASCII ='a'..'z'=, count each letter in =[0] * 26= (guarding ="a" <= ch <= "z"= so uppercase cannot wrap negatively) and convert to =tuple(counts)=. Avoids sorting for $O(n dot k)$ time.
 
 #+BEGIN_SRC python
 from collections import defaultdict
 from typing import Dict, List, Tuple
 
-
 def group_anagrams_sorted(words: List[str]) -> List[List[str]]:
     groups: Dict[Tuple[str, ...], List[str]] = defaultdict(list)
-    for word in words:
-        groups[tuple(sorted(word))].append(word)
+    for w in words:
+        groups[tuple(sorted(w))].append(w)
     return list(groups.values())
-
 
 def group_anagrams_counts(words: List[str]) -> List[List[str]]:
     groups: Dict[Tuple[int, ...], List[str]] = defaultdict(list)
-    for word in words:
+    for w in words:
         counts = [0] * 26
-        for ch in word:
+        for ch in w:
             if not ("a" <= ch <= "z"):
-                raise ValueError(f"Expected lowercase ASCII a-z, got {ch!r}")
+                raise ValueError(f"non-lowercase ASCII: {ch!r}")
             counts[ord(ch) - ord("a")] += 1
-        groups[tuple(counts)].append(word)
+        groups[tuple(counts)].append(w)
     return list(groups.values())
-
 
 sample = ["eat", "tea", "tan", "ate", "nat", "bat"]
 print("sorted:", group_anagrams_sorted(sample))
 print("counts:", group_anagrams_counts(sample))
-print("empty list:", group_anagrams_counts([]))
-print("empty strs:", group_anagrams_counts(["", ""]))
-try:
-    group_anagrams_counts(["Z", "t"])
-except ValueError as exc:
-    print("caught non-lowercase:", exc)
 #+END_SRC
 
 #+RESULTS:
 : sorted: [['eat', 'tea', 'ate'], ['tan', 'nat'], ['bat']]
 : counts: [['eat', 'tea', 'ate'], ['tan', 'nat'], ['bat']]
-: empty list: []
-: empty strs: [['', '']]
-: caught non-lowercase: Expected lowercase ASCII a-z, got 'Z'
 
-** Pattern 3: Longest Consecutive Sequence in O(n)
+#+NAME: ex-hash-group-anagrams
+#+EXERCISE: Group Anagrams with a 26-Count Tuple Key
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from collections import defaultdict
+from typing import Dict, List, Tuple
 
-Given an unsorted array like =[100, 4, 200, 1, 3, 2]=, find the length of the longest consecutive integer sequence (=1, 2, 3, 4= -> length =4=). Sorting takes =O(n * log n)=, which is too slow for the =O(n)= requirement.
+def group_anagrams(words: List[str]) -> List[List[str]]:
+    pass
 
-Put all numbers into a =set= called =seen=. Now here is the key insight: *only start counting a streak at x if x - 1 is not in seen*.
-
-#+BEGIN_SRC diagram
-  seen = {100, 4, 200, 1, 3, 2}
-
-  x = 100:  99 not in seen? YES -> start streak: 100            (len 1)
-  x = 4:     3 not in seen? NO  -> skip! (not a sequence start)
-  x = 200: 199 not in seen? YES -> start streak: 200            (len 1)
-  x = 1:     0 not in seen? YES -> start streak: 1 -> 2 -> 3 -> 4 (len 4)
-  x = 3:     2 not in seen? NO  -> skip!
-  x = 2:     1 not in seen? NO  -> skip!
+tests = [
+    (["eat", "tea", "tan", "ate", "nat", "bat"], [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]]),
+    ([""], [[""]]), (["a", "b", "a"], [["a", "a"], ["b"]]), ([], []),
+]
+passed = 0
+for words, expected in tests:
+    got = group_anagrams(words)
+    if got is None:
+        print("TODO")
+        break
+    assert sorted(sorted(g) for g in got) == expected
+    passed += 1
+else:
+    print(f"PASS: {passed}/{len(tests)}")
 #+END_SRC
 
-Why is the nested =while= loop still =O(n)= average time and not =O(n^2)=? Count how many times any single element =y= is visited by the inner =while= loop. Every consecutive block =[start, start + 1, ..., end]= has exactly one starting element where =start - 1 not in seen=. So the inner =while= loop walks across each element in =seen= *at most once across the entire run*. One outer-loop check plus at most one inner-loop visit per distinct number equals =O(n)= total work.
+#+BEGIN_HINT
+Build =counts = [0] * 26= per word, guard ="a" <= ch <= "z"=, increment =counts[ord(ch) - ord("a")]=, and append =w= to =groups[tuple(counts)]=.
+#+END_HINT
 
-One subtle trap: iterate over =seen= (the deduplicated set), not over the original =nums= list. If =nums= contains =[1, 1, 1, ..., 1, 2, 3, ..., k]=, iterating over =nums= would re-walk the entire streak for every duplicate =1= and blow up to =O(n^2)=!
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import defaultdict
+from typing import Dict, List, Tuple
+
+def group_anagrams(words: List[str]) -> List[List[str]]:
+    groups: Dict[Tuple[int, ...], List[str]] = defaultdict(list)
+    for w in words:
+        counts = [0] * 26
+        for ch in w:
+            if not ("a" <= ch <= "z"):
+                raise ValueError(f"non-lowercase ASCII: {ch!r}")
+            counts[ord(ch) - ord("a")] += 1
+        groups[tuple(counts)].append(w)
+    return list(groups.values())
+
+tests = [
+    (["eat", "tea", "tan", "ate", "nat", "bat"], [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]]),
+    ([""], [[""]]), (["a", "b", "a"], [["a", "a"], ["b"]]), ([], []),
+]
+passed = 0
+for words, expected in tests:
+    assert sorted(sorted(g) for g in group_anagrams(words)) == expected
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
+
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* Start-only set scan (Longest Consecutive Sequence)
+
+Given =nums = [100, 4, 200, 1, 3, 2]=, find the longest consecutive integer run (=1, 2, 3, 4= -> length =4=) in $O(n)$ average time without sorting.
+
+Put every number in =seen = set(nums)=. Counting forward from *every* number would walk =2 -> 3 -> 4=, then =3 -> 4=, then =4= — doing $O(n^2)$ work on =[1..n]=. Instead, only start walking from =x= when =x - 1 not in seen= (meaning =x= is the true start of a run):
+
+#+BEGIN_SRC diagram
+seen = {100, 4, 200, 1, 3, 2}
+x=100:  99 not in seen -> walk 100 (len 1)
+x=4:     3 is in seen  -> skip
+x=1:     0 not in seen -> walk 1 -> 2 -> 3 -> 4 (len 4)
+x=3, 2:  predecessor in seen -> skip
+#+END_SRC
+
+Now each number is checked once in the outer loop and walked at most once by the inner =while= loop ($O(n)$ total). Always loop =for x in seen:= rather than =for x in nums:= — if =nums= has 10,000 copies of =1= followed by =2..10000=, looping over =nums= would re-walk the entire streak 10,000 times and blow up to $O(n^2)$.
 
 #+BEGIN_SRC python
 from typing import List
-
 
 def longest_consecutive(nums: List[int]) -> int:
     seen = set(nums)
@@ -402,580 +215,223 @@ def longest_consecutive(nums: List[int]) -> int:
             best = max(best, cur - x)
     return best
 
-
-print(longest_consecutive([100, 4, 200, 1, 3, 2]))
-print(longest_consecutive([0, 3, 7, 2, 5, 8, 4, 6, 0, 1]))
-print(longest_consecutive([-3, -2, -1, 0, 5]))
-print(longest_consecutive([1, 1, 1, 2, 3, 4]))
-print(longest_consecutive([]))
+print("run:", longest_consecutive([100, 4, 200, 1, 3, 2]))
+print("dups:", longest_consecutive([0, 3, 7, 2, 5, 8, 4, 6, 0, 1]))
 #+END_SRC
 
 #+RESULTS:
-: 4
-: 9
-: 4
-: 4
-: 0
+: run: 4
+: dups: 9
 
-** How to explain this out loud
-
-"If I sort first, that is O(n * log n). To hit O(n) average time, I throw everything into a set and only launch a forward walk from numbers where x - 1 is not in the set, meaning x is the true start of a consecutive run. Even though there is a while loop inside the for loop, each number in the set is walked by the while loop at most once overall, so the total work is linear. And iterating over the set instead of the input list avoids re-walking streaks on duplicate start values."
-
-* Prefix Sums and Composite Tuple Keys
-
-Hash tables shine whenever you need to remember *structured state* rather than a single scalar. In Python, an immutable =tuple= of hashable values is the cleanest way to package multi-part state into a dictionary or set key.
-
-** Prefix Sum + Hash Map (Subarray Sum Equals K)
-
-When an array can contain negative numbers or zeros, sliding windows break because expanding the window does not monotonically increase the sum. Instead, track the running prefix sum =pref=. A subarray ending at the current index sums to =k= whenever a previous prefix sum equaled =pref - k=.
-
-Store a frequency map ~counts = {0: 1}~. Seeding ={0: 1}= represents the empty prefix before index 0, so a subarray starting at index 0 that already equals =k= is counted properly. Two subtle details make this bug-free:
-
-- *Read before updating*: always add =counts.get(pref - k, 0)= /before/ incrementing =counts[pref]=. Otherwise, when ~k == 0~, you would mistakenly count the zero-length empty subarray at every index!
-- *Use a plain dict with .get(), not defaultdict(int) on reads*: doing =counts[pref - k]= on a =defaultdict(int)= inserts a zero entry for every missing lookup, doubling memory usage and triggering extra resizes.
-
-** Composite Tuple Keys: Isomorphic Strings and Valid Sudoku
-
-- *Isomorphic strings*: two strings =s= and =t= are isomorphic if there is a bijection (one-to-one mapping) between their characters. Track two dictionaries (=s_to_t= and =t_to_s=) so neither two source characters map to the same target nor one source character maps to two targets.
-- *Valid Sudoku*: instead of maintaining 27 separate sets (9 rows, 9 columns, 9 boxes), skip empty ="."= cells and use one =seen= set of tagged tuples: =("r", r, val)=, =("c", c, val)=, and =("b", r // 3, c // 3, val)=. If any of the three tuples is already in =seen=, the board is invalid.
-
+#+NAME: ex-hash-longest-consec
+#+EXERCISE: Longest Consecutive Sequence in O(n)
+#+CHECK: PASS: 5/5
 #+BEGIN_SRC python
-from typing import Dict, List, Set, Tuple
+from typing import List
 
+def longest_consecutive(nums: List[int]) -> int:
+    pass
 
-def subarray_sum_count(nums: List[int], k: int) -> int:
-    counts: Dict[int, int] = {0: 1}
-    pref = 0
-    total = 0
-    for x in nums:
-        pref += x
-        total += counts.get(pref - k, 0)
-        counts[pref] = counts.get(pref, 0) + 1
-    return total
+tests = [
+    ([100, 4, 200, 1, 3, 2], 4), ([0, 3, 7, 2, 5, 8, 4, 6, 0, 1], 9),
+    ([], 0), ([5, 5, 5], 1), ([-2, -1, 0, 1, 10], 4),
+]
+passed = 0
+for nums, expected in tests:
+    got = longest_consecutive(nums)
+    if got is None:
+        print("TODO")
+        break
+    assert got == expected
+    passed += 1
+else:
+    print(f"PASS: {passed}/{len(tests)}")
+#+END_SRC
 
+#+BEGIN_HINT
+Loop =for x in seen:= (the deduplicated set) and only extend forward when =x - 1 not in seen=.
+#+END_HINT
 
-def is_isomorphic(s: str, t: str) -> bool:
-    if len(s) != len(t):
-        return False
-    s_to_t: Dict[str, str] = {}
-    t_to_s: Dict[str, str] = {}
-    for a, b in zip(s, t):
-        if (a in s_to_t and s_to_t[a] != b) or (b in t_to_s and t_to_s[b] != a):
-            return False
-        s_to_t[a] = b
-        t_to_s[b] = a
-    return True
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List
 
+def longest_consecutive(nums: List[int]) -> int:
+    seen = set(nums)
+    best = 0
+    for x in seen:
+        if x - 1 not in seen:
+            cur = x
+            while cur in seen:
+                cur += 1
+            best = max(best, cur - x)
+    return best
 
-def is_valid_sudoku_cells(cells: List[Tuple[int, int, str]]) -> bool:
-    seen: Set[Tuple[object, ...]] = set()
-    for r, c, val in cells:
-        if val == ".":
-            continue
-        tags = [
-            ("r", r, val),
-            ("c", c, val),
-            ("b", r // 3, c // 3, val),
-        ]
-        for tag in tags:
-            if tag in seen:
-                return False
-            seen.add(tag)
-    return True
-
-
-print("subarray_sum:", subarray_sum_count([1, 2, 3, -2, 2], 3))
-print("subarray k=0:", subarray_sum_count([0, 0, 0], 0))
-print("subarray empty:", subarray_sum_count([], 0))
-print("isomorphic egg/add:", is_isomorphic("egg", "add"))
-print("isomorphic ab/aa:", is_isomorphic("ab", "aa"))
-print("sudoku valid:", is_valid_sudoku_cells([(0, 0, "5"), (0, 1, "."), (1, 0, "6")]))
-print("sudoku dup box:", is_valid_sudoku_cells([(0, 0, "5"), (2, 2, "5")]))
+tests = [
+    ([100, 4, 200, 1, 3, 2], 4), ([0, 3, 7, 2, 5, 8, 4, 6, 0, 1], 9),
+    ([], 0), ([5, 5, 5], 1), ([-2, -1, 0, 1, 10], 4),
+]
+passed = 0
+for nums, expected in tests:
+    assert longest_consecutive(nums) == expected
+    passed += 1
+print(f"PASS: {passed}/{len(tests)}")
 #+END_SRC
 
 #+RESULTS:
-: subarray_sum: 4
-: subarray k=0: 6
-: subarray empty: 0
-: isomorphic egg/add: True
-: isomorphic ab/aa: False
-: sudoku valid: True
-: sudoku dup box: False
+: PASS: 5/5
+#+END_SOLUTION
 
-* LRU Cache (The Classic Design Question)
+* LRU Cache
 
-Design a Least Recently Used (LRU) cache with fixed =capacity= that supports both =get(key)= and =put(key, value)= in =O(1)= average time. When the cache is full and a new key arrives, evict whichever key has gone longest without being read or written.
+Suppose a cache holds at most =capacity = 2= items. You call =put(1, 10)=, =put(2, 20)=, =get(1)= (making =1= the most recent and =2= the oldest), and then =put(3, 30)= — which must evict =2=, all in $O(1)$ average time.
 
-Think about what two operations you need in =O(1)=:
-
-- *Lookup by key*: a hash map gives you =O(1)= access, but has no fast way to answer "who is oldest?" unless it also maintains order.
-- *Move any accessed item to the most-recent end, and evict from the least-recent end*: a doubly linked list gives you =O(1)= unlink and =O(1)= push-to-front once you hold a pointer to the node.
-
-Combine them: the hash map maps =key -> Node=, and the doubly linked list maintains the exact recency order.
-
-** Version 1: Clean Pythonic LRU Using Insertion-Ordered Dict
-
-Because Python 3.7+ guarantees insertion order on plain =dict=, you can write a compact LRU cache in roughly 15 lines. Popping and re-inserting a key moves it to the most-recently-used end, and =next(iter(self.cache))= grabs the least-recently-used key in =O(1)=. Always guard ~if self.capacity <= 0: return~ in =put= — without that check, =SimpleLRUCache(0).put(1, 10)= crashes with =StopIteration=!
-
-One subtle CPython caveat for senior interviews: popping and re-inserting on a plain =dict= leaves a =DKIX_DUMMY= tombstone and a =NULL= entry hole on every single =get()=, so CPython periodically rebuilds the table to compact holes (amortized =O(1)=). If you want strict =O(1)= recency moves without tombstones, =collections.OrderedDict= provides =move_to_end(key)= backed by a C doubly linked list.
+You have two ways to build it in Python:
+- *Insertion-ordered =dict=:* Python =dict= remembers insertion order, so =next(iter(self.cache))= grabs the oldest key in $O(1)$. Note that plain =self.cache[key] = value= on an existing key overwrites the value *in place* without moving it to the back — so you must call =self.cache.pop(key)= before re-inserting to mark it most recently used.
+- *From scratch (=dict= + doubly linked list):* Map =key -> Node= for $O(1)$ lookup, and link nodes from most recent (after dummy =head=) to oldest (before dummy =tail=). Dummy =head= and =tail= sentinels eliminate every =None= edge check, and each =_Node= stores =key= so when you evict =self.tail.prev= you can run =del self.nodes[lru.key]= in $O(1)$. Guard =self.cap <= 0= in =put= so zero-capacity caches never crash.
 
 #+BEGIN_SRC python
-from typing import Dict
+from typing import Dict, Optional
 
-
-class SimpleLRUCache:
+class PythonicLRU:
     def __init__(self, capacity: int) -> None:
-        self.capacity = capacity
+        self.cap: int = capacity
         self.cache: Dict[int, int] = {}
-
     def get(self, key: int) -> int:
         if key not in self.cache:
             return -1
         val = self.cache.pop(key)
         self.cache[key] = val
         return val
-
     def put(self, key: int, value: int) -> None:
-        if self.capacity <= 0:
+        if self.cap <= 0:
             return
         if key in self.cache:
             self.cache.pop(key)
-        elif len(self.cache) >= self.capacity:
-            oldest = next(iter(self.cache))
-            del self.cache[oldest]
+        elif len(self.cache) >= self.cap:
+            del self.cache[next(iter(self.cache))]
         self.cache[key] = value
 
-
-lru = SimpleLRUCache(2)
-lru.put(1, 10)
-lru.put(2, 20)
-print(lru.get(1))
-lru.put(3, 30)
-print(lru.get(2), lru.get(3))
-
-zero_lru = SimpleLRUCache(0)
-zero_lru.put(1, 10)
-print("cap 0 get:", zero_lru.get(1))
-#+END_SRC
-
-#+RESULTS:
-: 10
-: -1 30
-: cap 0 get: -1
-
-In an interview, always ask first: "Are you fine with me using Python's ordered =dict= or =OrderedDict=, or would you like me to build the hash map plus doubly linked list from scratch?" Nine times out of ten, they will smile and ask for the from-scratch version.
-
-** Version 2: From-Scratch Hash Map + Doubly Linked List
-
-The secret to bug-free doubly linked list code under interview pressure is *two dummy sentinel nodes*: =head= (just before the Most Recently Used node) and =tail= (just after the Least Recently Used node). With =head= and =tail= always present, you never write a single =if node.prev is None= branch.
-
-#+BEGIN_SRC diagram
-  Hash Map:
-    { 1 -> Node(1,10),  3 -> Node(3,30) }
-
-  Doubly Linked List (MRU on left, LRU on right):
-
-    +------+     +-----------+     +-----------+     +------+
-    | head | <-> | (3, 30)   | <-> | (1, 10)   | <-> | tail |
-    +------+     +-----------+     +-----------+     +------+
-                    ^ MRU              ^ LRU (evict tail.prev)
-#+END_SRC
-
-Every recency operation reduces to two 4-line helpers:
-
-- =_remove(node)= unlinks =node= from its neighbors.
-- =_add_front(node)= splices =node= right after =self.head=.
-
-To touch a node on =get= or =put=, call =_remove(node)= followed by =_add_front(node)=. Notice that updating an *existing* key when the cache is already at capacity must update its value, promote it to MRU, and return early without evicting anything. When inserting a *new* key pushes size over capacity, pop =self.tail.prev= and delete its key from =self.map= — which is why each =Node= stores both =key= and =val= (you need =node.key= to delete it from the dictionary!).
-
-#+BEGIN_SRC python
-from typing import Dict, Optional
-
-
-class Node:
+class _Node:
+    __slots__ = ("key", "val", "prev", "next")
     def __init__(self, key: int = 0, val: int = 0) -> None:
-        self.key = key
-        self.val = val
-        self.prev: Optional["Node"] = None
-        self.next: Optional["Node"] = None
-
+        self.key, self.val = key, val
+        self.prev: Optional[_Node] = None
+        self.next: Optional[_Node] = None
 
 class LRUCache:
     def __init__(self, capacity: int) -> None:
-        self.capacity = capacity
-        self.map: Dict[int, Node] = {}
-        self.head = Node()
-        self.tail = Node()
-        self.head.next = self.tail
-        self.tail.prev = self.head
-
-    def _remove(self, node: Node) -> None:
-        prev_node = node.prev
-        next_node = node.next
-        assert prev_node is not None and next_node is not None
-        prev_node.next = next_node
-        next_node.prev = prev_node
-
-    def _add_front(self, node: Node) -> None:
-        first = self.head.next
-        assert first is not None
-        node.prev = self.head
-        node.next = first
-        self.head.next = node
-        first.prev = node
-
+        self.cap = capacity
+        self.nodes: Dict[int, _Node] = {}
+        self.head, self.tail = _Node(), _Node()
+        self.head.next, self.tail.prev = self.tail, self.head
+    def _remove(self, node: _Node) -> None:
+        assert node.prev is not None and node.next is not None
+        node.prev.next, node.next.prev = node.next, node.prev
+    def _add_front(self, node: _Node) -> None:
+        nxt = self.head.next
+        assert nxt is not None
+        node.prev, node.next = self.head, nxt
+        self.head.next = nxt.prev = node
     def get(self, key: int) -> int:
-        node = self.map.get(key)
+        node = self.nodes.get(key)
         if node is None:
             return -1
         self._remove(node)
         self._add_front(node)
         return node.val
-
     def put(self, key: int, value: int) -> None:
-        if self.capacity <= 0:
+        if self.cap <= 0:
             return
-        node = self.map.get(key)
-        if node is not None:
+        if key in self.nodes:
+            node = self.nodes[key]
             node.val = value
             self._remove(node)
             self._add_front(node)
             return
-
-        new_node = Node(key, value)
-        self.map[key] = new_node
-        self._add_front(new_node)
-
-        if len(self.map) > self.capacity:
+        if len(self.nodes) >= self.cap:
             lru = self.tail.prev
             assert lru is not None and lru is not self.head
             self._remove(lru)
-            del self.map[lru.key]
+            del self.nodes[lru.key]
+        node = _Node(key, value)
+        self.nodes[key] = node
+        self._add_front(node)
 
-
-cache = LRUCache(2)
-cache.put(1, 10)
-cache.put(2, 20)
-cache.put(1, 15)
-print("updated 1:", cache.get(1), "still has 2:", cache.get(2))
-cache.put(3, 30)
-print("evicted 1:", cache.get(1), "get 2:", cache.get(2), "get 3:", cache.get(3))
-
-one_slot = LRUCache(1)
-one_slot.put(7, 70)
-one_slot.put(8, 80)
-print("cap 1:", one_slot.get(7), one_slot.get(8))
+for cls in (PythonicLRU, LRUCache):
+    c = cls(2)
+    c.put(1, 10); c.put(2, 20)
+    out = [c.get(1)]
+    c.put(3, 30)
+    out.extend([c.get(2), c.get(3)])
+    print(cls.__name__, out)
 #+END_SRC
 
 #+RESULTS:
-: updated 1: 15 still has 2: 20
-: evicted 1: -1 get 2: 20 get 3: 30
-: cap 1: -1 80
+: PythonicLRU [10, -1, 30]
+: LRUCache [10, -1, 30]
 
-** How to explain this out loud
-
-"To get O(1) average time for both get and put, I pair a hash map with a doubly linked list. The map gives O(1) lookup from key to node, and the doubly linked list lets me unlink any node and move it to the most-recently-used front in O(1). I use dummy head and tail sentinels so insertion and removal never need null checks, guard non-positive capacity, and store the key inside each node so that when I evict tail.prev, I can delete that key from the hash map in O(1) too."
-
-* Building a HashMap From Scratch
-
-When an interviewer asks you to implement a hash map from scratch, separate chaining is the cleanest choice under time pressure. You avoid tombstone bugs and keep =get=, =put=, and =delete= crystal clear.
-
-Here is the blueprint:
-
-- Maintain a list of buckets, where each bucket is a small list of =[key, value]= pairs.
-- Compute the bucket index via =hash(key) % self.capacity=.
-- Track =self.size= (number of stored entries). Whenever =self.size / self.capacity > 0.75=, double =self.capacity= and rehash every existing =[key, value]= pair into the new bucket array. (In production, you can also halve capacity when load drops below =0.25= down to a minimum floor so you reclaim memory without thrashing at the resize boundary.)
-
+#+NAME: ex-hash-lru
+#+EXERCISE: Implement O(1) LRU Cache
+#+CHECK: PASS: 4/4
 #+BEGIN_SRC python
-from typing import Any, List
+from typing import Dict
 
+class LRUCache:
+    def __init__(self, capacity: int) -> None:
+        self.cap = capacity
+        self.cache: Dict[int, int] = {}
+    def get(self, key: int) -> int:
+        pass
+    def put(self, key: int, value: int) -> None:
+        pass
 
-class HashMap:
-    def __init__(self, initial_capacity: int = 8) -> None:
-        self.capacity = max(4, initial_capacity)
-        self.buckets: List[List[List[Any]]] = [[] for _ in range(self.capacity)]
-        self.size = 0
-
-    def _index(self, key: Any) -> int:
-        return hash(key) % self.capacity
-
-    def _resize(self) -> None:
-        old_buckets = self.buckets
-        self.capacity *= 2
-        self.buckets = [[] for _ in range(self.capacity)]
-        for bucket in old_buckets:
-            for pair in bucket:
-                self.buckets[self._index(pair[0])].append(pair)
-
-    def get(self, key: Any, default: Any = None) -> Any:
-        bucket = self.buckets[self._index(key)]
-        for k, v in bucket:
-            if k == key:
-                return v
-        return default
-
-    def put(self, key: Any, value: Any) -> None:
-        bucket = self.buckets[self._index(key)]
-        for pair in bucket:
-            if pair[0] == key:
-                pair[1] = value
-                return
-        bucket.append([key, value])
-        self.size += 1
-        if self.size / self.capacity > 0.75:
-            self._resize()
-
-    def delete(self, key: Any) -> bool:
-        bucket = self.buckets[self._index(key)]
-        for i, pair in enumerate(bucket):
-            if pair[0] == key:
-                bucket[i] = bucket[-1]
-                bucket.pop()
-                self.size -= 1
-                return True
-        return False
-
-
-hm = HashMap(initial_capacity=4)
-for i in range(6):
-    hm.put(f"k{i}", i * 10)
-hm.put("none_val", None)
-print("size:", hm.size, "capacity:", hm.capacity)
-print("get k3:", hm.get("k3"), "none_val:", hm.get("none_val", -1), "missing:", hm.get("nope", -1))
-hm.put("k3", 999)
-print("updated k3:", hm.get("k3"))
-print("delete k3:", hm.delete("k3"), "after:", hm.get("k3"))
-hm.put(1, "int")
-hm.put(1.0, "float")
-print("1 == 1.0:", hm.get(True), "final size:", hm.size)
-#+END_SRC
-
-#+RESULTS:
-: size: 7 capacity: 16
-: get k3: 30 none_val: None missing: -1
-: updated k3: 999
-: delete k3: True after: None
-: 1 == 1.0: float final size: 7
-
-Notice two subtle wins in this implementation:
-
-- *Swap-with-last in delete*: instead of =bucket.pop(i)= (which shifts the tail of the bucket), swapping =bucket[i]= with =bucket[-1]= and popping the end keeps removal =O(1)= once the key is found.
-- *Explicit None values work*: =hm.get("none_val", -1)= returns =None= rather than =-1= because =get= returns =v= directly on key match instead of testing truthiness.
-
-* Hash Flooding and Adversarial Inputs
-
-Every complexity table says hash table lookup is =O(1)=. Be precise in interviews: it is =O(1)= *average-case*, assuming keys spread uniformly across buckets. The *worst-case* for a single lookup is =O(n)=, which means inserting =n= colliding keys degrades from =O(n)= to =O(n^2)=.
-
-That is not just a textbook footnote — it is a real Denial-of-Service attack called *hash flooding*. If a web server parses untrusted HTTP form parameters or JSON keys directly into a hash table with a predictable hash function, an attacker can send 10,000 keys crafted to collide into the same bucket and lock up the CPU for seconds on a single tiny request.
-
-** How CPython Defends Strings and Bytes (SipHash)
-
-Starting in Python 3.3, CPython introduced per-process hash randomization controlled by the =PYTHONHASHSEED= environment variable. In Python 3.4 (PEP 456), CPython upgraded =str= and =bytes= hashing to *SipHash* (SipHash-2-4 in 3.4 through 3.10; SipHash-1-3 since 3.11), a fast cryptographically keyed hash function seeded with a random secret generated once per process. Because an external attacker does not know your process's random seed, they cannot precompute colliding strings offline.
-
-** The Catch: Integer Hashes Are NOT Randomized
-
-CPython does *not* randomize integer hashes. On 64-bit Python, integer hashing reduces modulo the Mersenne prime ~sys.hash_info.modulus = 2^61 - 1~, so ~hash(k) == k~ for all ~0 <= k < 2^61 - 1~ (with one famous quirk: ~hash(-1) == -2~, because =-1= is reserved in CPython's C API as the error return sentinel!). Why leave integers unrandomized? Because hashing integers as themselves is blazingly fast and makes numeric lookups cheap.
-
-The downside is that if you accept untrusted integer keys — for example, user-supplied IDs in a competitive programming judge or an API that converts string IDs to =int= before inserting into a =dict= or custom hash map — an attacker can feed multiples of a power of two (like =0, 1024, 2048, 3072, ...=). Every single key hashes to the exact same bucket index modulo any power-of-two capacity!
-
-#+BEGIN_SRC python
-cap = 16
-normal_keys = list(range(16))
-adversarial_keys = [i * cap for i in range(16)]
-
-normal_buckets = [hash(k) % cap for k in normal_keys]
-adv_buckets = [hash(k) % cap for k in adversarial_keys]
-
-print("hash(-1):", hash(-1))
-print("normal distinct buckets:", len(set(normal_buckets)))
-print("adversarial distinct buckets:", len(set(adv_buckets)))
-print("adversarial bucket indices:", adv_buckets[:6])
-#+END_SRC
-
-#+RESULTS:
-: hash(-1): -2
-: normal distinct buckets: 16
-: adversarial distinct buckets: 1
-: adversarial bucket indices: [0, 0, 0, 0, 0, 0]
-
-CPython's built-in =dict= mitigates simple power-of-two collisions partially via its ~perturb >>= 5~ shift during probing, yet carefully crafted integer sequences can still trigger pathological probe chains. On a naive separate-chaining table using =hash(k) % cap=, multiples of =cap= collapse the entire table into a single linked list of length =n=.
-
-Here is a deterministic measurement comparing the total bucket-scan comparisons for 2,000 sequential integers versus 2,000 multiples of ~cap = 4096~:
-
-#+BEGIN_SRC python
-cap = 4096
-n = 2000
-
-
-def count_insert_comparisons(keys):
-    buckets = [[] for _ in range(cap)]
-    comparisons = 0
-    for k in keys:
-        b = buckets[hash(k) % cap]
-        found = False
-        for existing in b:
-            comparisons += 1
-            if existing == k:
-                found = True
-                break
-        if not found:
-            b.append(k)
-    return comparisons
-
-
-normal_cmp = count_insert_comparisons(list(range(n)))
-adv_cmp = count_insert_comparisons([i * cap for i in range(n)])
-print("normal comparisons:", normal_cmp)
-print("adversarial comparisons:", adv_cmp)
-print("slowdown factor:", adv_cmp // max(1, normal_cmp) if normal_cmp else adv_cmp)
-#+END_SRC
-
-#+RESULTS:
-: normal comparisons: 0
-: adversarial comparisons: 1999000
-: slowdown factor: 1999000
-
-With 2,000 distinct sequential keys, every key lands in its own empty bucket (=0= collision comparisons). With 2,000 adversarial multiples of =4096=, every key lands in bucket =0= and scans all previously inserted keys: ~0 + 1 + 2 + ... + 1999 = 1,999,000~ comparisons — pure =O(n^2)= blowup!
-
-** How to explain this out loud
-
-"Hash tables give O(1) average time, but O(n) worst-case if keys collide into the same bucket, which turns n inserts into O(n^2). CPython protects strings and bytes against hash-flooding DoS attacks using per-process randomized SipHash via PYTHONHASHSEED. However, Python does not randomize integer hashes — hash(k) equals k for non-negative ints below 2^61 - 1, with hash(-1) equal to -2 — so if an application indexes untrusted integers into a hash table, you should XOR keys with a random per-process salt, keep keys as strings, or bound input size."
-
-* Thinking to Python Mapping
-
-| Interview signal | Mental model | Python idiom | Average time | Worst-case |
-|---+---+---+---+---|
-| "Find pair summing to target" | Complement lookup | =if target - x in seen:= | =O(n)= | =O(n^2)= |
-| "Group items by shared property" | Canonical key | =defaultdict(list)= + tuple key | =O(n * k)= or =O(n * k * log k)= | =O(n^2 * k)= |
-| "Longest consecutive run" | Start-only scan | =if x - 1 not in seen:= on a =set= | =O(n)= | =O(n^2)= |
-| "Count subarrays summing to k" | Prefix frequency | =counts.get(pref - k, 0)= with ={0: 1}= | =O(n)= | =O(n^2)= |
-| "Check row, col, box uniqueness" | Tagged composite key | =seen.add(("b", r // 3, c // 3, v))= | =O(1)= per cell | =O(n)= per cell |
-| "O(1) lookup plus recency eviction" | Map + doubly linked list | =dict= + dummy =head= and =tail= nodes | =O(1)= per op | =O(n)= per op |
-
-* Drill
-
-
-** Interactive check
-
-#+NAME: ex-group-anagrams
-#+EXERCISE: Group Anagrams by Canonical Key
-#+CHECK: PASS: 6/6
-#+BEGIN_SRC python
-from collections import defaultdict
-from typing import Dict, List, Tuple
-
-
-def group_anagrams(words: List[str]):
-    """Group anagrams together; return each group sorted and the outer list sorted."""
-    # TODO: Group words using an immutable canonical tuple key in a defaultdict(list).
-    return None
-
-
-tests = [
-    (
-        ["eat", "tea", "tan", "ate", "nat", "bat"],
-        [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]],
-    ),
-    ([""], [[""]]),
-    (["a"], [["a"]]),
-    (
-        ["ab", "ba", "abc", "cab", "bca", "xyz"],
-        [["ab", "ba"], ["abc", "bca", "cab"], ["xyz"]],
-    ),
-    (["", "", "b"], [["", ""], ["b"]]),
-    ([], []),
-]
-
-if group_anagrams(tests[0][0]) is None:
+if LRUCache(1).get(1) is None:
     print("TODO")
 else:
-    passed = sum(group_anagrams(words) == want for words, want in tests)
-    print(f"PASS: {passed}/{len(tests)}")
+    c = LRUCache(2)
+    c.put(1, 1); c.put(2, 2); assert c.get(1) == 1
+    c.put(3, 3); assert c.get(2) == -1
+    c.put(1, 10); c.put(4, 4); assert c.get(3) == -1 and c.get(1) == 10 and c.get(4) == 4
+    z = LRUCache(0); z.put(1, 1); assert z.get(1) == -1
+    print("PASS: 4/4")
 #+END_SRC
 
 #+BEGIN_HINT
-Two strings are anagrams if and only if they share the same canonical signature, such as =tuple(sorted(word))= (or a 26-element character-count tuple). Bucket words into a =defaultdict(list)= keyed by that tuple, then sort each group and the outer list.
+Guard =self.cap <= 0= in =put=. Refresh recency with =pop= then re-insert, and evict =next(iter(self.cache))= on overflow.
 #+END_HINT
 
 #+BEGIN_SOLUTION
 #+BEGIN_SRC python
-from collections import defaultdict
-from typing import Dict, List, Tuple
+from typing import Dict
 
+class LRUCache:
+    def __init__(self, capacity: int) -> None:
+        self.cap = capacity
+        self.cache: Dict[int, int] = {}
+    def get(self, key: int) -> int:
+        if key not in self.cache:
+            return -1
+        val = self.cache.pop(key)
+        self.cache[key] = val
+        return val
+    def put(self, key: int, value: int) -> None:
+        if self.cap <= 0:
+            return
+        if key in self.cache:
+            self.cache.pop(key)
+        elif len(self.cache) >= self.cap:
+            del self.cache[next(iter(self.cache))]
+        self.cache[key] = value
 
-def group_anagrams(words: List[str]) -> List[List[str]]:
-    """Group anagrams together; return each group sorted and the outer list sorted."""
-    groups: Dict[Tuple[str, ...], List[str]] = defaultdict(list)
-    for word in words:
-        key = tuple(sorted(word))
-        groups[key].append(word)
-    return sorted(sorted(group) for group in groups.values())
-
-
-tests = [
-    (
-        ["eat", "tea", "tan", "ate", "nat", "bat"],
-        [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]],
-    ),
-    ([""], [[""]]),
-    (["a"], [["a"]]),
-    (
-        ["ab", "ba", "abc", "cab", "bca", "xyz"],
-        [["ab", "ba"], ["abc", "bca", "cab"], ["xyz"]],
-    ),
-    (["", "", "b"], [["", ""], ["b"]]),
-    ([], []),
-]
-
-if group_anagrams(tests[0][0]) is None:
-    print("TODO")
-else:
-    passed = sum(group_anagrams(words) == want for words, want in tests)
-    print(f"PASS: {passed}/{len(tests)}")
+c = LRUCache(2)
+c.put(1, 1); c.put(2, 2); assert c.get(1) == 1
+c.put(3, 3); assert c.get(2) == -1
+c.put(1, 10); c.put(4, 4); assert c.get(3) == -1 and c.get(1) == 10 and c.get(4) == 4
+z = LRUCache(0); z.put(1, 1); assert z.get(1) == -1
+print("PASS: 4/4")
 #+END_SRC
 
 #+RESULTS:
-: PASS: 6/6
+: PASS: 4/4
 #+END_SOLUTION
-
-Solve these four problems under timed conditions without looking up solutions. Write clean, bug-free Python and state both average and worst-case time complexity plus space complexity out loud.
-
-- *Problem 1 (10 min) — Top K Frequent Elements*: Given an integer list =nums= and integer =k=, return the =k= most frequent elements in =O(n)= average time (hint: count frequencies with a hash map, then bucket-sort by frequency instead of sorting keys).
-- *Problem 2 (12 min) — Subarray Sum Divisible by K*: Given an integer list =nums= (which may contain negative numbers) and positive integer =k=, count how many contiguous subarrays have a sum divisible by =k=. Watch how Python's =%= operator behaves on negative numbers.
-- *Problem 3 (15 min) — Insert Delete GetRandom O(1)*: Design a data structure supporting =insert(val)=, =remove(val)=, and =get_random()= all in =O(1)= average time. Pair a dynamic array with a =val -> index= hash map and use the swap-with-last trick on removal.
-- *Problem 4 (20 min) — LFU Cache*: Design a Least Frequently Used cache with =O(1)= average =get= and =put=, breaking frequency ties by Least Recently Used. Combine a =key -> node= map with a =freq -> doubly linked list= map and a =min_freq= pointer.
-
-* Interview notes
-
-- Always say *O(1) average-case* (never just "O(1)") when describing hash table operations, and be ready to mention resizing, 2/3 load factor, and worst-case =O(n)= collisions if asked.
-- Never use a =list=, =dict=, or =set= as a dictionary key — convert it to a =tuple= or =frozenset= first — and never mutate an attribute that a custom class uses inside =__hash__=.
-- Beware =defaultdict= footguns on reads: checking ~if counts[x] == 0:~ or ~total += counts[pref - k]~ /inserts/ =x= into =counts= and mutates the dictionary size. Use =counts.get(x, 0)= or =x in counts= when you only want to read.
-- Never add or delete keys from a =dict= while iterating directly over it (Python raises =RuntimeError=); iterate over =list(d.keys())= or build a new dict instead.
-- On LRU Cache, mention Python's insertion-ordered =dict= (noting tombstone compaction on =pop= + re-insert) and =OrderedDict.move_to_end= first, then immediately offer to implement the hash map plus doubly linked list with dummy sentinels from scratch — and always guard ~capacity <= 0~.
-- When optimizing Grouping Anagrams, proactively contrast =tuple(sorted(w))= against a 26-count tuple, mention alphabet assumptions (lowercase ASCII vs general Unicode), and guard against negative indexing in Python.
-- On Longest Consecutive Sequence, always iterate over the deduplicated =set=, not the raw input list, so duplicate start elements cannot trigger =O(n^2)= behavior.
-
-* Sources
-
-#+BEGIN_SRC text
-PEP 412 - Key-Sharing Dictionary:
-https://peps.python.org/pep-0412/
-
-PEP 456 - Secure and interchangeable hash algorithm (SipHash):
-https://peps.python.org/pep-0456/
-
-Python Official Documentation - Time complexity of operations on built-in types:
-https://docs.python.org/3/builtins/time-complexity.html
-
-Python Official Documentation - collections (Counter, defaultdict, OrderedDict):
-https://docs.python.org/3/library/collections.html
-
-Python Official Documentation - Glossary (hashable):
-https://docs.python.org/3/glossary.html
-
-CPython Compact Dict Implementation (Objects/dictobject.c):
-https://github.com/python/cpython/blob/main/Objects/dictobject.c
-
-CPython Dictionary Design Notes (Objects/dictnotes.txt):
-https://github.com/python/cpython/blob/main/Objects/dictnotes.txt
-#+END_SRC

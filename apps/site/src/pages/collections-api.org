@@ -1,0 +1,347 @@
+#+TITLE: Lists, Dicts, Sets, Counter, and Deque
+#+SUBTITLE: The exact container APIs, return values, and O(1) vs O(n) traps you use in every interview
+
+Python's built-in containers and =collections= hold almost all interview state. Knowing exact return values, Big-O costs, and mutation traps prevents silent =None= bugs and hidden $O(n^2)$ loops.
+
+* list: stacks, sorting, and key functions
+
+A Python =list= is a dynamic contiguous array (like C++ =std::vector= or Java =ArrayList=). Occasional resizes double capacity so the average (=amortized=) cost of =append= stays $O(1)$. Python's sort (Timsort) is *stable*, meaning equal keys keep their original order — so you can sort by a secondary key first, then a primary key, when you cannot negate a string.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =a.append(x)= | =None= | $O(1)$ amort | Push to stack top |
+| =a.pop()= | item | $O(1)$ | Pop stack top; =IndexError= if empty |
+| =a.pop(0)= / =a.insert(0, x)= | item / =None= | $O(n)$ | Shifts all items; use =deque= instead |
+| =x in a= | =bool= | $O(n)$ | Linear scan; convert to =set= for lookups |
+| =a.sort(key=None, reverse=False)= | =None= | $O(n log n)$ | Mutates in place; *returns None* |
+| =sorted(it, key=None, reverse=False)= | new =list= | $O(n log n)$ | Leaves input untouched; any iterable |
+
+#+BEGIN_SRC python
+stack = []
+stack.append(10)
+stack.append(20)
+print("pop:", stack.pop(), "left:", stack)
+nums = [3, 1, 2]
+ret = nums.sort()
+print("sort returns:", ret, "nums:", nums)
+records = [("bob", 90), ("ada", 90), ("cat", 95)]
+print("multi-key:", sorted(records, key=lambda r: (-r[1], r[0])))
+# Timsort is stable: two passes sort descending strings without negation
+rows = [("eng", "zoe"), ("ops", "ada"), ("eng", "amy"), ("ops", "ben")]
+step1 = sorted(rows, key=lambda r: r[1])                # secondary: name asc
+step2 = sorted(step1, key=lambda r: r[0], reverse=True) # primary: dept desc
+print("two-pass:", step2)
+#+END_SRC
+#+RESULTS:
+: pop: 20 left: [10]
+: sort returns: None nums: [1, 2, 3]
+: multi-key: [('cat', 95), ('ada', 90), ('bob', 90)]
+: two-pass: [('ops', 'ada'), ('ops', 'ben'), ('eng', 'amy'), ('eng', 'zoe')]
+
+*Trap:* =a.sort()= mutates =a= and returns =None=, so =b = a.sort()= silently sets =b = None=. Calling =a.pop(0)= or =x in a= inside a loop turns an $O(n)$ algorithm into $O(n^2)$.
+
+#+NAME: ex-col-sort-records
+#+EXERCISE: Sort records by score desc, name asc
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from typing import List, Tuple
+def sort_records(records: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
+    # Return a new list sorted by score descending, name ascending (do not mutate input).
+    return None
+tests = [
+    ([("bob", 90), ("ada", 90), ("cat", 95)], [("cat", 95), ("ada", 90), ("bob", 90)]),
+    ([], []),
+    ([("solo", 0)], [("solo", 0)]),
+    ([("b", -5), ("a", -5), ("c", 2)], [("c", 2), ("a", -5), ("b", -5)]),
+]
+for i, (inp, want) in enumerate(tests, 1):
+    snap = list(inp)
+    got = sort_records(inp)
+    if got is None:
+        print("TODO")
+        break
+    assert inp == snap and got == want, f"case {i}: got {got}, want {want}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Use =sorted(records, key=lambda r: (-r[1], r[0]))= so =records= stays unmodified.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import List, Tuple
+def sort_records(records: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
+    return sorted(records, key=lambda r: (-r[1], r[0]))
+tests = [
+    ([("bob", 90), ("ada", 90), ("cat", 95)], [("cat", 95), ("ada", 90), ("bob", 90)]),
+    ([], []),
+    ([("solo", 0)], [("solo", 0)]),
+    ([("b", -5), ("a", -5), ("c", 2)], [("c", 2), ("a", -5), ("b", -5)]),
+]
+for inp, want in tests:
+    snap = list(inp)
+    assert sort_records(inp) == want and inp == snap
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* dict and set: O(1) lookups and set algebra
+
+Both =dict= and =set= are hash tables with $O(1)$ average lookup, insert, and delete. Keys and set elements must be *hashable* (immutable values whose hash cannot change: =int=, =str=, =tuple=, =frozenset=; passing a mutable =list= raises =TypeError=, so wrap with =tuple(lst)= first). Set operators =&= (intersection), =|= (union), =-= (difference), and =^= (symmetric difference: items in either set, not both) each return a new =set= in $O(n + m)$.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =d.get(k, default=None)= | value / =default= | $O(1)$ avg | Read safely without mutating =d= |
+| =d.pop(k, default)= | value / =default= | $O(1)$ avg | Remove and return; omitting =default= raises =KeyError= if missing |
+| =d.items()= / =.keys()= / =.values()= | view | $O(1)$ | Live iterable views in insertion order |
+| =k in d= | =bool= | $O(1)$ avg | Checks keys only, never values |
+| =s.add(x)= | =None= | $O(1)$ avg | Insert element into set |
+| =s.discard(x)= vs =s.remove(x)= | =None= | $O(1)$ avg | =discard= ignores missing; =remove= raises =KeyError= |
+
+#+BEGIN_SRC python
+prices = {"apple": 3, "pear": 5}
+print("get:", prices.get("plum", 0), "pop:", prices.pop("pear", None), prices.pop("plum", None))
+print("items:", list(prices.items()), "in:", "apple" in prices)
+visited = {(0, 0), tuple([0, 1])}
+print("tuple key:", (0, 1) in visited)
+a, b = {"py", "go", "rust"}, {"go", "c", "py"}
+a.add("sql")
+a.discard("nope")
+print("inter:", sorted(a & b), "diff:", sorted(a - b))
+print("union:", sorted(a | b), "sym:", sorted(a ^ b))
+#+END_SRC
+#+RESULTS:
+: get: 0 pop: 5 None
+: items: [('apple', 3)] in: True
+: tuple key: True
+: inter: ['go', 'py'] diff: ['rust', 'sql']
+: union: ['c', 'go', 'py', 'rust', 'sql'] sym: ['c', 'rust', 'sql']
+
+*Trap:* Never add or delete keys while iterating over a =dict= or =set= — Python raises =RuntimeError=. Iterate over =list(d)= or build a new container instead. Prefer =s.discard(x)= and two-arg =d.pop(k, None)= to avoid =KeyError=.
+
+#+NAME: ex-col-set-diff
+#+EXERCISE: Shared tags, exclusive tags, and safe dict lookup
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from typing import Dict, List, Tuple
+def analyze_tags(
+    tags_a: List[str], tags_b: List[str], weights: Dict[str, int]
+) -> Tuple[List[str], List[str], int]:
+    # Return (sorted shared tags, sorted tags only in a, sum of weights.get(t, 0) for only_a).
+    return None
+tests = [
+    (["dp", "graph", "dp"], ["graph", "tree"], {"dp": 5, "graph": 2}, (["graph"], ["dp"], 5)),
+    (["a", "b"], ["c"], {"a": 3}, ([], ["a", "b"], 3)),
+    ([], ["x"], {"x": 9}, ([], [], 0)),
+    (["x", "y"], ["y", "x"], {"x": 4}, (["x", "y"], [], 0)),
+]
+for ta, tb, w, want in tests:
+    got = analyze_tags(ta, tb, w)
+    if got is None:
+        print("TODO")
+        break
+    assert got == want, f"got {got}, want {want}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Build =sa, sb = set(tags_a), set(tags_b)=, compute =sorted(sa & sb)= and =sorted(sa - sb)=, and sum =weights.get(t, 0)= for =t= in =only_a=.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from typing import Dict, List, Tuple
+def analyze_tags(
+    tags_a: List[str], tags_b: List[str], weights: Dict[str, int]
+) -> Tuple[List[str], List[str], int]:
+    sa, sb = set(tags_a), set(tags_b)
+    shared, only_a = sorted(sa & sb), sorted(sa - sb)
+    return (shared, only_a, sum(weights.get(t, 0) for t in only_a))
+tests = [
+    (["dp", "graph", "dp"], ["graph", "tree"], {"dp": 5, "graph": 2}, (["graph"], ["dp"], 5)),
+    (["a", "b"], ["c"], {"a": 3}, ([], ["a", "b"], 3)),
+    ([], ["x"], {"x": 9}, ([], [], 0)),
+    (["x", "y"], ["y", "x"], {"x": 4}, (["x", "y"], [], 0)),
+]
+for ta, tb, w, want in tests:
+    assert analyze_tags(ta, tb, w) == want
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* defaultdict and Counter
+
+Both live in =collections= and remove =if k not in d:= boilerplate for adjacency lists, grouping, and frequency maps. =Counter= also supports multiset arithmetic: =c1 + c2= adds counts per key, and =c1 - c2= subtracts counts while dropping any key whose result is $<= 0$.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =defaultdict(factory)= | =defaultdict= | $O(1)$ avg | Calls =factory()= on missing read (pass callable =list=, =int=, =set=) |
+| =Counter(iterable)= | =Counter= | $O(n)$ | =c[missing]= returns =0= *without* inserting |
+| =c.most_common(k)= | =List[Tuple]= | $O(n log k)$ | Top =k= =(item, count)= pairs; ties stay in first-seen order |
+| =c.update(more)= | =None= | $O(m)$ | Adds counts in place (does *not* overwrite) |
+| =c1 + c2=, =c1 - c2= | =Counter= | $O(n + m)$ | Adds or subtracts counts; drops counts $<= 0$ |
+
+#+BEGIN_SRC python
+from collections import Counter, defaultdict
+adj = defaultdict(list)
+for u, v in [(0, 1), (0, 2), (1, 2)]:
+    adj[u].append(v)
+print("before probe:", len(adj))
+_ = adj[99]  # TRAP: reading missing key inserts 99 -> []!
+print("after probe:", len(adj), "has 99:", 99 in adj)
+c1 = Counter("banana")
+print("missing z:", c1["z"], "in:", "z" in c1, "top 2:", c1.most_common(2))
+c1.update("na")
+c2 = Counter("band")
+print("c1 + c2:", sorted((c1 + c2).items()))
+print("c1 - c2:", sorted((c1 - c2).items()))
+#+END_SRC
+#+RESULTS:
+: before probe: 2
+: after probe: 3 has 99: True
+: missing z: 0 in: False top 2: [('a', 3), ('n', 2)]
+: c1 + c2: [('a', 5), ('b', 2), ('d', 1), ('n', 4)]
+: c1 - c2: [('a', 3), ('n', 2)]
+
+*Traps:*
+- Reading =d[missing]= on a =defaultdict= *inserts* =missing= into =d=, inflating =len(d)= and breaking iteration. Use =k in d= or =d.get(k, 0)= for read-only checks.
+- Pass the callable =defaultdict(list)=, never =defaultdict([])= (which raises =TypeError= because =[]= is not callable).
+- =Counter.most_common(k)= breaks ties by first-seen order, *not* alphabetically; use =sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))= when alphabetical tie-breaking is required.
+
+#+NAME: ex-col-top-k-words
+#+EXERCISE: Top-k frequent words with alphabetical tie-breaking
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from collections import Counter
+from typing import List
+def top_k_words(words: List[str], k: int) -> List[str]:
+    # Return the k most frequent words, breaking ties alphabetically.
+    return None
+tests = [
+    (["i", "love", "py", "i", "love", "code"], 2, ["i", "love"]),
+    (["the", "day", "is", "sunny", "the", "the", "the", "sunny", "is", "is"], 4, ["the", "is", "sunny", "day"]),
+    (["b", "a", "c"], 2, ["a", "b"]),
+    (["x"], 0, []),
+]
+for words, k, want in tests:
+    got = top_k_words(words, k)
+    if got is None:
+        print("TODO")
+        break
+    assert got == want, f"got {got}, want {want}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Count with =Counter(words)=, sort =counts.items()= by =key=lambda kv: (-kv[1], kv[0])=, and return the first =k= words.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import Counter
+from typing import List
+def top_k_words(words: List[str], k: int) -> List[str]:
+    counts = Counter(words)
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [word for word, _ in ranked[:k]]
+tests = [
+    (["i", "love", "py", "i", "love", "code"], 2, ["i", "love"]),
+    (["the", "day", "is", "sunny", "the", "the", "the", "sunny", "is", "is"], 4, ["the", "is", "sunny", "day"]),
+    (["b", "a", "c"], 2, ["a", "b"]),
+    (["x"], 0, []),
+]
+for words, k, want in tests:
+    assert top_k_words(words, k) == want
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
+
+* collections.deque: O(1) queues and ring buffers
+
+=deque= is a doubly linked list of blocks. Use it for BFS queues, sliding-window deques, and fixed-size ring buffers.
+
+| Operation | Returns | Time | Notes |
+|---+---+---+---|
+| =deque(iterable=(), maxlen=None)= | =deque= | $O(n)$ | Optional fixed capacity =maxlen= |
+| =dq.append(x)= / =dq.appendleft(x)= | =None= | $O(1)$ | Evicts opposite end if at =maxlen= |
+| =dq.pop()= / =dq.popleft()= | item | $O(1)$ | Raises =IndexError= if empty |
+| =dq[0]= / =dq[-1]= | item | $O(1)$ | Peek front / back |
+| =dq[i]= (middle index) | item | $O(n)$ | Walks blocks; slicing raises =TypeError= |
+
+#+BEGIN_SRC python
+from collections import deque
+q = deque([1, 2])
+q.append(3)
+q.appendleft(0)
+print("ends:", q[0], q[-1], "popleft:", q.popleft(), "pop:", q.pop(), "rest:", list(q))
+ring = deque(maxlen=3)
+for x in [10, 20, 30, 40, 50]:
+    ring.append(x)
+print("ring maxlen=3:", list(ring))
+#+END_SRC
+#+RESULTS:
+: ends: 0 3 popleft: 0 pop: 3 rest: [1, 2]
+: ring maxlen=3: [30, 40, 50]
+
+*Trap:* Unlike C++ =std::deque=, Python's =deque= is *not* $O(1)$ for middle indexing (=dq[i]= is $O(n)$) and does not support slicing. Stick to end operations and iteration.
+
+#+NAME: ex-col-sliding-avg
+#+EXERCISE: O(n) sliding window average with deque
+#+CHECK: PASS: 4/4
+#+BEGIN_SRC python
+from collections import deque
+from typing import List
+def sliding_averages(nums: List[int], k: int) -> List[float]:
+    # Return the average of each window of size k (rounded to 2 decimals) in O(n).
+    return None
+tests = [
+    ([1, 3, 5, 7, 9], 3, [3.0, 5.0, 7.0]),
+    ([4, 8, 12], 1, [4.0, 8.0, 12.0]),
+    ([1, 2, 3, 4], 4, [2.5]),
+    ([1, 2], 3, []),
+]
+for nums, k, want in tests:
+    got = sliding_averages(nums, k)
+    if got is None:
+        print("TODO")
+        break
+    assert got == want, f"got {got}, want {want}"
+else:
+    print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+BEGIN_HINT
+Use an unbounded =deque= (not =maxlen=k=, which silently discards the oldest value before you can subtract it from =total=). Append =x= and add to =total=; when =len(win) > k=, subtract =win.popleft()=; when =len(win) == k=, emit =round(total / k, 2)=.
+#+END_HINT
+#+BEGIN_SOLUTION
+#+BEGIN_SRC python
+from collections import deque
+from typing import List
+def sliding_averages(nums: List[int], k: int) -> List[float]:
+    if k <= 0 or k > len(nums):
+        return []
+    win, total, out = deque(), 0, []
+    for x in nums:
+        win.append(x)
+        total += x
+        if len(win) > k:
+            total -= win.popleft()
+        if len(win) == k:
+            out.append(round(total / k, 2))
+    return out
+tests = [
+    ([1, 3, 5, 7, 9], 3, [3.0, 5.0, 7.0]),
+    ([4, 8, 12], 1, [4.0, 8.0, 12.0]),
+    ([1, 2, 3, 4], 4, [2.5]),
+    ([1, 2], 3, []),
+]
+for nums, k, want in tests:
+    assert sliding_averages(nums, k) == want
+print(f"PASS: {len(tests)}/{len(tests)}")
+#+END_SRC
+#+RESULTS:
+: PASS: 4/4
+#+END_SOLUTION
