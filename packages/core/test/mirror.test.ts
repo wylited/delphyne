@@ -28,7 +28,7 @@ const kernels = readdirSync(PACKAGES, { withFileTypes: true })
   .filter((name) => existsSync(join(PACKAGES, name, 'src/types.ts')));
 
 describe('kernel contract mirrors', () => {
-  it('found the one kernel package', () => {
+  it('found the one kernel package this fork ships', () => {
     // Guards the test itself: a silent zero-match glob would pass vacuously.
     expect(kernels.sort()).toEqual(['kernel-python']);
   });

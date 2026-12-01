@@ -23,18 +23,15 @@
              "Liberation Mono", "DejaVu Sans Mono", monospace;
 }
 
-*, *::before, *::after {
-  border-radius: 0 !important;
+.lw-site,
+.lw-site *,
+.lw-site *::before,
+.lw-site *::after,
+.lw-block,
+.lw-block *,
+.lw-tip {
+  border-radius: 0;
   box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: var(--lw-paper);
-  color: var(--lw-prose);
-  font-family: var(--lw-serif);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
 /* ---- layout: navigation rail (232px, collapsible) | document | panel rail */
@@ -46,6 +43,8 @@ body {
   background: var(--lw-paper);
   color: var(--lw-prose);
   font-family: var(--lw-serif);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .lw-layout {
@@ -142,7 +141,7 @@ body {
   }
 }
 
-/* clearly clickable brand wordmark with subtle editorial underline cue */
+/* brand wordmark: layout for both link and non-link forms */
 .lw-brand {
   display: flex;
   align-items: baseline;
@@ -154,15 +153,18 @@ body {
   line-height: 1.2;
   letter-spacing: -0.01em;
   color: var(--lw-ink);
+  overflow-wrap: anywhere;
+}
+/* link affordances belong to the anchor only */
+a.lw-brand {
   text-decoration: underline;
   text-decoration-color: var(--lw-hairline-strong);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.24em;
-  overflow-wrap: anywhere;
   cursor: pointer;
   transition: text-decoration-color 120ms ease;
 }
-.lw-brand::after {
+a.lw-brand::after {
   content: 'home';
   font-family: var(--lw-mono);
   font-size: 0.64rem;
@@ -173,11 +175,11 @@ body {
   text-decoration: none;
   transition: opacity 120ms ease, color 120ms ease;
 }
-.lw-brand:hover,
-.lw-brand:focus-visible { text-decoration-color: var(--lw-ink); }
-.lw-brand:hover::after,
-.lw-brand:focus-visible::after { opacity: 1; color: var(--lw-ink); }
-.lw-brand:focus-visible { outline: 1px solid var(--lw-ink); outline-offset: -2px; }
+a.lw-brand:hover,
+a.lw-brand:focus-visible { text-decoration-color: var(--lw-ink); }
+a.lw-brand:hover::after,
+a.lw-brand:focus-visible::after { opacity: 1; color: var(--lw-ink); }
+a.lw-brand:focus-visible { outline: 1px solid var(--lw-ink); outline-offset: -2px; }
 
 .lw-nav-search {
   display: block;
@@ -1261,6 +1263,110 @@ code.lw-inline {
 .lw-html > div:has(> svg) { width: 100%; max-width: 100%; }
 .lw-html svg { max-width: 100%; height: auto; }
 .lw-results > * + * { margin-top: 0.45rem; }
+
+/* Python x-ray: the execution timeline. */
+
+.lw-html .py-flow {
+  font-family: var(--lw-mono);
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: var(--lw-gray);
+  padding: 0 0 0.4rem;
+}
+
+.lw-html .py-trace {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--lw-mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.lw-html .py-trace td {
+  padding: 0.14rem 0.3rem;
+  vertical-align: top;
+}
+.lw-html .py-trace tr + tr > td { border-top: 1px solid var(--lw-hairline); }
+
+/* Muted source-line gutter. */
+.lw-html .py-num {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--lw-gray);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.lw-html .py-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--lw-ink);
+}
+.lw-html .py-data {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--lw-prose);
+}
+
+/* Per-line value chips; changed names reuse the changed-field treatment. */
+.lw-html .py-chip {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.05rem 0.35rem 0.05rem 0;
+  padding: 0 0.3rem 0.05rem;
+  background: var(--lw-surface-alt);
+  color: var(--lw-prose);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lw-html .py-chip.py-chg {
+  padding-left: 0.45rem;
+  background: var(--lw-tint);
+  box-shadow: inset 2px 0 0 var(--lw-ink);
+}
+.lw-html .py-name { font-weight: 700; color: var(--lw-ink); }
+.lw-html .py-val { color: var(--lw-prose); }
+
+/* Failing line and exception row. */
+.lw-html .py-failed > td {
+  background: var(--lw-error-bg);
+  color: var(--lw-error);
+}
+.lw-html .py-failed > td:first-child { box-shadow: inset 2px 0 0 var(--lw-error); }
+
+/* Timeline transitions: calls stand out, returns and yields recede. */
+.lw-html .py-call > .py-code { font-weight: 700; color: var(--lw-ink); }
+.lw-html .py-ret > .py-code,
+.lw-html .py-yield > .py-code { color: var(--lw-gray); }
+.lw-html .py-exc > .py-code { font-weight: 700; }
+
+/* Depth is the timeline's indentation, 0 (module) through 6. */
+.lw-html .py-events .py-code {
+  padding-left: calc(0.3rem + var(--py-indent, 0rem));
+}
+.lw-html .py-events .py-depth-0 { --py-indent: 0rem; }
+.lw-html .py-events .py-depth-1 { --py-indent: 0.7rem; }
+.lw-html .py-events .py-depth-2 { --py-indent: 1.4rem; }
+.lw-html .py-events .py-depth-3 { --py-indent: 2.1rem; }
+.lw-html .py-events .py-depth-4 { --py-indent: 2.8rem; }
+.lw-html .py-events .py-depth-5 { --py-indent: 3.5rem; }
+.lw-html .py-events .py-depth-6 { --py-indent: 4.2rem; }
+
+/* Truncation notes (a row inside the table or a note after it). */
+.lw-html .py-more {
+  color: var(--lw-gray);
+  font-size: 0.68rem;
+}
+.lw-html div.py-more { padding: 0.35rem 0.3rem 0; }
+
+@media (max-width: 899px) {
+  .lw-html .py-trace { font-size: 0.7rem; }
+  .lw-html .py-chip { margin-right: 0.25rem; }
+  .lw-html .py-events .py-code {
+    padding-left: calc(0.25rem + var(--py-indent, 0rem) * 0.6);
+  }
+}
 
 /* ---- tooltip */
 
