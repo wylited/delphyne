@@ -46,6 +46,7 @@ import { dirname, join, resolve } from 'node:path';
 const root = process.cwd();
 const argv = process.argv.slice(2);
 const checkOnly = argv.includes('--check');
+const allowDirty = argv.includes('--allow-dirty');
 const configArg = flagValue('--config') ?? '.didact.json';
 const refArg = flagValue('--ref');
 
@@ -79,7 +80,7 @@ if (!commitExists(sha)) {
   fail(`didact checkout ${source} has no commit ${sha} — fetch it or set DIDACT_DIR`);
 }
 
-if (!checkOnly) requireCleanWorktree();
+if (!checkOnly) requireCleanWorktree(allowDirty);
 
 const stage = mkdtempSync(join(tmpdir(), 'didact-sync-'));
 try {
@@ -135,14 +136,36 @@ function commitExists(commit) {
   }
 }
 
-function requireCleanWorktree() {
-  const status = execFileSync('git', ['status', '--porcelain'], {
+function requireCleanWorktree(ignoreForkChanges) {
+  const raw = execFileSync('git', ['status', '--porcelain', '-z'], {
     cwd: root,
     encoding: 'utf8',
-  }).trim();
-  if (status !== '') {
-    fail('downstream has uncommitted changes — commit or stash before syncing');
+  });
+  const paths = [];
+  for (const record of raw.split('\0')) {
+    if (record.length < 4) continue;
+    paths.push(record.slice(3));
   }
+  const dirty = ignoreForkChanges
+    ? paths.filter(isFrameworkPath)
+    : paths;
+  if (dirty.length > 0) {
+    fail(`downstream has uncommitted framework changes: ${dirty.join(', ')} — commit or stash before syncing`);
+  }
+}
+
+/** A path the sync can read or write: an owned package entry, a mapped
+ *  file, or the version file. Fork tests/lessons and the app are not. */
+function isFrameworkPath(path) {
+  if (path === '.didact-version') return true;
+  if (extraFiles.some((mapping) => mapping.to === path)) return true;
+  for (const name of packages) {
+    const prefix = `packages/${name}/`;
+    if (!path.startsWith(prefix)) continue;
+    const top = path.slice(prefix.length).split('/')[0];
+    return top !== undefined && !exclude.has(top);
+  }
+  return false;
 }
 
 // ─── staging from the committed tree ───────────────────────────────────────
