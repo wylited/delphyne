@@ -1,9 +1,9 @@
 {
-  "name": "python-interviewing-site",
+  "name": "delphyne-site",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "The Python-interviewing site: @didact/core plus the Pyodide Python kernel",
+  "description": "The Delphyne site: @didact/core plus the Pyodide Python kernel",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && tsc -p tsconfig.typst.json && vite build",
