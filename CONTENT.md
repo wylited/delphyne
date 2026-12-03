@@ -1,4 +1,4 @@
-# Authoring contract — Python for Interviews
+# Authoring contract — Delphyne
 
 Read this before writing a page. The site is a hand-written org renderer, not
 Emacs: only the subset below exists. A block that uses unsupported syntax will

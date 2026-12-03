@@ -1,4 +1,4 @@
-# Python for Interviews
+# Delphyne
 
 A self-contained, executable Python interview course for programmers who
 already know how to code: 14 org-mode lessons built around exact API

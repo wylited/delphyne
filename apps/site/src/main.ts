@@ -62,6 +62,10 @@ mountSite({
   root,
   kernels: [pythonKernel],
   pages,
+  brand: 'Delphyne',
+  // Shares the wylited.github.io origin with the didact showcase, so site
+  // state (nav choice, progress, drafts) needs its own storage namespace.
+  storagePrefix: 'delphyne',
   navView: 'pages',
   typst: { artifacts: typstArtifacts },
 });
